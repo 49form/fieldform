@@ -7,7 +7,7 @@ use crate::*;
 impl App {
     /// The console, along the bottom of the panel.
     ///
-    /// `backlog.md` describes this as a transparent overlay at the bottom-left of the
+    /// The backlog describes this as a transparent overlay at the bottom-left of the
     /// viewport; it is here instead, under the blocks, because that is where it was asked for
     /// and because a command that adds a block reads better directly beneath the list it adds
     /// to.
@@ -212,11 +212,10 @@ impl App {
             if ok { "  " } else { "!!" },
             one_line(text),
         );
-        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-            if file.write_all(entry.as_bytes()).is_ok() {
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path)
+            && file.write_all(entry.as_bytes()).is_ok() {
                 self.console.file_bytes += entry.len() as u64;
             }
-        }
     }
 
     /// Completes the command being typed, on Tab.
@@ -303,7 +302,7 @@ impl App {
     pub(crate) fn run_command(&mut self, line: &str) {
         // Whatever the GUI changed before this line is written first, so the record keeps the
         // order things happened in; and what this line changes is not echoed, since the line is
-        // its own record (`interaction-spec.md` §6).
+        // its own record (the interaction spec §6).
         // A typed line is a command like any other, so a session pending is kept first (§3.4).
         self.commit_session();
         self.end_join_preview();
@@ -316,8 +315,7 @@ impl App {
     ///
     /// **The same `run_command`, with the words it reports caught as they are made**, so what a
     /// caller reads here is what the console printed and the two cannot differ
-    /// (`mcp-server-spec.md` §6.1). The console, the log and `--run` are untouched.
-    #[cfg_attr(not(test), allow(dead_code))] // read by the agent host, which a later phase adds
+    /// (the MCP server spec §6.1). The console, the log and `--run` are untouched.
     pub(crate) fn run_line(&mut self, line: &str) -> outcome::LineOutcome {
         self.console.line_capture = Some(Vec::new());
         self.console.line_error = None;
@@ -360,6 +358,8 @@ impl App {
                         // The catalogue's worked line, when it has one (`examples.rs`).
                         if let Some(example) = examples::example_of(&verb) {
                             self.say(format!("e.g. {example}"));
+                        } else if let Some(why) = examples::no_example_reason(&verb) {
+                            self.say(format!("No example: {why}."));
                         }
                     }
                     None => self.say(format!("`{verb}` is not in the key table — `help` lists every command")),
@@ -471,7 +471,7 @@ impl App {
             let made_body = self.selected_body.filter(|id| Some(*id) != was_body);
             let made_curve = self.selected_curve.filter(|id| Some(*id) != was_curve);
             match (made_body, made_curve) {
-                // A label, like any name now (`block-ownership-spec.md` §6): the block can be
+                // A label, like any name now (the block ownership spec §6): the block can be
                 // typed by it, and is adopted by the first block that reads it all the same.
                 (Some(id), _) => {
                     if self.set_body_name(id, wanted.trim()) {
@@ -746,8 +746,11 @@ impl App {
             request.format = f;
         }
         request.line = image_export::snap_line(&request);
-        if let Err(why) = self.begin_image(request) {
-            self.warn(why);
+        let name = crate::file_names::file_name(&request.path);
+        match self.begin_image(request) {
+            // Said now, so the line answers for itself; "Wrote …" follows when the file lands.
+            Ok(()) => self.say(format!("Drawing {name} \u{2014} it is written once the picture settles")),
+            Err(why) => self.warn(why),
         }
     }
 
@@ -771,6 +774,59 @@ impl App {
         }
     }
 
+    /// Whether an export this run has not given up on is still on its way to its file.
+    fn exports_awaited(&self, tally: &ScriptTally) -> bool {
+        self.exports_pending().iter().any(|e| !tally.exports_given_up.contains(e))
+    }
+
+    /// Holds a run that is waiting for an export, a frame at a time, and says whether it did.
+    ///
+    /// However long a tessellation or a write takes, since that is work being done. What ends
+    /// the wait is an export nothing is running towards for [`EXPORT_WAIT_MAX`]: it is given up
+    /// by name, the run goes on, and the run does not pass.
+    fn script_waits_for_exports(&mut self, ctx: &egui::Context) -> bool {
+        let Some(tally) = self.scripting.tally.as_ref() else { return false };
+        let awaited: Vec<fieldform_scene::ExportId> =
+            self.exports_pending().into_iter().filter(|e| !tally.exports_given_up.contains(e)).collect();
+        if awaited.is_empty() {
+            if let Some(tally) = self.scripting.tally.as_mut() {
+                tally.export_wait = None;
+            }
+            return false;
+        }
+        let running = self.outputs_running();
+        let since = tally.export_wait;
+        if running {
+            if let Some(tally) = self.scripting.tally.as_mut() {
+                tally.export_wait = None;
+            }
+        } else if since.is_some_and(|at| at.elapsed() > EXPORT_WAIT_MAX) {
+            let files: Vec<String> = self
+                .doc
+                .exports
+                .iter()
+                .filter(|e| awaited.contains(&e.id))
+                .map(|e| e.path.clone())
+                .collect();
+            self.warn(format!(
+                "nothing started towards {} in {} s, so it was not written and the run goes on without it",
+                files.join(", "),
+                EXPORT_WAIT_MAX.as_secs()
+            ));
+            if let Some(tally) = self.scripting.tally.as_mut() {
+                tally.exports_given_up.extend(awaited);
+                tally.export_wait = None;
+            }
+            return false;
+        } else if since.is_none()
+            && let Some(tally) = self.scripting.tally.as_mut()
+        {
+            tally.export_wait = Some(std::time::Instant::now());
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        true
+    }
+
     /// Runs the armed script's lines, one frame after it was armed. See [`Script`].
     pub(crate) fn drive_script(&mut self, ctx: &egui::Context) {
         let Some(script) = self.scripting.script.as_mut() else { return };
@@ -785,6 +841,11 @@ impl App {
             ctx.request_repaint();
             return;
         }
+        // And so does an export on its way to its file, for the same kind of reason: the next
+        // line may change what it is of, or end the run before it is written.
+        if self.script_waits_for_exports(ctx) {
+            return;
+        }
         let Some(mut script) = self.scripting.script.take() else { return };
         let name = benchmark_name(&script.path);
         // Said once, however many frames the run takes: a snapshot sends it round again.
@@ -797,7 +858,9 @@ impl App {
         };
         self.scripting.running = true;
         let started = tally.started.unwrap_or_else(std::time::Instant::now);
-        while script.next < script.lines.len() {
+        // Not past a refusal: a run held for an export comes back through here, and one that had
+        // stopped must not start again where it left off.
+        while tally.stopped.is_none() && script.next < script.lines.len() {
             let (n, line) = script.lines[script.next].clone();
             script.next += 1;
             // Every line is its own undo step: a file's lines are not one gesture.
@@ -807,7 +870,7 @@ impl App {
             let expected = self.scripting.expect_results.len();
             self.run_command(&line);
             // **What the line moved is named and said before the next line runs**, as the next
-            // frame does after a click (`block-ownership-spec.md` §4.2). Every line runs in this
+            // frame does after a click (the block ownership spec §4.2). Every line runs in this
             // one frame, so left to the frame a block one line made a variable had no name a later
             // line could type, its line came after the run's summary, and a folder's next `new`
             // threw it away unsaid. Said, never warned, so it cannot stop the run.
@@ -828,8 +891,24 @@ impl App {
                 ctx.request_repaint();
                 return;
             }
+            // **And so does an export, until its file is written.** An export block runs once
+            // the edit settles, frames after its line: left to that, the line after it measured a
+            // run that had not happened, a `new` dropped the job, and a run ending on `export`
+            // closed the window with nothing on disk.
+            if self.exports_awaited(&tally) {
+                break;
+            }
+        }
+        // Held here too when the lines are done, which is the export on the last line.
+        if self.exports_awaited(&tally) {
+            self.scripting.running = false;
+            self.scripting.tally = Some(tally);
+            self.scripting.script = Some(script);
+            ctx.request_repaint();
+            return;
         }
         self.scripting.running = false;
+        let unwritten = tally.exports_given_up.len();
         let (stopped, expects) = (tally.stopped, tally.expects);
         let not_passed = expects
             .iter()
@@ -849,7 +928,8 @@ impl App {
         // This script's entry, kept so a folder's report covers every one of them.
         script.done.push(serde_json::json!({
             "name": name,
-            "passed": stopped.is_none() && not_passed == 0,
+            // An export the run gave up waiting for is a file it was asked for and did not write.
+            "passed": stopped.is_none() && not_passed == 0 && unwritten == 0,
             "refused_at": stopped,
             "ms": started.elapsed().as_millis() as u64,
             "expects": expects.iter().map(|(line, i)| {

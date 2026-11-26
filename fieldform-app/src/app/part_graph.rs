@@ -40,7 +40,7 @@ impl App {
     /// put back to where it began so the command that commits it can redo it — and settles who
     /// owns what.
     ///
-    /// **Every graph write settles** (`block-ownership-spec.md` §4.1), and these are the ones no
+    /// **Every graph write settles** (the block ownership spec §4.1), and these are the ones no
     /// command makes. What they put back differs from the live graph only in the numbers a drag
     /// moved, so the settle finds nothing to do today; it is here so that a restore which ever
     /// differs in structure cannot leave a block stored inside one that no longer reads it.
@@ -74,7 +74,7 @@ impl App {
 
     /// [`Self::set_part_graph`], with `then` in the same undo entry after the graph edit
     /// ([`record_graph_edit_then`]): for an act the graph edit is only half of, as the eye Mirror
-    /// turns on for the body it consumes is (`block-ownership-spec.md` §7.3).
+    /// turns on for the body it consumes is (the block ownership spec §7.3).
     ///
     /// The bookkeeping is every graph edit's, since this is one: the splash, the end of a material
     /// drag, and the stamp on what it made. With anything to follow, never the next instant of a
@@ -120,7 +120,7 @@ impl App {
         self.resync_active_cage();
     }
 
-    /// Acts on what settling moved since this was last asked (`block-ownership-spec.md` §4.2):
+    /// Acts on what settling moved since this was last asked (the block ownership spec §4.2):
     /// a block that became a variable with no name is given one, and what moved is said.
     ///
     /// **Here and not in the commands that settle**, because the name a variable should carry

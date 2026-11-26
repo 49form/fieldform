@@ -66,12 +66,15 @@ pub struct ViewSnapshot {
     pub reflections: bool,
     pub exact_finish: bool,
     pub environment: EnvironmentChoice,
+    /// The bodies painted with a surface read. Blocks of the document rather than interface, so
+    /// a saved image shows them as the viewport does.
+    pub paints: Vec<fieldform_gpu::BodyPaint>,
     pub still_frames: u32,
 }
 
 impl View<'_> {
-    /// The view, owned, with the selection and the draft read left out: a saved image draws no
-    /// interface over the part.
+    /// The view, owned, with the selection and the analysis reads left out: a saved image draws
+    /// no interface over the part.
     pub fn snapshot(&self) -> ViewSnapshot {
         ViewSnapshot {
             eye: self.eye,
@@ -86,6 +89,7 @@ impl View<'_> {
             reflections: self.reflections,
             exact_finish: self.exact_finish,
             environment: self.environment,
+            paints: self.paints.clone(),
             still_frames: self.still_frames,
         }
     }
@@ -142,8 +146,16 @@ pub(super) fn frame_camera(
 
 /// The look a frame of `view` is lit with, for `camera`'s basis: the studio rig follows the
 /// camera, as the viewport's one light always has, and the environment does not.
+///
+/// **The surface reads go in here, once, for the viewport and a saved image alike.** They were
+/// set by each caller, and when they became blocks the viewport's line was lost: every read drew
+/// nothing on screen while a saved image of the same view painted it, and every test passed,
+/// because each one went through the image or straight to the lighting pass.
 pub(super) fn frame_look(view: &ViewSnapshot, camera: &Camera) -> Look {
-    Look::for_environment(view.environment, view.material.clone(), camera.forward, camera.right, camera.up)
+    let mut look =
+        Look::for_environment(view.environment, view.material.clone(), camera.forward, camera.right, camera.up);
+    look.paints = view.paints.clone();
+    look
 }
 
 /// What a still frame adds to the camera: the jitter of its sample, the exact finish on the
@@ -405,7 +417,9 @@ impl TracedView {
             height: job.target.height,
         });
         look.selected = None;
-        look.draft = None;
+        // The surface reads came with the look (`frame_look`); a painted line is the width on the
+        // image a line is on the screen.
+        look.line_width = fieldform_gpu::Paint::SCREEN_WIDTH;
         look.transparent = job.target.transparent;
         if let Some(background) = job.target.background {
             look.background = background;

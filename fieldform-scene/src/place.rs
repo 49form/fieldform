@@ -39,7 +39,10 @@ pub enum Place {
     ///
     /// Consumed like any other operand, so a point used as a place stops being a body of its
     /// own. That is the same rule a boolean's operands and a frame's source already follow.
-    From { node: NodeId },
+    From {
+        /// The block whose position it is.
+        node: NodeId,
+    },
     /// Where a curve begins: its first point, wherever that has been dragged to.
     ///
     /// **Because a plane standing at the start of a pipe has to stand there when the pipe
@@ -55,7 +58,10 @@ pub enum Place {
     ///
     /// This is why resolving a place takes the document: a curve lives there rather than in the
     /// graph, exactly as [`crate::Ends::From`] and [`crate::Frame::Along`] already do.
-    StartOf { curve: CurveId },
+    StartOf {
+        /// The curve whose start it is.
+        curve: CurveId,
+    },
 }
 
 impl Default for Place {

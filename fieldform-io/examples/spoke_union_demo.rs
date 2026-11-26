@@ -8,7 +8,7 @@
 //!
 //! Sixteen pipes by default. Before the loop that document's shader cost the driver **95 060 ms**
 //! cold — a minute and a half of frozen application on the first sight of it — and its frame was
-//! 36.4 ms at 720 px. After: **339 ms** and 18.7 ms. See `union-compile-8fa06b7.md`.
+//! 36.4 ms at 720 px. After: **339 ms** and 18.7 ms. See the union compile note.
 //!
 //! `FIELDFORM_NO_UNION_LOOP=1` on the *application* puts the old composition back, so the same
 //! file opened twice is the before and the after.
@@ -59,7 +59,7 @@ fn main() {
             id,
             Curve::polyline(
                 id,
-                &format!("spoke {}", i + 1),
+                format!("spoke {}", i + 1),
                 // Bent, and each bent differently, so a run that read the wrong spine would show
                 // as a pipe in the wrong place rather than as the same picture.
                 vec![

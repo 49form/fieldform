@@ -46,7 +46,9 @@ pub enum WallSide {
     /// Half the thickness each way. The default, and the one that needs no flip to be right.
     #[default]
     Centre,
+    /// All of it on the left, walking along the curve and looking down the plane's normal.
     Left,
+    /// All of it on the right, walking along the curve and looking down the plane's normal.
     Right,
 }
 
@@ -82,7 +84,10 @@ pub enum Outline {
     ///
     /// A [`CurveSlot`], so the block can be there before its profile is: empty is the section
     /// waiting to be told which curve, and what a block made with nothing to build on holds.
-    Closed { profile: CurveSlot },
+    Closed {
+        /// A curve of the loop, or empty while the block waits for one.
+        profile: CurveSlot,
+    },
     /// A curve given a thickness: the band of material along it.
     Wall {
         /// Any curve of an open chain or of a closed loop, walked the same way. Emptied, the
@@ -90,6 +95,7 @@ pub enum Outline {
         curve: CurveSlot,
         /// The whole thickness, in millimetres — not half of it, whichever side it is on.
         thickness: ParamRef,
+        /// Which side of the curve the material lies on.
         side: WallSide,
         /// Read only on an open chain.
         ends: WallEnds,

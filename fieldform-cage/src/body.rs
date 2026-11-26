@@ -74,6 +74,8 @@ impl CageBody {
         self.refresh();
     }
 
+    /// Whether a tool's lift is pending, so the geometry faults are being withheld (see
+    /// [`Self::begin_draft`]).
     pub fn is_draft(&self) -> bool {
         self.draft
     }
@@ -139,6 +141,8 @@ impl CageBody {
         }
     }
 
+    /// Gives up the edited mesh, open or closed, dropping the faults and the surface verdict with
+    /// the body.
     pub fn into_mesh(self) -> QuadMesh {
         match self.state {
             State::Closed(cage) => cage.into_mesh(),
@@ -230,16 +234,17 @@ impl CageBody {
             });
         }
         out.extend(self.red.iter().cloned());
-        if let Some((fp, faces)) = &self.surface {
-            if *fp == self.mesh().geometry_fingerprint() && !faces.is_empty() {
-                out.push(Fault {
-                    check: Check::SelfIntersection,
-                    vertices: Vec::new(),
-                    edges: Vec::new(),
-                    faces: faces.clone(),
-                    measure: Some(faces.len() as f64),
-                });
-            }
+        if let Some((fp, faces)) = &self.surface
+            && *fp == self.mesh().geometry_fingerprint()
+            && !faces.is_empty()
+        {
+            out.push(Fault {
+                check: Check::SelfIntersection,
+                vertices: Vec::new(),
+                edges: Vec::new(),
+                faces: faces.clone(),
+                measure: Some(faces.len() as f64),
+            });
         }
         out
     }

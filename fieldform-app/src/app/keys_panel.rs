@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! The keybinding panel (`interaction-spec.md` §9.2): every command with the keys it answers to,
+//! The keybinding panel (the interaction spec §9.2): every command with the keys it answers to,
 //! rebound by pressing the keys, and every conflict listed.
 
 use crate::*;

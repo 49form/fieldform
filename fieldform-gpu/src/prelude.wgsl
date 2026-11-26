@@ -64,13 +64,14 @@ struct CurveSpan {
     segs_start: u32,
     seglist_start: u32,
     ccw: u32,
+    // How far from a block its segments are listed, in millimetres: four margins and as far
+    // again as the body reads the section off its outline (`BakedProfile::index_segments`). A
+    // point whose nearest listed segment is within this of it has no nearer unlisted one. The
+    // bake's own number rather than four margins worked out here, which stopped short of a
+    // drafted wall's contours and left a still drawing them from the grid.
+    reach: f32,
 }
 @group(0) @binding(2) var<storage, read> curve_spans: array<CurveSpan>;
-
-// How far from a block, in margins, its segments are listed -- `fieldform_field::LIST_REACH`,
-// which says why four. A point whose nearest listed segment is within this of it has no nearer
-// unlisted one.
-const LIST_REACH: f32 = 4.0;
 
 // Signed distance sampled on a grid, for every profile that has one, packed end to end.
 @group(0) @binding(7) var<storage, read> profile_bakes: array<f32>;
@@ -314,7 +315,7 @@ var<private> crit_gap: f32 = 3.4e38;
 // Set by a blend's normal when the radius it used was on its way down. See `field_normal`.
 var<private> taper_hit: bool = false;
 // **What a reading along this hit's normal falls short by, for the still's occlusion to put
-// back** (`round-chamfer-spec.md` §4.4). A blend's value is the max-norm distance to its zero set
+// back** (the round chamfer spec §4.4). A blend's value is the max-norm distance to its zero set
 // in the operands' plane, which along the seam's bisector moves by `cos(θ/2)` of a step, `θ` the
 // seam's angle: 0.707 square, a half at 120°. The field is right to read so -- no two values can
 // know the angle between their gradients -- but occlusion takes a short reading for nearby
@@ -2691,8 +2692,8 @@ fn wall_mitred(chain: u32, miters: u32, q: vec2<f32>, t: f32, thickness: f32, fa
 // The exact signed distance to an outline from a point near it, by the segments its bake's block
 // lists (backlog item 115): `x` is whether it answered, `y` the distance.
 //
-// Walks the block's list for the nearest segment, and answers only when that is within
-// `LIST_REACH` margins, which is when no unlisted segment can be nearer. The sign is the nearest
+// Walks the block's list for the nearest segment, and answers only when that is within the
+// bake's reach (`span.reach`), which is when no unlisted segment can be nearer. The sign is the nearest
 // feature's: a point beside an edge is inside on the edge's inner side, and a point nearest a
 // vertex is inside where the sum of its two edges' outward normals points away from -- the
 // angle-weighted pseudonormal, exact for a polygon -- so no parity walk over the whole outline is
@@ -2733,7 +2734,7 @@ fn outline_distance_local(span: CurveSpan, q: vec2<f32>) -> vec2<f32> {
             best_t = t;
         }
     }
-    if (best > LIST_REACH * span.margin) {
+    if (best > span.reach) {
         return none;
     }
     let ccw = span.ccw > 0u;
@@ -3102,7 +3103,7 @@ fn rim_join(x: f32, y: f32, rim: vec4<f32>) -> f32 {
     // **What this bound reads short by along the rim's normal, for the still's occlusion** --
     // the blend's arrangement (`seam_scale`), with the angle known rather than measured: a
     // rim's two readings are a section's and a slab's, square but for a lean, and the max-norm
-    // bound reads `cos 45°` of a step along the arc's normal (spec `round-chamfer-spec.md` §4.4:
+    // bound reads `cos 45°` of a step along the arc's normal (spec the round chamfer spec §4.4:
     // 0.707 on every bound rim). Left only where the arc is the nearest piece, which is where
     // both readings are within the reach and no further apart than it; a rim's normal is
     // differenced, so this is the one place that knows.
@@ -3499,7 +3500,7 @@ fn revolve_wedge_rim_distance(index: u32, p: vec3<f32>, begins: f32, sweep: f32,
 // out altogether it took 9 s, and with the two landing reads cut out of each copy 12 s, so the
 // copies were the whole of it. As one loop, 19.6 s; the literal six is not what the driver
 // unrolls -- an opaque count measured the same -- and `revolve_wedge_rim_distance`'s own loop
-// takes the rest. Spec `round-chamfer-spec.md` §4.4 keeps the table.
+// takes the rest. Spec the round chamfer spec §4.4 keeps the table.
 fn revolve_wedge_rim_normal(index: u32, p: vec3<f32>, begins: f32, sweep: f32, rim: vec4<f32>, euler: vec3<f32>) -> vec3<f32> {
     let h = 1e-3;
     var n = vec3<f32>(0.0, 0.0, 0.0);
@@ -4224,6 +4225,80 @@ fn sweep_tangent(span: CurveSpan, i: u32) -> vec3<f32> {
     return before;
 }
 
+// Where a sweep's frame span says which of the walk's points are the curve's own corners: after
+// the samples' normals, three entries of the walk's, and a flush plane a point (padded for every
+// sweep), one entry a leg, its first joint's mark in `x` and its second's in `y` --
+// `fieldform_field::sweep_frame`.
+fn spine_corners(span: CurveSpan, fspan: CurveSpan) -> u32 {
+    return fspan.start + 2u * span.count + 3u;
+}
+
+// How far the curve a sweep's spine was walked from stands off leg `i` (`e`, `len` long, from
+// joint tangent `ta` to `tb`) a fraction `f` along it, as a cubic through the leg's two joints
+// has it: the joint's own tangent at each end where the walk made the joint, and the leg's own
+// direction where the curve has a corner there (`corners`, from `spine_corners`). Nought at
+// both joints. `fieldform_field::swept`'s `leg_bulge`, to the line.
+//
+// **A section read from the leg alone is faceted**: its walls are flat along every leg and turn
+// a corner at every joint, and the corner is the walk's angle -- which a floor on the walk's
+// tolerance keeps above what the rung asks on a tight bend, a degree and a half on the owner's at
+// every rung. On a mirror finish that is a stripe at every joint. Lowering the floor took them
+// out and cost an Enchilada still of a pipe nearly four times as long; read from the cubic, the
+// walls turn smoothly through every joint on the same points.
+fn spine_bulge(
+    span: CurveSpan,
+    corners: u32,
+    i: u32,
+    e: vec3<f32>,
+    len: f32,
+    ta: vec3<f32>,
+    tb: vec3<f32>,
+    f: f32,
+) -> vec3<f32> {
+    return cubic_off_the_leg(spine_cubic_ends(span, corners, i, e, len, ta, tb), e, len, f);
+}
+
+// The cubic from `spine_cubic_ends`' two tangents, less the leg: `h10 T_a L + h11 T_b L +
+// (h01 - f) E`. Apart from the read of the ends, so a landing that asks the cubic more than once
+// on one leg reads the corner marks once.
+fn cubic_off_the_leg(ends: array<vec3<f32>, 2>, e: vec3<f32>, len: f32, f: f32) -> vec3<f32> {
+    let f2 = f * f;
+    let f3 = f2 * f;
+    return (ends[0] * (f3 - 2.0 * f2 + f) + ends[1] * (f3 - f2)) * len + e * (3.0 * f2 - 2.0 * f3 - f);
+}
+
+// The cubic's own direction there, unnormalised.
+fn cubic_heading(ends: array<vec3<f32>, 2>, e: vec3<f32>, len: f32, f: f32) -> vec3<f32> {
+    let f2 = f * f;
+    return (ends[0] * (3.0 * f2 - 4.0 * f + 1.0) + ends[1] * (3.0 * f2 - 2.0 * f)) * len + e * (6.0 * f - 6.0 * f2);
+}
+
+// The tangents the cubic on leg `i` leaves and arrives along.
+fn spine_cubic_ends(
+    span: CurveSpan,
+    corners: u32,
+    i: u32,
+    e: vec3<f32>,
+    len: f32,
+    ta: vec3<f32>,
+    tb: vec3<f32>,
+) -> array<vec3<f32>, 2> {
+    var along = ta;
+    if len > 1e-30 {
+        along = e / len;
+    }
+    let marks = curve_points[corners + i].xy;
+    var a = ta;
+    if marks.x > 0.5 {
+        a = along;
+    }
+    var b = tb;
+    if marks.y > 0.5 {
+        b = along;
+    }
+    return array<vec3<f32>, 2>(a, b);
+}
+
 // One reading of a sweep, taken against a segment of the spine that has already been chosen.
 //
 // `ua` and `vb` are the profile's own two axes in the world, and `held` says what to do with
@@ -4269,7 +4344,7 @@ fn sweep_rim_on(
     held: f32,
     rim: vec4<f32>,
 ) -> f32 {
-    let at = sweep_landing(span, fspan, best_i, p, ua, vb, held);
+    let at = sweep_landing(span, fspan, best_i, p, ua, vb, held, bend.y);
     if at.square == 0.0 {
         return 1e30;
     }
@@ -4298,6 +4373,30 @@ struct SweepLanding {
     // `fieldform_field::sweep_frame` puts after the frame's samples, because it belongs to this
     // walk and not to the curve.
     tilt: vec3<f32>,
+    // Whether the point landed past one of the path's own ends, where the frame is held along
+    // the last leg and a cap is square to its walls: one there, and nought between the ends for
+    // a point landed on its own section. One always for the first landing, whose every cap
+    // took the corner.
+    past: f32,
+    // How fast the walked spine's frame turns about its own tangent, at most, in radians a
+    // millimetre: the entry after `tilt`'s. A section landed on its own plane is divided by it.
+    turn: f32,
+    // Which landing this is: nought the first, one a square section's own plane, two a parallel
+    // section's height, three a flush section's own plane.
+    how: f32,
+    // For a flush section, what its landing owes this walk -- the least cosine between a leg
+    // and the section's plane normal, how fast those planes turn within a leg, and how fast the
+    // section turns in its own plane (`LandingBend::of_flush`) -- and the most squarely the path
+    // crosses the section. Nought otherwise.
+    owed: vec3<f32>,
+    leans: f32,
+    // For a flush section, how far the point surely is from every section along the stretch of
+    // path its landing walked (`sweep_flush_clear`). Nought, and not read, for any other.
+    clear: f32,
+    // The most the cubic the section is read from stands off the walk's legs: what every bound by
+    // the distance from the legs adds to the reach (`fieldform_field::swept`'s `walk_bulge`).
+    // Nought for a landing that reads from the legs.
+    bulge: f32,
 }
 
 // **Everything about a sweep but what is read in the section**, which is what lets a profile
@@ -4312,7 +4411,27 @@ fn sweep_landing(
     ua: vec3<f32>,
     vb: vec3<f32>,
     held: f32,
+    reach: f32,
 ) -> SweepLanding {
+    // **A section held parallel lands by its height**, and nothing below is its landing: the
+    // slide below goes along the nearest place's tangent, which on a bend ends beside the path,
+    // and a parallel section's slide is long. `held` is written into the call, not read from a
+    // slot, so this is decided when the shader is compiled and no sweep carries a landing it
+    // does not make.
+    if held > 1.5 {
+        return sweep_landing_parallel(span, fspan, best_i, p, ua, vb);
+    }
+    // **And a section started flush lands on its own tilted plane**, for the same reason: its
+    // slide is the section's reach times the tangent of its tilt long, and the path bends under
+    // it.
+    if held > 0.5 {
+        return sweep_landing_flush(span, fspan, best_i, p, ua, vb, reach);
+    }
+    // **The first landing, for a plain square section: kept at the owner's ruling of 2026-11-25**
+    // and not settled for good -- its joint step is about 0.002 mm and the square landing would
+    // cost every plain sweep a fifth to a quarter more compile, and plain sweeps may yet need it
+    // (`fieldform_field::Swept`'s `Landing::Slid` says when).
+    //
     // The nearest point on that segment, and its arc from the uploaded cumulative lengths: the
     // walk used to sum segment lengths as it went, and a tree visits them in no such order.
     // Identical arithmetic to what `nearest_segment` returns for the segment it chose, which is
@@ -4348,33 +4467,19 @@ fn sweep_landing(
     // The section's own axes.
     var u = nor;
     var v = bin;
-    if held > 1.5 {
-        // Parallel: the profile's own, never turning.
-        u = ua;
-        v = vb;
-    } else if held > 0.5 {
-        // Flush: the profile's own pair written in the frame where the path *starts*, then
-        // rebuilt in the frame here — which is what carries the tilt along. Decomposed against
-        // this shader's own frame rather than handed across, because the two sides flatten the
-        // curve differently and measuring one's frame against the other's moved the solid.
-        let t0 = sweep_tangent(span, 0u);
-        let n0 = curve_points[fspan.start].xyz;
-        let b0 = cross(t0, n0);
-        let a = vec3<f32>(dot(ua, t0), dot(ua, n0), dot(ua, b0));
-        let b = vec3<f32>(dot(vb, t0), dot(vb, n0), dot(vb, b0));
-        u = tan * a.x + nor * a.y + bin * a.z;
-        v = tan * b.x + nor * b.y + bin * b.z;
-    }
     let m = cross(u, v);
-    let d = p - best_q;
+    // From the walked path's cubic rather than its leg (`spine_bulge`).
+    let d = p - best_q - spine_bulge(span, spine_corners(span, fspan), best_i, seg, length(seg), t0, t1, best_t);
     // **Slid onto the section, not projected across it** — the leaning extrude's arithmetic
     // (`extrude_distance` above), with the spine's frame in place of the plane's. The section a
     // point belongs to is the one that contains it, which for a held section is not the one
     // through its nearest spine point.
     let square = dot(tan, m);
     let tilt = curve_points[fspan.start + span.count].xyz;
+    let turned = curve_points[fspan.start + span.count + 1u].xyz;
+    let turn = turned.x;
     if abs(square) <= 1e-9 {
-        return SweepLanding(vec2<f32>(0.0, 0.0), 0.0, 0.0, 0.0, 0.0, 0.0, tilt);
+        return SweepLanding(vec2<f32>(0.0, 0.0), 0.0, 0.0, 0.0, 0.0, 0.0, tilt, 1.0, turn, 0.0, vec3<f32>(0.0), 0.0, 0.0, 0.0);
     }
     let slide = dot(d, m) / square;
     let landed = d - tan * slide;
@@ -4391,8 +4496,691 @@ fn sweep_landing(
     let toward = (w - arc * 0.5) * lean;
     let slab = abs(toward) - arc * 0.5 * lean;
     return SweepLanding(
-        vec2<f32>(dot(landed, u), dot(landed, v)), square, slab, toward, w, length(d), tilt
+        vec2<f32>(dot(landed, u), dot(landed, v)), square, slab, toward, w, length(p - best_q), tilt, 1.0, turn,
+        0.0, vec3<f32>(0.0), 0.0, 0.0, turned.z
     );
+}
+
+// **A section held square, landed on the plane that contains the point**:
+// `fieldform_field::Swept`'s `land_square`, to the line. Between two joints the frame's tangent
+// is the mix of the two joints' own, and the zero of the mix is the zero of the tangent, so the
+// plane through the point is a root of `(d - E f) . (T + dT f) = 0`, written in the form that
+// does not divide by a leading coefficient that vanishes on an even cut.
+//
+// A joint's tangent is the normal of its own bisector plane, so a point on that plane lands at
+// the joint from the leg before and the leg after alike, and the two sides of a bisector read
+// one section. The first landing slid each side from its own nearest place, and a section that
+// turned or scaled on the way stepped there by up to 2 mm.
+//
+// The leg is the one the nearest place is on or the one beside it. Past either end of the path
+// the frame is held along the last leg, as it always was.
+fn sweep_landing_square(
+    span: CurveSpan,
+    fspan: CurveSpan,
+    best_i: u32,
+    p: vec3<f32>,
+    on_the_cubic: bool,
+) -> SweepLanding {
+    let hit = segment_hit(span, best_i, p);
+    let tilt = curve_points[fspan.start + span.count].xyz;
+    let turned = curve_points[fspan.start + span.count + 1u].xyz;
+    let turn = turned.x;
+    let arc = curve_points[span.start + span.count - 1u].w;
+    var i = best_i;
+    var a = curve_points[span.start + i].xyz;
+    var b = curve_points[span.start + i + 1u].xyz;
+    var ta = sweep_tangent(span, i);
+    var tb = sweep_tangent(span, min(i + 1u, span.count - 1u));
+    var g0 = dot(p - a, ta);
+    var g1 = dot(p - b, tb);
+    var past = 0.0;
+    if g0 < 0.0 {
+        if i == 0u {
+            past = -1.0;
+        } else {
+            i = i - 1u;
+            b = a;
+            tb = ta;
+            a = curve_points[span.start + i].xyz;
+            ta = sweep_tangent(span, i);
+            g0 = dot(p - a, ta);
+        }
+    } else if g1 > 0.0 {
+        if i + 2u >= span.count {
+            past = 1.0;
+        } else {
+            i = i + 1u;
+            a = b;
+            ta = tb;
+            g0 = g1;
+            b = curve_points[span.start + i + 1u].xyz;
+            tb = sweep_tangent(span, min(i + 1u, span.count - 1u));
+        }
+    }
+    let e = b - a;
+    let len = length(e);
+    var f = 0.0;
+    var w = 0.0;
+    var landed = vec3<f32>(0.0);
+    if past < 0.0 {
+        let dir = e / len;
+        let slide = g0 / dot(dir, ta);
+        w = slide;
+        landed = p - a - dir * slide;
+    } else if past > 0.0 {
+        let dir = e / len;
+        let slide = g1 / dot(dir, tb);
+        w = arc + slide;
+        landed = p - b - dir * slide;
+        f = 1.0;
+    } else {
+        let dt = tb - ta;
+        let d = p - a;
+        let qa = -dot(e, dt);
+        let qb = dot(d, dt) - dot(e, ta);
+        let root = sqrt(max(qb * qb - 4.0 * qa * g0, 0.0));
+        var below = qb - root;
+        if qb >= 0.0 {
+            below = qb + root;
+        }
+        // Outside the two planes after one move is outside the tube, where the tube's own bound
+        // answers; the nearer end of the leg is read there.
+        if abs(below) > 1e-20 {
+            f = clamp(-2.0 * g0 / below, 0.0, 1.0);
+        }
+        w = curve_points[span.start + i].w + len * f;
+        landed = d - e * f;
+        // From the walked path's cubic rather than its leg (`spine_bulge`). A loft's frame sends
+        // no corner marks, and its own landing keeps the leg, as `Lofted` does.
+        if on_the_cubic {
+            landed = landed - spine_bulge(span, spine_corners(span, fspan), i, e, len, ta, tb, f);
+        }
+    }
+    var tan = ta * (1.0 - f) + tb * f;
+    let tl = length(tan);
+    if tl > 1e-12 {
+        tan = tan / tl;
+    } else {
+        tan = ta;
+    }
+    let j = min(i + 1u, span.count - 1u);
+    let n0 = curve_points[fspan.start + i].xyz;
+    let n1 = curve_points[fspan.start + j].xyz;
+    var nor = n0 * (1.0 - f) + n1 * f;
+    nor = nor - tan * dot(nor, tan);
+    let nl = length(nor);
+    if nl > 1e-12 {
+        nor = nor / nl;
+    } else {
+        nor = n0;
+    }
+    let bin = cross(tan, nor);
+    let toward = w - arc * 0.5;
+    let slab = abs(toward) - arc * 0.5;
+    var bulge = 0.0;
+    if on_the_cubic {
+        bulge = turned.z;
+    }
+    return SweepLanding(
+        vec2<f32>(dot(landed, nor), dot(landed, bin)), 1.0, slab, toward, w, sqrt(hit.d2), tilt,
+        abs(past), turn, 1.0, vec3<f32>(0.0), 0.0, 0.0, bulge
+    );
+}
+
+// **A section held parallel, landed on the plane at the point's own height**:
+// `fieldform_field::Swept`'s `land_parallel`. Its planes never turn, so every one of them is a
+// height along the section's normal, and a path that climbs through them all the way -- which
+// the compile refuses a parallel sweep without -- crosses each once: the landing is a search of
+// the path's points by height and not a search for the nearest place. Unclamped on the first and
+// last legs, which is the frame held past the path's own ends.
+//
+// The first landing stood a mean 2.7 mm and up to 14 mm from the profile carried along the
+// path, on a 200 mm square round a bend of 185, at any flattening.
+fn sweep_landing_parallel(
+    span: CurveSpan,
+    fspan: CurveSpan,
+    best_i: u32,
+    p: vec3<f32>,
+    ua: vec3<f32>,
+    vb: vec3<f32>,
+) -> SweepLanding {
+    let hit = segment_hit(span, best_i, p);
+    let tilt = curve_points[fspan.start + span.count].xyz;
+    let turned = curve_points[fspan.start + span.count + 1u].xyz;
+    let turn = turned.x;
+    let arc = curve_points[span.start + span.count - 1u].w;
+    let m = cross(ua, vb);
+    var climb = 1.0;
+    if dot(curve_points[span.start + span.count - 1u].xyz - curve_points[span.start].xyz, m) < 0.0 {
+        climb = -1.0;
+    }
+    let height = dot(p, m) * climb;
+    var lo = 0u;
+    var hi = span.count - 1u;
+    // Thirty-two halvings is every path a span can count.
+    for (var k = 0u; k < 32u; k = k + 1u) {
+        if hi - lo <= 1u {
+            break;
+        }
+        let mid = (lo + hi) / 2u;
+        if dot(curve_points[span.start + mid].xyz, m) * climb <= height {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let a = curve_points[span.start + lo].xyz;
+    let e = curve_points[span.start + lo + 1u].xyz - a;
+    let rise = dot(e, m) * climb;
+    if rise <= 1e-12 {
+        return SweepLanding(vec2<f32>(0.0, 0.0), 0.0, 0.0, 0.0, 0.0, 0.0, tilt, 1.0, turn, 0.0, vec3<f32>(0.0), 0.0, 0.0, 0.0);
+    }
+    var f = (height - dot(a, m) * climb) / rise;
+    let j = min(lo + 1u, span.count - 1u);
+    let t0 = sweep_tangent(span, lo);
+    let t1 = sweep_tangent(span, j);
+    // **On the walked path's cubic, at the point's own height** (`spine_bulge`): a Newton step
+    // from the leg's place. Read from the leg's place instead, the place moves with the height at
+    // a rate that steps at every joint, which is a corner in every wall.
+    let corners = spine_corners(span, fspan);
+    let len = length(e);
+    let ends = spine_cubic_ends(span, corners, lo, e, len, t0, t1);
+    if f > 0.0 && f < 1.0 {
+        let over = dot(cubic_off_the_leg(ends, e, len, f), m) * climb;
+        let rate = dot(cubic_heading(ends, e, len, f), m) * climb;
+        if rate > 1e-12 {
+            f = clamp(f - over / rate, 0.0, 1.0);
+        }
+    }
+    let fc = clamp(f, 0.0, 1.0);
+    let w = curve_points[span.start + lo].w + len * f;
+    let landed = p - a - e * f - cubic_off_the_leg(ends, e, len, fc);
+    var tan = t0 * (1.0 - fc) + t1 * fc;
+    let tl = length(tan);
+    if tl > 1e-12 {
+        tan = tan / tl;
+    } else {
+        tan = t0;
+    }
+    let square = dot(tan, m);
+    let lean = abs(square);
+    let toward = (w - arc * 0.5) * lean;
+    let slab = abs(toward) - arc * 0.5 * lean;
+    var past = 0.0;
+    if f < 0.0 || f > 1.0 {
+        past = 1.0;
+    }
+    return SweepLanding(
+        vec2<f32>(dot(landed, ua), dot(landed, vb)), square, slab, toward, w, sqrt(hit.d2), tilt,
+        past, turn, 2.0, vec3<f32>(0.0), 0.0, 0.0, turned.z
+    );
+}
+
+// A point's height over the plane a fraction `f` along leg `i` of a flush section's path, as the
+// three coefficients of a quadratic in `f`: positive where the point has passed the plane.
+fn sweep_flush_height(span: CurveSpan, planes: u32, i: u32, p: vec3<f32>) -> vec3<f32> {
+    let a = curve_points[span.start + i].xyz;
+    let e = curve_points[span.start + i + 1u].xyz - a;
+    let m0 = curve_points[planes + i].xyz;
+    let dm = curve_points[planes + i + 1u].xyz - m0;
+    let d = p - a;
+    return vec3<f32>(-dot(e, dm), dot(d, dm) - dot(e, m0), dot(d, m0));
+}
+
+// Where a search along one leg stops, going up the leg from `start`: the first place the height
+// `a f^2 + b f + c`, not negative at `start`, is nought, or the place it stops falling if that
+// comes first -- and, second, one if it was nought. Less than nought where it falls the whole
+// leg and the search goes on to the next: `fieldform_field::swept`'s `first_stop`.
+fn sweep_first_stop(a: f32, b: f32, c: f32, start: f32) -> vec2<f32> {
+    if 2.0 * a * start + b >= 0.0 {
+        if (a * start + b) * start + c <= 0.0 {
+            return vec2<f32>(start, 1.0);
+        }
+        return vec2<f32>(start, 0.0);
+    }
+    let disc = b * b - 4.0 * a * c;
+    if disc >= 0.0 {
+        // Both roots without the cancellation, and the first of them at or after `start`.
+        let root = sqrt(disc);
+        var below = b - root;
+        if b >= 0.0 {
+            below = b + root;
+        }
+        var first = 2.0;
+        if abs(below) > 1e-20 {
+            let one = -2.0 * c / below;
+            if one >= start - 1e-4 {
+                first = min(first, one);
+            }
+        }
+        if abs(a) > 1e-20 {
+            let other = -below / (2.0 * a);
+            if other >= start - 1e-4 {
+                first = min(first, other);
+            }
+        }
+        if first <= 1.0 {
+            return vec2<f32>(max(first, start), 1.0);
+        }
+        return vec2<f32>(-1.0, 0.0);
+    }
+    // Falling at `start` and never nought, so it opens upward: where it is least.
+    if a > 0.0 {
+        let least = -b / (2.0 * a);
+        if least < 1.0 {
+            return vec2<f32>(max(least, start), 0.0);
+        }
+    }
+    return vec2<f32>(-1.0, 0.0);
+}
+
+// How far a point surely is from every section along one stretch of a flush section's path,
+// taken into what the walk has so far: `fieldform_field::swept`'s `Clear`, to the line. `state`
+// is the least so far and whether the height and the distance from the path have crossed; `d`
+// the point from the leg's first end, `e` the leg, `co` the height along it as the walk has it,
+// and `start` to `to` the stretch, as fractions of the leg in the way it is walked.
+fn sweep_flush_away(d: vec3<f32>, e: vec3<f32>, forward: bool, s: f32, reach: f32) -> f32 {
+    var f = s;
+    if !forward {
+        f = 1.0 - s;
+    }
+    return length(d - e * f) - reach;
+}
+
+fn sweep_flush_nearest(d: vec3<f32>, e: vec3<f32>, forward: bool, lo: f32, hi: f32, reach: f32) -> f32 {
+    var fa = lo;
+    var fb = hi;
+    if !forward {
+        fa = 1.0 - hi;
+        fb = 1.0 - lo;
+    }
+    let ee = dot(e, e);
+    var f = fa;
+    if ee > 1e-18 {
+        f = clamp(dot(d, e) / ee, fa, fb);
+    }
+    return length(d - e * f) - reach;
+}
+
+fn sweep_flush_clear(
+    state: vec2<f32>,
+    d: vec3<f32>,
+    e: vec3<f32>,
+    forward: bool,
+    co: vec3<f32>,
+    start: f32,
+    to: f32,
+    reach: f32,
+) -> vec2<f32> {
+    if state.y > 0.5 {
+        return vec2<f32>(min(state.x, sweep_flush_nearest(d, e, forward, start, to, reach)), 1.0);
+    }
+    let high_to = max((co.x * to + co.y) * to + co.z, 0.0);
+    if sweep_flush_away(d, e, forward, to, reach) < high_to {
+        return vec2<f32>(min(state.x, high_to), 0.0);
+    }
+    if sweep_flush_away(d, e, forward, start, reach) >= max((co.x * start + co.y) * start + co.z, 0.0) {
+        return vec2<f32>(min(state.x, sweep_flush_nearest(d, e, forward, start, to, reach)), 1.0);
+    }
+    var lo = start;
+    var hi = to;
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        let mid = 0.5 * (lo + hi);
+        if sweep_flush_away(d, e, forward, mid, reach) < max((co.x * mid + co.y) * mid + co.z, 0.0) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let high_hi = max((co.x * hi + co.y) * hi + co.z, 0.0);
+    return vec2<f32>(min(state.x, min(high_hi, sweep_flush_nearest(d, e, forward, hi, to, reach))), 1.0);
+}
+
+// Where a flush section's search for the plane through a point came to rest: the leg and how far
+// along it; minus one where it ran off the path's start and one off its end; and how far the
+// point surely is from every section it passed.
+struct FlushStop {
+    i: u32,
+    f: f32,
+    ended: f32,
+    clear: f32,
+}
+
+// The search for the plane through a point, from a fraction `f0` along leg `i0`:
+// `fieldform_field::Swept`'s `flush_search`, to the line.
+fn sweep_flush_search(
+    span: CurveSpan,
+    planes: u32,
+    p: vec3<f32>,
+    i0: u32,
+    f0: f32,
+    reach: f32,
+) -> FlushStop {
+    let last = span.count - 1u;
+    var i = i0;
+    var co = sweep_flush_height(span, planes, i, p);
+    // Passed the plane where it starts, and the search goes forward to the first plane the point
+    // has not; or not reached it, and back to the first it has. Either way a leg is walked from
+    // `s = 0` to `s = 1`, its heights turned over going back, so that they are positive and
+    // falling toward the plane sought.
+    let forward = (co.x * f0 + co.y) * f0 + co.z >= 0.0;
+    var s = f0;
+    if !forward {
+        s = 1.0 - f0;
+    }
+    var clear = vec2<f32>(1e30, 0.0);
+    var ended = 0.0;
+    for (var k = 0u; k <= span.count; k = k + 1u) {
+        if s >= 1.0 {
+            if forward {
+                i = i + 1u;
+            } else {
+                if i == 0u {
+                    ended = -1.0;
+                    break;
+                }
+                i = i - 1u;
+            }
+            s = 0.0;
+        }
+        if forward && i == last {
+            ended = 1.0;
+            break;
+        }
+        co = sweep_flush_height(span, planes, i, p);
+        if !forward {
+            co = vec3<f32>(-co.x, 2.0 * co.x + co.y, -(co.x + co.y + co.z));
+        }
+        let stop = sweep_first_stop(co.x, co.y, co.z, s);
+        var to = 1.0;
+        if stop.x >= 0.0 {
+            to = stop.x;
+        }
+        let a = curve_points[span.start + i].xyz;
+        let d = p - a;
+        let e = curve_points[span.start + i + 1u].xyz - a;
+        clear = sweep_flush_clear(clear, d, e, forward, co, s, to, reach);
+        s = to;
+        if stop.x >= 0.0 {
+            // **Stopped short of a plane, the search goes on if the next leg sets off falling
+            // again**: the height has a corner at every joint, and out where it runs almost
+            // level the first dip is not the lowest. Past the path's own end there is no leg to
+            // go on to.
+            var onward = false;
+            if stop.y < 0.5 {
+                if forward {
+                    if i + 2u <= last {
+                        onward = sweep_flush_height(span, planes, i + 1u, p).y < 0.0;
+                    }
+                } else if i > 0u {
+                    let before = sweep_flush_height(span, planes, i - 1u, p);
+                    onward = 2.0 * before.x + before.y < 0.0;
+                }
+            }
+            if !onward {
+                break;
+            }
+            if clear.y > 0.5 {
+                clear.x = min(clear.x, sweep_flush_nearest(d, e, forward, to, 1.0, reach));
+            }
+            s = 1.0;
+        }
+    }
+    s = min(s, 1.0);
+    var f = s;
+    if !forward {
+        f = 1.0 - s;
+    }
+    if ended > 0.0 {
+        i = last - 1u;
+        f = 1.0;
+    }
+    if ended < 0.0 {
+        i = 0u;
+        f = 0.0;
+    }
+    return FlushStop(i, f, ended, clear.x);
+}
+
+// **A section started flush, landed on the plane that contains the point**:
+// `fieldform_field::Swept`'s `land_flush`. Its planes are the section's own plane as the frame
+// carries it to each point of the walk, sent after the frame's samples facing along the path, and
+// between two points the plane's normal is the mix of the two, so the plane through a point is a
+// root of the quadratic a square section's is.
+//
+// A tilted plane through a point crosses the path a reach times the tangent of the tilt from
+// the point's nearest place, which is many legs on a fine walk. So the plane is walked to, from
+// the nearest place, one leg at a time, to the first place the point's height over the leg's
+// planes is nought: the first, since out near where a bend's planes close in there is more than
+// one and a search by doubling steps stepped over the right one.
+//
+// **And past where they close in, to where the point comes nearest a plane**
+// (`sweep_first_stop`): two planes through a point meet and are gone as it crosses there, and
+// the walk went on to the next plane that passed through it, eight legs along, where a 200 mm
+// square round a bend read 5.8 mm with 4 mm of room.
+//
+// The first landing slid straight along the nearest place's tangent, which on a bend ends
+// beside the path: a 200 mm square started flush round a bend of 185 stood a mean 1.4 mm and up
+// to 18 mm from where its path carries it.
+fn sweep_landing_flush(
+    span: CurveSpan,
+    fspan: CurveSpan,
+    best_i: u32,
+    p: vec3<f32>,
+    ua: vec3<f32>,
+    vb: vec3<f32>,
+    reach: f32,
+) -> SweepLanding {
+    let hit = segment_hit(span, best_i, p);
+    let last = span.count - 1u;
+    let tilt = curve_points[fspan.start + span.count].xyz;
+    let turn = curve_points[fspan.start + span.count + 1u].xyz;
+    let owed = curve_points[fspan.start + span.count + 2u].xyz;
+    let planes = fspan.start + span.count + 3u;
+    let arc = curve_points[span.start + last].w;
+    // The reach lengthened by the most the cubic stands off the legs, as every bound by the
+    // distance from the legs is (`SweepLanding::bulge`).
+    let bulge = turn.z;
+    let stop = sweep_flush_search(span, planes, p, best_i, hit.t, reach + bulge);
+    var i = stop.i;
+    var f = stop.f;
+    let ended = stop.ended;
+    var clear = stop.clear;
+    var w = 0.0;
+    var landed = vec3<f32>(0.0);
+    // The leg first, so its two joints' tangents are read once, for the cubic and the frame.
+    if ended < 0.0 {
+        i = 0u;
+        f = 0.0;
+    } else if ended > 0.0 {
+        i = last - 1u;
+        f = 1.0;
+    }
+    let j = min(i + 1u, last);
+    let ta = sweep_tangent(span, i);
+    let tb = sweep_tangent(span, j);
+    if ended < 0.0 {
+        // Before the path's start the frame is held, and the point is slid along the first leg
+        // onto the start's own plane, as it always was. It is past every plane by at least its
+        // height over that one.
+        let a = curve_points[span.start].xyz;
+        let dir = normalize(curve_points[span.start + 1u].xyz - a);
+        let m0 = curve_points[planes].xyz;
+        let over = dot(p - a, m0);
+        let slide = over / dot(dir, m0);
+        clear = min(clear, abs(over));
+        w = slide;
+        landed = p - a - dir * slide;
+    } else if ended > 0.0 {
+        let b = curve_points[span.start + last].xyz;
+        let dir = normalize(b - curve_points[span.start + last - 1u].xyz);
+        let m1 = curve_points[planes + last].xyz;
+        let over = dot(p - b, m1);
+        let slide = over / dot(dir, m1);
+        clear = min(clear, abs(over));
+        w = arc + slide;
+        landed = p - b - dir * slide;
+    } else {
+        f = clamp(f, 0.0, 1.0);
+        let a = curve_points[span.start + i].xyz;
+        let e = curve_points[span.start + i + 1u].xyz - a;
+        let len = length(e);
+        // **Onto the plane through the cubic, a Newton step from the leg's** (`spine_bulge`):
+        // the search finds the plane through the leg's place, and a tilted plane turns the
+        // cubic's stand-off across the path into a slide along it. `fieldform_field::Swept`'s
+        // `land_flush`, to the line.
+        let ends = spine_cubic_ends(span, spine_corners(span, fspan), i, e, len, ta, tb);
+        let m0 = curve_points[planes + i].xyz;
+        let dm = curve_points[planes + j].xyz - m0;
+        let off = p - a - e * f - cubic_off_the_leg(ends, e, len, f);
+        let normal = m0 + dm * f;
+        let rate = dot(off, dm) - dot(cubic_heading(ends, e, len, f), normal);
+        if abs(rate) > 1e-12 {
+            f = clamp(f - dot(off, normal) / rate, 0.0, 1.0);
+        }
+        w = curve_points[span.start + i].w + len * f;
+        landed = p - a - e * f - cubic_off_the_leg(ends, e, len, f);
+    }
+    let ma = curve_points[planes + i].xyz;
+    var across = ma * (1.0 - f) + curve_points[planes + j].xyz * f;
+    let al = length(across);
+    if al > 1e-12 {
+        across = across / al;
+    } else {
+        across = ma;
+    }
+    var tan = ta * (1.0 - f) + tb * f;
+    let tl = length(tan);
+    if tl > 1e-12 {
+        tan = tan / tl;
+    } else {
+        tan = ta;
+    }
+    let n0 = curve_points[fspan.start + i].xyz;
+    var nor = n0 * (1.0 - f) + curve_points[fspan.start + j].xyz * f;
+    nor = nor - tan * dot(nor, tan);
+    let nl = length(nor);
+    if nl > 1e-12 {
+        nor = nor / nl;
+    } else {
+        nor = n0;
+    }
+    let bin = cross(tan, nor);
+    // The profile's own pair written in the frame where the path *starts*, then rebuilt in the
+    // frame here, which is what carries the tilt along -- decomposed against this shader's own
+    // frame rather than handed across, because the two sides flatten the curve differently --
+    // and squared up against the plane the point was landed on, so its two coordinates are
+    // distances in that plane.
+    let ts = sweep_tangent(span, 0u);
+    let ns = curve_points[fspan.start].xyz;
+    let bs = cross(ts, ns);
+    let ca = vec3<f32>(dot(ua, ts), dot(ua, ns), dot(ua, bs));
+    let cb = vec3<f32>(dot(vb, ts), dot(vb, ns), dot(vb, bs));
+    var u = tan * ca.x + nor * ca.y + bin * ca.z;
+    u = u - across * dot(u, across);
+    let ul = length(u);
+    if ul > 1e-12 {
+        u = u / ul;
+    }
+    var v = tan * cb.x + nor * cb.y + bin * cb.z;
+    v = v - across * dot(v, across);
+    v = v - u * dot(v, u);
+    let vl = length(v);
+    if vl > 1e-12 {
+        v = v / vl;
+    }
+    let square = dot(tan, across);
+    let lean = abs(square);
+    let toward = (w - arc * 0.5) * lean;
+    let slab = abs(toward) - arc * 0.5 * lean;
+    return SweepLanding(
+        vec2<f32>(dot(landed, u), dot(landed, v)), square, slab, toward, w, sqrt(hit.d2), tilt,
+        abs(ended), turn.x, 3.0, owed, turn.y, clear, bulge
+    );
+}
+
+// The landing of a sweep under a law. **A section held square that a law moves or a window cuts
+// lands on its own plane**; the generator says so by sending the divisor negative, which is the
+// leaf's own verdict (`fieldform_field::sweep_lands_on_its_section`) in a slot, because a drag
+// can bring a law's numbers to rest and back without the shader being rebuilt. At rest it is
+// the plain sweep and makes the first landing, as the leaf does.
+fn sweep_law_landing(
+    span: CurveSpan,
+    fspan: CurveSpan,
+    best_i: u32,
+    p: vec3<f32>,
+    ua: vec3<f32>,
+    vb: vec3<f32>,
+    held: f32,
+    bend: vec3<f32>,
+) -> SweepLanding {
+    if held < 0.5 && bend.x < 0.0 {
+        return sweep_landing_square(span, fspan, best_i, p, true);
+    }
+    return sweep_landing(span, fspan, best_i, p, ua, vb, held, bend.y);
+}
+
+// What a sweep's reading is divided by where a point landed. As it comes, unless it comes
+// negative: then the section is landed on its own plane, and what the number means is the
+// landing's to say.
+//
+// **A section held square** (`how` one): the number is the leaf's divisor on the curve as the
+// leaf flattens it, which owes the polyline its frame's lean and twist as well as its bend
+// (`LandingBend`). Those two belong to the walk this shader is handed, which is cut coarser than
+// the leaf's, so they are taken from the walk's own entries: with `s` the walk's lean as a sine
+// and its twist taken to the reach, and `1 - c` its lean as `tilt.x`, the walk's divisor is no
+// more than `(1 + s) / (1 - has (1 - c))` times the one it was handed.
+//
+// **A section started flush** (`how` three): the number is one more than how fast the law moves
+// the section along the path, and the divisor is worked out here, from what the landing owes
+// this walk and for where the point stands: `fieldform_field::Leaning`'s `divisor`, to the line.
+// A tilted section's planes turn against how far a point is from its landing *in the section's
+// plane*, which is the section's reach for a point of the solid and several times that for a
+// point outside it, so one number for the whole solid claimed room that was not there. `turning`
+// is how fast the law turns the section, whose rate grows with that distance too.
+fn sweep_stretch_at(bend: vec3<f32>, at: SweepLanding, section: f32, slab: f32, turning: f32) -> f32 {
+    if bend.x >= 0.0 {
+        return bend.x;
+    }
+    if at.how > 2.5 {
+        let rate = -bend.x - 1.0;
+        // For how far the point can reach, not for the section's corner: `Leaning::divisor`.
+        let far = length(at.q) + abs(section) + max(slab, 0.0) / abs(at.square);
+        let at_the_reach = at.owed.x - at.owed.y * bend.y;
+        // Held where the planes would cross within that; past there the tube's bound answers.
+        let room = max(at.owed.x - at.owed.y * far, min(at_the_reach, 0.25 * at.owed.x));
+        if room <= 0.0 {
+            return 1e30;
+        }
+        let slide = sqrt(max(1.0 - at.owed.x * at.owed.x, 0.0))
+            + far * at.owed.z + rate + turning * max(far - bend.y, 0.0);
+        return max(at.leans * max(length(vec2<f32>(room, slide)), 1.0) / room, 1.0);
+    }
+    let has = -bend.x;
+    let lean = at.tilt.x;
+    let slide = sqrt(max(lean * (2.0 - lean), 0.0)) + bend.y * at.turn;
+    return has * (1.0 + slide) / max(1.0 - has * lean, 1e-3);
+}
+
+// **And no less than the path allows**, for a flush section divided where the point is. Nothing
+// of the solid is further from the path than its reach, so a point is at least its own distance
+// from the path less that from the solid, and at least as far from every section its landing
+// walked past as the landing says (`sweep_flush_clear`).
+//
+// **Out toward where the planes close in the section's reading is let go, and those are what is
+// read**: all of it is kept out to half way between the section's reach and there, and from
+// there less and less, to none where they close. The plane through a point out there is one of
+// two about to meet, and what the section reads in it says less and less of where the solid is.
+fn sweep_held_to_the_path(divided: f32, bend: vec3<f32>, at: SweepLanding) -> f32 {
+    if at.how > 2.5 && bend.x < 0.0 && divided > 0.0 {
+        let at_the_reach = at.owed.x - at.owed.y * bend.y;
+        var kept = 1.0;
+        if at_the_reach > 0.0 {
+            kept = clamp((at.owed.x - at.owed.y * length(at.q)) / (0.5 * at_the_reach), 0.0, 1.0);
+        }
+        return max(max(divided * kept, at.clear), at.near - bend.y - at.bulge);
+    }
+    return divided;
 }
 
 // How a swept section changes along its path -- `fieldform_field::SectionLaw`, as six numbers.
@@ -4437,7 +5225,7 @@ fn law_eased(shape: f32, t: f32) -> f32 {
 }
 
 // Where in the drawn section a point at `q` and arc `w` is read, once the law has turned the
-// section: `R(-theta) q`. `sweep-v2-spec.md` section 2's one mechanism, with the scale applied
+// section: `R(-theta) q`. The sweep v2 spec section 2's one mechanism, with the scale applied
 // by the caller because the reading has to be multiplied back by it.
 fn law_point(law: SweepLaw, q: vec2<f32>, w: f32) -> vec2<f32> {
     let theta = law.twist * law_eased(law.shape, law_fraction(law, w));
@@ -4479,6 +5267,20 @@ fn law_slab(law: SweepLaw, w: f32) -> f32 {
     return abs(w - (law.a0 + law.a1) * 0.5) - (law.a1 - law.a0) * 0.5;
 }
 
+// The law with a window that runs to the path's end ended at the end of the path this shader
+// walks, which the generator says by sending the end negative. It cannot send the length: it
+// knows the path flattened at the default, and this one is flattened as the view asks, so a
+// window measured on the first ended a little short of the second's end -- 0.06 mm off a flush
+// square's cap, read as a law only so that moving its numbers rebuilds nothing.
+fn law_on_path(law: SweepLaw, span: CurveSpan) -> SweepLaw {
+    if law.a1 >= 0.0 {
+        return law;
+    }
+    var out = law;
+    out.a1 = curve_points[span.start + span.count - 1u].w;
+    return out;
+}
+
 // A section's reading where the point landed, made the sweep's: shortened by the lean, capped
 // at the path's ends, and divided by the bend's stretch -- all of it, or inside the tube only
 // the caps read from inside (`sweep_in_tube`).
@@ -4501,13 +5303,15 @@ fn sweep_rim_over(
     // Shortened by how far the section leans, because a reading taken in a leaning section
     // overstates by `1 / cos`, and overstating is what the contract forbids.
     let lean = abs(at.square);
+    // The corner between a cap and a wall only past the path's own ends, for a point landed on
+    // its own section (`SweepLanding.past`); always, for the first landing.
+    let corner = lean >= 1.0 - 1e-6 && at.past > 0.5;
     if bend.z > 0.0 {
-        return sweep_in_tube_rim(
-            section, lean, at.slab, at.toward, lean >= 1.0 - 1e-6, at, closed, bend, rim
-        );
+        return sweep_in_tube_rim(section, lean, at.slab, at.toward, corner, at, closed, bend, rim);
     }
-    let divided = sweep_divided(section, lean, at.slab, at.toward, lean >= 1.0 - 1e-6, closed, bend.x, rim);
-    return sweep_held_to_tube(divided, at, bend);
+    let stretch = sweep_stretch_at(bend, at, section, at.slab, 0.0);
+    let divided = sweep_divided(section, lean, at.slab, at.toward, corner, closed, stretch, rim);
+    return sweep_held_to_tube(sweep_held_to_the_path(divided, bend, at), at, bend);
 }
 
 // The whole reading divided by the bend's stretch: the section shortened by the lean, the slab
@@ -4553,10 +5357,10 @@ fn sweep_held_to_tube(divided: f32, at: SweepLanding, bend: vec3<f32>) -> f32 {
     }
     let tube = min(-bend.z, at.tilt.z);
     let cos_lean = 1.0 - at.tilt.x;
-    if tube * cos_lean <= bend.y {
+    if tube * cos_lean <= bend.y + at.bulge {
         return divided;
     }
-    let reach = bend.y / cos_lean;
+    let reach = (bend.y + at.bulge) / cos_lean;
     return min(divided, max(at.near - reach, tube - at.near));
 }
 
@@ -4585,16 +5389,30 @@ fn sweep_law_rim_over(
     // Shortened by the lean, as `sweep_landing` shortens the whole path's slab and for its reason.
     let slab = law_slab(law, at.w) * lean;
     let toward = (at.w - (law.a0 + law.a1) * 0.5) * lean;
-    let corner = lean >= 1.0 - 1e-6 && law_upright(law);
+    // **And only past the path's own ends, for a point landed on its own section.** A window's
+    // cap part way along a leg is not square to the leg's walls -- the frame leans off the leg
+    // by up to half a joint's turn, so the section's coordinates slide as a point moves along
+    // the path -- and the hypotenuse of two readings that are not square to each other claims
+    // more than there is: 1.025 where 1.006 was allowed, on long legs carrying a small section.
+    let corner = lean >= 1.0 - 1e-6 && law_upright(law) && at.past > 0.5;
     if bend.z > 0.0 {
         return sweep_in_tube_rim(section, lean, slab, toward, corner, at, closed, bend, rim);
     }
-    let divided = sweep_divided(section, lean, slab, toward, corner, closed, bend.x, rim);
-    return sweep_held_to_tube(divided, at, bend);
+    // How fast the law turns the section, at the steepest of its shape: `SectionLaw::turn_rate`.
+    var steepest = 1.0;
+    if law.shape > 1.5 {
+        steepest = 1.875;
+    } else if law.shape > 0.5 {
+        steepest = 1.5;
+    }
+    let turning = steepest * abs(law.twist) / max(law.a1 - law.a0, 1e-12);
+    let stretch = sweep_stretch_at(bend, at, section, slab, turning);
+    let divided = sweep_divided(section, lean, slab, toward, corner, closed, stretch, rim);
+    return sweep_held_to_tube(sweep_held_to_the_path(divided, bend, at), at, bend);
 }
 
 // **Inside the tube the section reads as it is** -- `fieldform_field::Swept::distance`, and
-// `sweep-spec.md` section 4. The frame turns about no axis of its own, so the section's two
+// the sweep spec section 4. The frame turns about no axis of its own, so the section's two
 // coordinates change at the rate the point moves; the bend stretches only the arc, and only the
 // slab reads it. Past an end the map is rigid, so a positive slab is exact, and a negative one
 // is read inside the section, within the reach, where the stretch bounds it.
@@ -4664,10 +5482,10 @@ fn sweep_in_tube_rim(
     // -- a cosine of nought or less -- out of the tube without dividing by it.
     let tube = min(bend.z, at.tilt.z);
     let cos_lean = 1.0 - at.tilt.x;
-    if tube * cos_lean <= bend.y {
+    if tube * cos_lean <= bend.y + at.bulge {
         return divided;
     }
-    let reach = bend.y / cos_lean;
+    let reach = (bend.y + at.bulge) / cos_lean;
     var reading = divided;
     if at.tilt.y >= 0.0 {
         let allowance = at.tilt.x * (at.near + reach) + reach * at.tilt.y;
@@ -4715,10 +5533,11 @@ fn sweep_law_rim_on(
     ua: vec3<f32>,
     vb: vec3<f32>,
     held: f32,
-    law: SweepLaw,
+    written: SweepLaw,
     rim: vec4<f32>,
 ) -> f32 {
-    let at = sweep_landing(span, fspan, best_i, p, ua, vb, held);
+    let at = sweep_law_landing(span, fspan, best_i, p, ua, vb, held, bend);
+    let law = law_on_path(written, span);
     if at.square == 0.0 {
         return 1e30;
     }
@@ -4877,7 +5696,7 @@ fn wall_sweep_rim_on(
     wall: vec4<f32>,
     rim: vec4<f32>,
 ) -> f32 {
-    let at = sweep_landing(span, fspan, best_i, p, ua, vb, held);
+    let at = sweep_landing(span, fspan, best_i, p, ua, vb, held, bend.y);
     if at.square == 0.0 {
         return 1e30;
     }
@@ -5053,10 +5872,11 @@ fn wall_sweep_law_rim_on(
     vb: vec3<f32>,
     held: f32,
     wall: vec4<f32>,
-    law: SweepLaw,
+    written: SweepLaw,
     rim: vec4<f32>,
 ) -> f32 {
-    let at = sweep_landing(span, fspan, best_i, p, ua, vb, held);
+    let at = sweep_law_landing(span, fspan, best_i, p, ua, vb, held, bend);
+    let law = law_on_path(written, span);
     if at.square == 0.0 {
         return 1e30;
     }
@@ -5115,10 +5935,11 @@ fn wall_sweep_sharp_rim_on(
     vb: vec3<f32>,
     held: f32,
     wall: vec4<f32>,
-    law: SweepLaw,
+    written: SweepLaw,
     rim: vec4<f32>,
 ) -> f32 {
-    let at = sweep_landing(span, fspan, best_i, p, ua, vb, held);
+    let at = sweep_law_landing(span, fspan, best_i, p, ua, vb, held, bend);
+    let law = law_on_path(written, span);
     if at.square == 0.0 {
         return 1e30;
     }
@@ -5459,7 +6280,7 @@ fn sweep_rim_value_normal(
     // **The normal is read off the divided reading** -- `sweep_over` without the tube. It has
     // the surface's normal wherever the reading in the tube does, and none of the crease where
     // that reading gives way to the divided one, the frame's allowance out from the surface
-    // (`sweep-spec.md` section 4.1). Six readings a thousandth of a millimetre apart straddle
+    // (the sweep spec section 4.1). Six readings a thousandth of a millimetre apart straddle
     // the crease wherever the march stops about that far out, and its two slopes lean the
     // normal; the same goes for the four functions above.
     let level = vec3<f32>(bend.x, bend.y, 0.0);
@@ -5483,7 +6304,7 @@ fn sweep_rim_value_normal(
 }
 
 // A loft: closed sections passed through in turn along a centerline, interpolated **vertex to
-// vertex** -- `fieldform_field::Lofted`, arm for arm. `loft-spec.md` §8 and §13.
+// vertex** -- `fieldform_field::Lofted`, arm for arm. The loft spec §8 and §13.
 //
 // Every section was resampled to one vertex count with its corners matched to the others'
 // (`correspond`, on the CPU, once) and uploaded as `CurveUse::LoftSection`. The section at a
@@ -5502,18 +6323,55 @@ fn sweep_rim_value_normal(
 //
 // The landing is the sweep's own, held square: the nearest spine point, the rotation-minimising
 // frame there, and the arc carried past either end by the overshoot.
-// Three slots a section: its station, its binding, and its rails' slopes' binding -- the
-// section's own again at G0, where no slope is read.
+// Five slots a section: its station, its binding, its rails' slopes' binding -- the section's
+// own again at G0, where no slope is read -- and a thin loft's band, its two offsets across the
+// curve (nought and nought for a solid loft).
 fn loft_station(table: u32, k: u32) -> f32 {
-    return params[table + 3u * k];
+    return params[table + 5u * k];
 }
 
 fn loft_binding(table: u32, k: u32) -> u32 {
-    return u32(params[table + 3u * k + 1u]);
+    return u32(params[table + 5u * k + 1u]);
 }
 
 fn loft_slope_binding(table: u32, k: u32) -> u32 {
-    return u32(params[table + 3u * k + 2u]);
+    return u32(params[table + 5u * k + 2u]);
+}
+
+fn loft_band(table: u32, k: u32) -> vec2<f32> {
+    return vec2<f32>(params[table + 5u * k + 3u], params[table + 5u * k + 4u]);
+}
+
+// A centred band of half-width `r` along the open chain at `t` through span `i`: a rectangle
+// along each segment and a disc at each joint, and at the ends when `round` -- the union, by
+// the least of its pieces. `Lofted::open_distance`, line for line.
+fn loft_open_distance(table: u32, i: u32, t: f32, eased: f32, q: vec2<f32>, r: f32, round: bool) -> f32 {
+    let m = curve_spans[loft_binding(table, i)].count;
+    if (m < 2u) {
+        return 1e30;
+    }
+    var a = loft_vertex(table, 0u, i, t, eased, 0u);
+    var best = 1e30;
+    if (round) {
+        best = length(q - a) - r;
+    }
+    for (var j = 1u; j < m; j = j + 1u) {
+        let b = loft_vertex(table, 0u, i, t, eased, j);
+        let ab = b - a;
+        let len = length(ab);
+        if (len > 0.0) {
+            let dir = ab / len;
+            let d = q - a;
+            let u = abs(dot(d, dir) - 0.5 * len) - 0.5 * len;
+            let v = abs(dir.x * d.y - dir.y * d.x) - r;
+            best = min(best, length(max(vec2<f32>(u, v), vec2<f32>(0.0))) + min(max(u, v), 0.0));
+        }
+        if (j + 1u < m || round) {
+            best = min(best, length(q - b) - r);
+        }
+        a = b;
+    }
+    return best;
 }
 
 // Vertex `j` of section `k`, as uploaded.
@@ -5579,6 +6437,8 @@ fn loft_section_distance(table: u32, count: u32, i: u32, t: f32, eased: f32, q: 
     return select(nearest, -nearest, inside);
 }
 
+// `wall`: nought for a solid loft, one round loops, two along open chains cut square, three
+// along open chains rounded -- `Lofted`'s `LoftWallKind`.
 fn loft_on(
     span: CurveSpan,
     fspan: CurveSpan,
@@ -5589,11 +6449,12 @@ fn loft_on(
     eased: f32,
     stretch: f32,
     rim: vec4<f32>,
+    wall: f32,
 ) -> f32 {
-    // Held square: the profile axes are ignored and `held` is nought.
-    let at = sweep_landing(
-        span, fspan, best_i, p, vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), 0.0
-    );
+    // Held square and landed in the plane that contains the point, as `Lofted::distance` is:
+    // a loft's section changes along its path by definition, and read in the section beside
+    // the path, as the first landing read it, it stepped where two nearest places met.
+    let at = sweep_landing_square(span, fspan, best_i, p, false);
     if at.square == 0.0 {
         return 1e30;
     }
@@ -5612,7 +6473,19 @@ fn loft_on(
     let a1 = loft_station(table, i + 1u);
     let h = a1 - a0;
     let t = select(0.0, clamp((w - a0) / h, 0.0, 1.0), h > 0.0);
-    let section = loft_section_distance(table, count, i, t, eased, q);
+    // A thin loft's band, straight between the two listed ones whatever the smoothness.
+    let band = mix(loft_band(table, i), loft_band(table, i + 1u), t);
+    let mid = 0.5 * (band.x + band.y);
+    let half = 0.5 * (band.y - band.x);
+    var section = 0.0;
+    if (wall > 1.5) {
+        section = loft_open_distance(table, i, t, eased, q, half, wall > 2.5);
+    } else {
+        section = loft_section_distance(table, count, i, t, eased, q);
+        if (wall > 0.5) {
+            section = abs(section - mid) - half;
+        }
+    }
 
     // The slab over the stretch the sections occupy, and the corner where the two are square,
     // which for a section held square to its path they always are.
@@ -5637,8 +6510,9 @@ fn loft_distance(
     count: u32,
     eased: f32,
     stretch: f32,
+    wall: f32,
 ) -> f32 {
-    return loft_rim_distance(spine, frame, p, table, count, eased, stretch, NO_RIM);
+    return loft_rim_distance(spine, frame, p, table, count, eased, stretch, NO_RIM, wall);
 }
 
 fn loft_value_normal(
@@ -5649,8 +6523,9 @@ fn loft_value_normal(
     count: u32,
     eased: f32,
     stretch: f32,
+    wall: f32,
 ) -> vec4<f32> {
-    return loft_rim_value_normal(spine, frame, p, table, count, eased, stretch, NO_RIM);
+    return loft_rim_value_normal(spine, frame, p, table, count, eased, stretch, NO_RIM, wall);
 }
 
 // The loft with its rims rounded or chamfered where the side meets the first and the last
@@ -5665,13 +6540,14 @@ fn loft_rim_distance(
     eased: f32,
     stretch: f32,
     rim: vec4<f32>,
+    wall: f32,
 ) -> f32 {
     let span = curve_spans[spine];
     if span.count < 2u {
         return 1e30;
     }
     let best_i = nearest_segment(span, p).i;
-    return loft_on(span, curve_spans[frame], best_i, p, table, count, eased, stretch, rim);
+    return loft_on(span, curve_spans[frame], best_i, p, table, count, eased, stretch, rim, wall);
 }
 
 // Value and normal from one walk of the spine, as `sweep_value_normal` is and for the measured
@@ -5685,6 +6561,7 @@ fn loft_rim_value_normal(
     eased: f32,
     stretch: f32,
     rim: vec4<f32>,
+    wall: f32,
 ) -> vec4<f32> {
     let span = curve_spans[spine];
     if span.count < 2u {
@@ -5703,7 +6580,7 @@ fn loft_rim_value_normal(
             weight = 1.0 - 2.0 * f32((k - 1u) % 2u);
             step[axis] = h * weight;
         }
-        let reading = loft_on(span, fspan, best_i, p + step, table, count, eased, stretch, rim);
+        let reading = loft_on(span, fspan, best_i, p + step, table, count, eased, stretch, rim, wall);
         if k == 0u {
             value = reading;
         } else {
@@ -5852,7 +6729,7 @@ fn pipe_normal(index: u32, p: vec3<f32>) -> vec3<f32> {
 // six places `march` reads the field, so the source grew by a line an operand and the *compiled*
 // function grew by 1 835 — a spine walk and its five loops, six times over. The driver's compile
 // is a power of about 2–2.5 in that size, so sixteen pipes cost 123 seconds against two pipes'
-// 0.65. Measured in `union-compile-8fa06b7.md`.
+// 0.65. Measured in the union compile note.
 //
 // The operands differ by two integers. A pipe is a spine index and a radius slot, both of which
 // live in buffers already, so the whole list collapses to one walk behind a loop: `first + k` and

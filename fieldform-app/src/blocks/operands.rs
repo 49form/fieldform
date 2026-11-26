@@ -4,7 +4,7 @@
 //!
 //! **One row for every operand slot there is (D9).** A boolean's list, a blend's pair, a morph's
 //! two and a pattern's one are all the same question — which block does this read — so they are
-//! one widget, and the empty state the owner ruled on (`notebook-spec.md` §7.2, §6.5) is drawn
+//! one widget, and the empty state the owner ruled on (the notebook spec §7.2, §6.5) is drawn
 //! once rather than once per panel. Two panels showing the same hole would drift, and would teach
 //! two habits for one idea.
 //!
@@ -88,7 +88,7 @@ impl App {
             }
             self.curve_slot_field(ui, salt, slot, offered, missing);
         });
-        // The curve itself, under the row that names it (`notebook-spec.md` §7.1, §17).
+        // The curve itself, under the row that names it (the notebook spec §7.1, §17).
         if let Some(read) = slot.source() {
             self.host_nested_curve(ui, read);
         }
@@ -182,7 +182,7 @@ impl App {
     /// A filled slot draws as it always has — a field to type a name into or drop a block on,
     /// [`Self::reference_field_in`] carrying the whole of both. An empty one draws **in the error
     /// state**, because a block with a hole cannot be worked out: it is left out of the viewport
-    /// while everything beside it carries on (`notebook-spec.md` §7.2), and *Measure*,
+    /// while everything beside it carries on (the notebook spec §7.2), and *Measure*,
     /// wall-thickness and the promise check decline rather than answer about a part with a body
     /// silently missing.
     ///
@@ -291,7 +291,7 @@ impl App {
                 remove = true;
             }
         });
-        // **And the block it reads, under the row that reads it** (`notebook-spec.md` §7.1, §17).
+        // **And the block it reads, under the row that reads it** (the notebook spec §7.1, §17).
         // After the horizontal, so it opens *below* the label and the field rather than beside
         // them: the row says which block, and this is the block.
         //

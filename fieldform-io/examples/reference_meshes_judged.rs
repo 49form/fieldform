@@ -28,8 +28,8 @@ fn main() {
         std::process::exit(2);
     }
     println!(
-        "{:<14} {:<7} {:>8} {:>8} {:>6} {:>6} {:>6} {:>6} {:>9} {:>8} {:>6}  {}",
-        "file", "detail", "tris", "chord", "off", "off99", "unc", "unc99", "vol diff", "slack", "time", "faults"
+        "{:<14} {:<7} {:>8} {:>8} {:>6} {:>6} {:>6} {:>6} {:>9} {:>8} {:>6}  faults",
+        "file", "detail", "tris", "chord", "off", "off99", "unc", "unc99", "vol diff", "slack", "time"
     );
     for path in files {
         let name = std::path::Path::new(&path).file_stem().unwrap().to_string_lossy().to_string();

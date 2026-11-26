@@ -49,7 +49,9 @@ fn thinnest_end(a: f64, b: f64) -> f64 {
 /// A sphere: the simplest exact distance field there is.
 #[derive(Copy, Clone, Debug)]
 pub struct Sphere {
+    /// The sphere's centre, millimetres.
     pub centre: Point3<f64>,
+    /// The sphere's radius, millimetres.
     pub radius: f64,
 }
 
@@ -83,6 +85,7 @@ impl ScalarField for Sphere {
 /// three equal sides, and the graph builds one from its node's three sizes like any other box.
 #[derive(Copy, Clone, Debug)]
 pub struct Cuboid {
+    /// The box's centre, millimetres.
     pub centre: Point3<f64>,
     /// Full side lengths, not half-extents: it is what a person types off a drawing.
     pub size: Vector3<f64>,
@@ -228,13 +231,13 @@ impl Segment {
     }
 
     /// The query point, in the frame where the segment is centred on the origin along +Z.
-    fn to_local(&self, p: Point3<f64>) -> Point3<f64> {
+    fn to_local(self, p: Point3<f64>) -> Point3<f64> {
         let q = p - self.midpoint;
         Point3::new(q.dot(&self.u), q.dot(&self.v), q.dot(&self.w))
     }
 
     /// A direction computed in the local frame, back in world space.
-    fn to_world(&self, n: Vector3<f64>) -> Vector3<f64> {
+    fn to_world(self, n: Vector3<f64>) -> Vector3<f64> {
         self.u * n.x + self.v * n.y + self.w * n.z
     }
 }
@@ -245,7 +248,7 @@ impl Segment {
 /// motion plus a uniform scale on purpose: those keep a distance a distance. A general linear map
 /// does not — the distance in the sheared space is not the distance in the world, so a sheared
 /// `Cuboid` would have to report a lower bound and every blend against it would be marked
-/// approximate (`cad-toolset-map.md` §1). This is the shape itself, so it is exact in both regions.
+/// approximate (the cad toolset map note §1). This is the shape itself, so it is exact in both regions.
 ///
 /// # The arithmetic
 ///
@@ -907,12 +910,14 @@ impl ScalarField for Point {
 /// [`fieldform_scene::Fillet`] typed and its exponent -- 2 a circle, 3 G2, 1 a chamfer.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Edge {
+    /// How far back from the edge each face is cut, millimetres; nought or less leaves it sharp.
     pub reach: f64,
+    /// The n of the n-norm across the edge: 2 a circular round, 3 G2, 1 a flat chamfer.
     pub exponent: f64,
 }
 
 /// A solid's reading from its per-axis distances `d` (negative inside each slab), with every edge
-/// cut back `edge.reach`: the rounded form of `‖d₊‖ + min(max d, 0)` (`round-chamfer-spec.md` §3).
+/// cut back `edge.reach`: the rounded form of `‖d₊‖ + min(max d, 0)` (the round chamfer spec §3).
 ///
 /// **Rounded, at any exponent above one, is the same formula on the inner solid with the n-norm:**
 /// `q = d + k`, `‖q₊‖ₙ + min(max q, 0) − k`. At n = 2 that is the rounded box exactly -- the
@@ -954,7 +959,9 @@ pub(crate) fn edged(d: &[f64], edge: Edge) -> f64 {
 /// A box with every edge cut back alike -- [`Cuboid`]'s centre and full sides, and an [`Edge`].
 #[derive(Copy, Clone, Debug)]
 pub struct EdgedCuboid {
+    /// The box before its edges are cut back.
     pub cuboid: Cuboid,
+    /// How every edge is cut back.
     pub edge: Edge,
 }
 
@@ -1313,7 +1320,7 @@ enum ConeCut {
 }
 
 /// A cone with its circular edges cut back alike -- and its apex, where a radius is nought:
-/// [`Cone`]'s two points and radii, and an [`Edge`] (`round-chamfer-spec.md` §3.2).
+/// [`Cone`]'s two points and radii, and an [`Edge`] (the round chamfer spec §3.2).
 ///
 /// **Read in the meridian half-plane as a convex polygon**, which is what makes two of the three
 /// shapes exact where a box's chamfer is a bound: a solid of revolution's nearest point lies in

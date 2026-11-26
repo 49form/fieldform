@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) 2026 49form
 //! `fieldform-mcp`: a byte relay between an MCP client's stdio and a FieldForm application's
-//! local agent endpoint (`mcp-server-spec.md` §3.1).
+//! local agent endpoint (the MCP server spec §3.1).
 //!
 //! **It parses nothing.** The MCP server lives in the application; this exists because a windowed
 //! application is not a dependable stdio process on Windows, and so one client configuration can

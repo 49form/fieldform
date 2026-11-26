@@ -390,7 +390,7 @@ fn main() {
     );
 
     // **Whose cadence.** The same bands, and the whole frame for comparison, under each schedule.
-    let sweeps: [(&str, Vec<Range<u32>>); 2] = [("whole", vec![0..px]), ("banded", bands.clone())];
+    let sweeps: [(&str, Vec<Range<u32>>); 2] = [("whole", std::iter::once(0..px).collect()), ("banded", bands.clone())];
     let schedules = [Schedule::InTheFrame, Schedule::InThePaint, Schedule::OwnCadence];
     let mut seen: Vec<Vec<Cadence>> = sweeps
         .iter()

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! The read tools: `inspect`, `measure`, `check` and `sample` (`mcp-server-spec.md` §5.7–5.10).
+//! The read tools: `inspect`, `measure`, `check` and `sample` (the MCP server spec §5.7–5.10).
 //!
 //! **They read and never edit**, so none of them marks an undo step or moves the revision, and
 //! each asks the document the questions the application already asks: the measure the console's
@@ -200,19 +200,22 @@ impl App {
                 o
             })
             .collect();
+        // Every kind by name, with no wildcard: a third kind read as a bound would tell an agent
+        // its magnitude is safe to step by when it is not.
         let normalization = match field.normalization() {
             Normalization::Distance => "Distance",
-            _ => "LowerBound",
+            Normalization::LowerBound => "LowerBound",
+            Normalization::SignOnly => "SignOnly",
         };
         Reply {
             json: json!({
                 "ok": true,
                 "target": target.map(|id| self.block_summary(id)),
                 "normalization": normalization,
-                "meaning": if normalization == "Distance" {
-                    "negative inside, positive outside; the magnitude is a distance in mm (never an overestimate)"
-                } else {
-                    "negative inside, positive outside; the magnitude is only a lower bound on the distance"
+                "meaning": match normalization {
+                    "Distance" => "negative inside, positive outside; the magnitude is a distance in mm (never an overestimate)",
+                    "LowerBound" => "negative inside, positive outside; the magnitude is only a lower bound on the distance",
+                    _ => "negative inside, positive outside; only the sign is promised, and the magnitude may overstate the distance",
                 },
                 "samples": values,
             }),

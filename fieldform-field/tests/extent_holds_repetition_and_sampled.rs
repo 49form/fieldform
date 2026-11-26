@@ -495,14 +495,14 @@ fn a_shelled_conformal_gyroid_on_a_flat_panel_s_extent_holds_every_solid_point()
 }
 
 #[test]
-#[ignore = "drawn-surface slack of a few tenths of a millimetre or less (bake margin, tessellation, rounding) -- tile-mask-design-01941c5.md 1.8 R7"]
+#[ignore = "drawn-surface slack of a few tenths of a millimetre or less (bake margin, tessellation, rounding) -- the tile mask design note 1.8 R7"]
 fn a_shelled_conformal_bcc_on_a_domed_panel_s_extent_holds_every_solid_point() {
     let (doc, g, l) = conformal(panel(4, 10.0, 8.0), Some(6.0), LatticeCell::Bcc, LatticePhase::Strut { radius: lit(1.0) });
     holds("conformal bcc, domed panel, shell 6", check(&doc, &g, l, None));
 }
 
 #[test]
-#[ignore = "drawn-surface slack of a few tenths of a millimetre or less (bake margin, tessellation, rounding) -- tile-mask-design-01941c5.md 1.8 R7"]
+#[ignore = "drawn-surface slack of a few tenths of a millimetre or less (bake margin, tessellation, rounding) -- the tile mask design note 1.8 R7"]
 fn a_shelled_conformal_solid_on_a_domed_panel_s_extent_holds_every_solid_point() {
     let (doc, g, l) = conformal(panel(4, 10.0, 8.0), Some(6.0), LatticeCell::SchwarzD, LatticePhase::Solid { density: lit(0.5) });
     holds("conformal schwarz D solid, domed panel, shell 6", check(&doc, &g, l, None));

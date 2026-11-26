@@ -454,11 +454,10 @@ pub(crate) fn regular_grid<M: QuadTopology + ?Sized>(
     edge([(0, 2), (0, 1)], h[3], &mut g)?; // u = 0 edge
 
     for (slot, he) in [((0, 0), h[0]), ((3, 0), h[1]), ((3, 3), h[2]), ((0, 3), h[3])] {
-        match diagonal(he) {
-            Some(v) => g[slot.0][slot.1] = Some(pos(v)),
-            // A diagonal is missing whenever either edge beside it is, and both of those have
-            // already been allowed or refused above. Left empty for the reflection below.
-            None => {}
+        // A diagonal is missing whenever either edge beside it is, and both of those have
+        // already been allowed or refused above. Left empty for the reflection below.
+        if let Some(v) = diagonal(he) {
+            g[slot.0][slot.1] = Some(pos(v));
         }
     }
 
@@ -686,6 +685,8 @@ pub struct LimitSurface {
 }
 
 impl LimitSurface {
+    /// An evaluator over a closed cage's mesh, at the default descent limit. Copies the mesh, so
+    /// a later edit to the cage needs a new evaluator.
     pub fn new(cage: &Cage) -> Self {
         Self::over(cage.mesh())
     }
@@ -1083,8 +1084,14 @@ impl LimitSurface {
 /// One watertight triangle mesh sampled off a [`LimitSurface`], with an exact analytic normal
 /// per vertex rather than one recovered from the triangles themselves.
 pub struct Tessellation {
+    /// The welded vertices on the limit surface, in millimetres; a point shared by several
+    /// faces' grids is one vertex.
     pub positions: Vec<Point3<f64>>,
+    /// The exact unit normal at each vertex, parallel to `positions`. On a crease, where the
+    /// sides disagree, it is their normalised mean; `crease_corner_normals` has each side's.
     pub normals: Vec<Vector3<f64>>,
+    /// Indices into `positions`, each triangle wound the way the face it was sampled from is,
+    /// which on a closed cage puts its right-hand-rule normal outward.
     pub triangles: Vec<[u32; 3]>,
     /// Which face of the original mesh each triangle was sampled from, parallel to `triangles`.
     pub triangle_faces: Vec<FaceId>,

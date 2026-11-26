@@ -79,13 +79,13 @@ pub(crate) const NODE_META_PATH: &str = "history/node-meta.json";
 /// entry of its own is carried through untouched instead, which
 /// `unrecognised_entries_anywhere_are_carried_untouched` proves.
 pub(crate) const ARRANGEMENT_PATH: &str = "history/arrangement.json";
-/// The graph view's layout (`notebook-graph-view-spec.md` ruling 2): an entry of its own, absent
+/// The graph view's layout (the notebook graph view spec ruling 2): an entry of its own, absent
 /// until somebody uses the graph, so an older build carries it through untouched.
 pub(crate) const GRAPH_LAYOUT_PATH: &str = "history/graph-layout.json";
 
 /// The same as [`CREATED_PATH`], for curves.
 pub(crate) const CURVES_CREATED_PATH: &str = "history/curves-created.json";
-/// Names given to profile rows, by the row's first curve (`profile-group-spec.md` §3.3). A
+/// Names given to profile rows, by the row's first curve (the profile group spec §3.3). A
 /// side entry like the creation times, for the same reason: a name changes no shape, so an
 /// older build that never reads it draws exactly the right geometry and carries the entry
 /// through byte-intact. Left out when there are none.
@@ -99,9 +99,9 @@ pub(crate) const PROFILE_NAMES_PATH: &str = "history/profile-names.json";
 /// row and no geometry — and carries this through byte-intact, where an unknown field in a
 /// `deny_unknown_fields` table would be a failed load instead.
 pub(crate) const DECLARED_CURVES_PATH: &str = "history/declared-curves.json";
-/// Where every block sits in the list: nested, free, or a variable (`block-ownership-spec.md`
+/// Where every block sits in the list: nested, free, or a variable (the block ownership spec
 /// §9). A nested block names no parent since 112 — it is drawn inside every block that reads it,
-/// and the readers are the graph's to answer (`notebook-spec.md` §12).
+/// and the readers are the graph's to answer (the notebook spec §12).
 ///
 /// An entry of its own for the reason [`ARRANGEMENT_PATH`] is: `NodeMeta` denies a field it does
 /// not know, so a field there would be a failed load in an older build, where an entry of its own
@@ -132,7 +132,7 @@ pub(crate) const SURFACE_POINTS_PATH: &str = "history/surface-points.json";
 /// Sketches (`Document::sketches`), by the curve each one is: which plane block it lies on and its
 /// points across that plane. Absent before 3.29, and left out when there are none.
 pub(crate) const SKETCHES_PATH: &str = "history/sketches.json";
-/// Relations between curves (`profile-group-spec.md` §5.5), a side entry and a minor bump.
+/// Relations between curves (the profile group spec §5.5), a side entry and a minor bump.
 /// A relation does not change the shape: the points it drives are already in the curves, so
 /// an older build that never reads this draws exactly the right geometry and carries the
 /// entry through byte-intact. What it loses is the future behaviour -- editing a master there
@@ -174,6 +174,9 @@ pub(crate) const SECTIONS_PATH: &str = "view/sections.json";
 /// The curvature combs, in the order they were made. Beside the relations, being records about
 /// curves that change none of them; left out when there are none.
 pub(crate) const COMBS_PATH: &str = "history/combs.json";
+/// The surface reads, in the order they were made. Beside the combs, being readings of a body
+/// that change none of it; left out when there are none.
+pub(crate) const READS_PATH: &str = "history/reads.json";
 
 /// Directory prefix holding one entry per cage.
 pub(crate) const CAGES_PREFIX: &str = "cages/";
@@ -291,8 +294,8 @@ fn parameters_from_json(
     // Two parameters with one name make every expression saying that name ambiguous. Refused
     // only when there is an expression to be ambiguous about, so a file of plain numbers that
     // happens to repeat a name still opens.
-    if json.values().any(|p| matches!(p.value, ParamValueJson::Expression(_))) {
-        if let Some(name) = by_name.iter().find(|(_, ids)| ids.len() > 1).map(|(n, _)| n) {
+    if json.values().any(|p| matches!(p.value, ParamValueJson::Expression(_)))
+        && let Some(name) = by_name.iter().find(|(_, ids)| ids.len() > 1).map(|(n, _)| n) {
             return Err(FormatError::Parameter {
                 name: name.clone(),
                 reason: "two parameters have this name, so an expression cannot say which it \
@@ -300,7 +303,6 @@ fn parameters_from_json(
                     .into(),
             });
         }
-    }
     let lookup = |name: &str| by_name.get(name).and_then(|ids| (ids.len() == 1).then(|| ids[0]));
     let mut out = std::collections::HashMap::with_capacity(json.len());
     for (id, p) in json {
@@ -386,7 +388,7 @@ pub fn update_archive(archive: &mut Archive, document: &Document) -> Result<(), 
     } else {
         archive.put_json(NODE_META_PATH, &meta)?;
     }
-    // **Every node and every curve, and nothing that has gone** (`block-ownership-spec.md` I5). The
+    // **Every node and every curve, and nothing that has gone** (the block ownership spec I5). The
     // document keeps the entry of a block an edit removed, because an undo can bring the block back
     // and its entry has to be there when it does; a saved file has no undo to serve, so only the
     // blocks that are here are written. One no settle has reached yet has no entry, and is written
@@ -433,6 +435,11 @@ pub fn update_archive(archive: &mut Archive, document: &Document) -> Result<(), 
         archive.remove(COMBS_PATH);
     } else {
         archive.put_json(COMBS_PATH, &document.combs)?;
+    }
+    if document.reads.is_empty() {
+        archive.remove(READS_PATH);
+    } else {
+        archive.put_json(READS_PATH, &document.reads)?;
     }
     if document.curves_created.is_empty() {
         archive.remove(CURVES_CREATED_PATH);
@@ -686,6 +693,9 @@ pub fn from_archive(archive: &Archive) -> Result<Document, FormatError> {
     let combs = archive
         .get_json::<Vec<fieldform_scene::CurvatureComb>>(COMBS_PATH)?
         .unwrap_or_default();
+    let reads = archive
+        .get_json::<Vec<fieldform_scene::SurfaceRead>>(READS_PATH)?
+        .unwrap_or_default();
 
     let curves_created = archive
         .get_json::<std::collections::BTreeMap<CurveId, u64>>(CURVES_CREATED_PATH)?
@@ -772,6 +782,7 @@ pub fn from_archive(archive: &Archive) -> Result<Document, FormatError> {
         images,
         sections,
         combs,
+        reads,
         meshes,
         curves: json.curves.into_iter().collect(),
         parameters: parameters_from_json(json.parameters)?,
@@ -821,7 +832,7 @@ pub fn from_archive(archive: &Archive) -> Result<Document, FormatError> {
 }
 
 /// Puts every block where the file says, places each block it leaves out by the rule the list was
-/// laid out by before 3.15, then settles (`block-ownership-spec.md` §9.2, §9.3).
+/// laid out by before 3.15, then settles (the block ownership spec §9.2, §9.3).
 ///
 /// **A block the file leaves out is placed by the old rule, never as free**, though free is what
 /// one reads as at run time. Here it means the writer did not know the block: the whole document,
@@ -967,6 +978,26 @@ mod tests {
         assert_eq!(back.sections, vec![cut]);
         let archive = to_archive(&Document::new()).expect("writes");
         assert!(archive.paths_under("view/").next().is_none());
+    }
+
+    /// A read of every kind comes back as it went, and a document with none writes no entry for
+    /// them, so it is the file it was before reads existed.
+    #[test]
+    fn a_read_round_trips_and_a_document_with_no_reads_writes_no_reads_entry() {
+        let mut doc = Document::new();
+        let empty = fieldform_scene::PartId::new();
+        let body = fieldform_scene::NodeId::new();
+        let mut lit = fieldform_scene::SurfaceRead::highlights(empty, body, [1.0, 2.0, 3.0], 40.0);
+        lit.name = Some("check".into());
+        doc.reads = vec![
+            fieldform_scene::SurfaceRead::isophotes(empty, body),
+            lit,
+            fieldform_scene::SurfaceRead::curvature(empty, body, 25.0),
+        ];
+        let back = from_archive(&to_archive(&doc).expect("writes")).expect("reads");
+        assert_eq!(back.reads, doc.reads);
+        let archive = to_archive(&Document::new()).expect("writes");
+        assert!(archive.get(READS_PATH).is_none());
     }
 
     /// A comb comes back as it went, and a document with none writes no entry for them, so it
@@ -1148,7 +1179,7 @@ mod tests {
 
     /// A degree-9 curve saved earlier still opens.
     ///
-    /// Degree 9 left the curve tools on 2026-09-24 (`profile-group-spec.md` §7), and a file
+    /// Degree 9 left the curve tools on 2026-09-24 (the profile group spec §7), and a file
     /// written before that day may hold one. The tools stopped *offering* the degree; nothing
     /// stopped *reading* it, because a saved curve refused on open is work destroyed. This is
     /// the reading half; the editing half is
@@ -1352,7 +1383,7 @@ mod tests {
 
     /// A profile's name survives a save, and a document with none writes no entry.
     ///
-    /// The name is the one stored piece of a profile row (`profile-group-spec.md` §3.3); the
+    /// The name is the one stored piece of a profile row (the profile group spec §3.3); the
     /// row itself is derived. A document that names nothing must write nothing, so its file is
     /// byte for byte what it was before names existed.
     #[test]
@@ -1453,8 +1484,8 @@ mod tests {
         assert_eq!(back.created, doc.created);
     }
 
-    /// **The graph view's layout is saved with the document and is shared** (`notebook-graph-view-
-    /// spec.md` ruling 2): which view the panel shows and where nodes were dragged. It is an entry
+    /// **The graph view's layout is saved with the document and is shared** (the notebook graph
+    /// view spec, ruling 2): which view the panel shows and where nodes were dragged. It is an entry
     /// of its own, absent for a document that never opened the graph, so an older build ignores it.
     #[test]
     fn the_graph_layout_survives_a_save_and_a_document_without_one_writes_no_entry() {
@@ -1790,7 +1821,7 @@ mod tests {
         // A bowtie -- two cubes sharing a corner -- is structural, and still refuses the file.
         let mut archive = to_archive(&doc).unwrap();
         let bowtie = r#"{"positions":[[0,0,0],[1,0,0],[1,1,0],[0,1,0],[2,1,0],[2,2,0],[1,2,0]],"faces":[[0,1,2,3],[2,4,5,6]]}"#;
-        archive.put(&cage_path(id), bowtie.as_bytes().to_vec());
+        archive.put(cage_path(id), bowtie.as_bytes().to_vec());
         assert!(from_archive(&archive).is_err(), "a bowtie is not a mesh at all");
     }
 
@@ -2039,7 +2070,7 @@ mod tests {
         );
     }
 
-    // Where each block sits in the list, format 3.15 (`block-ownership-spec.md` §9, §12).
+    // Where each block sits in the list, format 3.15 (the block ownership spec §9, §12).
 
     fn ball(graph: &mut fieldform_scene::Graph) -> NodeId {
         graph.add(Node::Sphere {
@@ -2209,7 +2240,7 @@ mod tests {
     }
 
     /// **A file a shipped 3.15 build wrote opens with its nested blocks nested** (spec §9.1,
-    /// `notebook-spec.md` §12).
+    /// the notebook spec §12).
     ///
     /// 3.15 spelt a placement `{"inside": "<id>"}`, naming the one block a nested block belonged
     /// to. No parent is stored since 112, so the id is read and thrown away — and *read* is the
@@ -2293,7 +2324,7 @@ mod tests {
         // Two curve variables — one the V made while one pipe reads it, one a profile name is on
         // — and a third curve two pipes read, which the settle declares.
         //
-        // **And that is 3.14's own rule again** (R1 inverted 2026-10-24, `notebook-spec.md` §17):
+        // **And that is 3.14's own rule again** (R1 inverted 2026-10-24, the notebook spec §17):
         // the migration reads such a curve as a variable because that is what the list it was
         // saved from laid out, and the live rule now agrees, so this file crosses the format
         // boundary with nothing to reconcile. Between 112 and the inversion the two disagreed,

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 49form
 //! What it costs the tracer for a blend to stop overstating its distance.
 //!
-//! `blend-integrity-spec.md` §3, option A, divides a rounded blend's value by 2^(1/n) and a
+//! The blend integrity spec §3, option A, divides a rounded blend's value by 2^(1/n) and a
 //! rounded pattern's by W^(1/n), W being the instances its window sums. Neither moves a surface;
 //! both shorten every step the march takes, *everywhere* the body is traced and not only near
 //! the fillet. This measures that, on the three shapes the spec names: a single blend, a blend
@@ -11,7 +11,7 @@
 //!
 //! The scenes are the spec's own: slabs with coplanar tops, which is the case that overstated.
 //! Written to build against the tree on either side of the change, so the same file gives both
-//! columns of the ledger row in `performance-stability-loop-spec.md` §7.
+//! columns of the ledger row in the performance stability loop spec §7.
 //!
 //! Run with:
 //! `cargo run --release -p fieldform-gpu --example blend_integrity_cost`

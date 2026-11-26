@@ -43,12 +43,17 @@ pub struct Sketch {
 /// A plane's frame as a sketch last used it: its origin and its X and Y, unit length, in world.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Laid {
+    /// The plane's origin, in world millimetres.
     pub origin: [f64; 3],
+    /// The plane's own X, a unit vector in world.
     pub x: [f64; 3],
+    /// The plane's own Y, a unit vector in world, square to X.
     pub y: [f64; 3],
 }
 
 impl Laid {
+    /// A frame from its origin and its X and Y, taken as given: the caller makes them unit and
+    /// square to each other.
     pub fn new(origin: Point3<f64>, x: Vector3<f64>, y: Vector3<f64>) -> Self {
         Laid { origin: origin.coords.into(), x: x.into(), y: y.into() }
     }

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! The draft overlay's settings, and the words a direction is described in.
-
-use crate::*;
+//! The words a direction is described in -- for a sweep, and for the surface reads' directions:
+//! the draft's pull, the isophotes' direction and the highlight lights'.
 
 /// What the shared direction editor calls its choices, which depends on what the direction is
 /// for. An extrude *sweeps along a line*; a draft read has a *vector*, and the curve you pick is
@@ -39,31 +38,28 @@ pub(crate) const DRAFT_WORDS: DirectionWords = DirectionWords {
     none_hint: "No curves in the document yet. Add a line and this can point along it.",
 };
 
-/// The draft-angle overlay's settings. A view tool, like the section: it changes what is drawn
-/// and nothing about the part, so it is application state and not the document's.
-pub(crate) struct DraftAnalysis {
-    pub(crate) enabled: bool,
-    /// Which way the mould pulls — the same type an extrude is aimed with, edited with the same
-    /// controls, so a line picked here is a pick an extrude could make (D9).
-    pub(crate) pull: fieldform_scene::Sweep,
-    pub(crate) angle_deg: f64,
-    pub(crate) tolerance_deg: f64,
-    /// Pull the other way: the read for the other half of the mould.
-    pub(crate) flipped: bool,
-}
+pub(crate) const ISOPHOTE_WORDS: DirectionWords = DirectionWords {
+    along: "Vector",
+    along_hint: "A curve whose direction, start to end, is the one the angle is measured from. \
+                 A line -- a two-point curve -- is the natural pick. Where it sits does not \
+                 matter, only which way it points.",
+    curve_row: "Curve:",
+    none_hint: "No curves in the document yet. Add a line and this can point along it.",
+};
 
-impl Default for DraftAnalysis {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            // Straight up, which is where a mould opens until someone says otherwise.
-            pull: fieldform_scene::Sweep::Toward {
-                xyz: [ParamRef::Literal(0.0), ParamRef::Literal(0.0), ParamRef::Literal(1.0)],
-            },
-            // The degree or two most mouldings ask for, with a degree of blur about it.
-            angle_deg: 3.0,
-            tolerance_deg: 1.0,
-            flipped: false,
-        }
-    }
-}
+pub(crate) const LIGHTS_WORDS: DirectionWords = DirectionWords {
+    along: "Vector",
+    along_hint: "A curve whose direction, start to end, is the way to the lights. A line -- a \
+                 two-point curve -- is the natural pick. Where it sits does not matter, only \
+                 which way it points.",
+    curve_row: "Curve:",
+    none_hint: "No curves in the document yet. Add a line and this can point along it.",
+};
+
+pub(crate) const LIGHTS_ALONG_WORDS: DirectionWords = DirectionWords {
+    along: "Vector",
+    along_hint: "A curve whose direction, start to end, is the way the lights run. Where it sits \
+                 does not matter, only which way it points.",
+    curve_row: "Curve:",
+    none_hint: "No curves in the document yet. Add a line and this can point along it.",
+};

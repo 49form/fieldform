@@ -5,12 +5,12 @@
 //! **Because nothing warned before a driver refused one.** MPR's hard ceiling was a per-thread
 //! register and tape budget (§4.6 of the IP research note kept outside the repository); here
 //! it is the driver's compile of a
-//! generated shader, and `union-compile-8fa06b7.md` measured that cost at a power of about 2 to 2.5
+//! generated shader, and the union compile note measured that cost at a power of about 2 to 2.5
 //! in the size of one entry point after inlining. Sixteen unioned pipes reached **123 seconds**, so
 //! the wall is real and was not found on a customer's graph.
 //!
 //! This walks the size up until a row **fails or exceeds two seconds**, which
-//! `tile-pruning-spec.md` §4 defines as the documented limit. It walks upward and stops, rather
+//! the tile pruning spec §4 defines as the documented limit. It walks upward and stops, rather
 //! than measuring every size, because the rows past the limit are minutes each and say nothing the
 //! limit does not.
 //!
@@ -57,7 +57,7 @@
 
 use fieldform_scene::{Document, Graph, Node, ParamRef, Place};
 
-/// What `tile-pruning-spec.md` §4 calls the limit: the first size whose compile passes this.
+/// What the tile pruning spec §4 calls the limit: the first size whose compile passes this.
 const BUDGET_MS: f64 = 2000.0;
 
 fn main() {
@@ -191,7 +191,7 @@ fn refused_is_an_error(device: &wgpu::Device, queue: &wgpu::Queue) {
     // the march was the only 8 x 8 workgroup in a program, and the draft-tier split (`21fca7a`)
     // made that false — `march_still` is 8 x 8 too — so from that commit the control panicked
     // before it tested anything. The step-11 design review found it, not a run. It is the pattern
-    // `tile-mask-design-01941c5.md` Part 2 closes on: a second path added beside the first, and a
+    // the tile mask design note Part 2 closes on: a second path added beside the first, and a
     // property only the first one had. So the patch now names `fn march(`, whose pipeline
     // `Renderer::build` makes eagerly, and replaces the attribute immediately before it and no
     // other.

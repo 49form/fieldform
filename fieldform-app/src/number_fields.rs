@@ -74,7 +74,7 @@ pub(crate) fn scrub_speed(value: f64, base: f64) -> f64 {
 }
 
 /// [`scrub_speed`] as the drag stands this frame: ten times coarser while Ctrl is held
-/// (`interaction-spec.md` §4.4), so a number field in the notebook steps as the tool panel's does.
+/// (the interaction spec §4.4), so a number field in the notebook steps as the tool panel's does.
 /// Read every frame, so pressing Ctrl part-way through a drag changes the step from there on.
 pub(crate) fn scrub_rate(ui: &egui::Ui, value: f64, base: f64) -> f64 {
     let coarse = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);

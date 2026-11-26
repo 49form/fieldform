@@ -6,7 +6,7 @@ use crate::{Args, Command, Document, OpError, OpRegistry, Value};
 use fieldform_cage::VertexId;
 use fieldform_scene::{
     BlockKey, CageId, Curve, CurveId, EyeFlag, Graph, Material, NodeId, Ownership, ParamId,
-    Parameter, PartId,
+    ParamValue, Parameter, PartId,
 };
 use nalgebra::{Point3, Vector3};
 use std::collections::HashMap;
@@ -110,6 +110,7 @@ pub(crate) struct TranslateVertices {
 }
 
 impl TranslateVertices {
+    /// Moves `vertices` of `cage` by `delta`; where they were is read when it runs.
     pub fn new(cage: CageId, vertices: Vec<VertexId>, delta: Vector3<f64>) -> Self {
         Self {
             cage,
@@ -177,6 +178,7 @@ pub struct SetVertexPositions {
 }
 
 impl SetVertexPositions {
+    /// Puts `vertices` of `cage` at `after`, and back at `before` on undo, one position each.
     pub fn new(
         cage: CageId,
         vertices: Vec<VertexId>,
@@ -232,6 +234,7 @@ pub struct SetSurfacePositions {
 }
 
 impl SetSurfacePositions {
+    /// Puts `vertices` of a control surface at `after`, and back at `before` on undo.
     pub fn new(
         surface: fieldform_scene::QuadMeshId,
         vertices: Vec<VertexId>,
@@ -283,6 +286,7 @@ pub struct SetControlPoints {
 }
 
 impl SetControlPoints {
+    /// Puts control points `points` of `curve` at `after`, and back at `before` on undo.
     pub fn new(
         curve: CurveId,
         points: Vec<usize>,
@@ -330,7 +334,9 @@ impl Command for SetControlPoints {
 /// keyed by its first curve.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Named {
+    /// A block, by its id.
     Block(fieldform_scene::NodeId),
+    /// A curve, by its id.
     Curve(CurveId),
     /// A profile row, by the curve it is keyed on.
     Profile(CurveId),
@@ -376,6 +382,8 @@ enum Before {
 }
 
 impl SetName {
+    /// Names `what` `after`, trimmed; an empty name clears it. What it was called is read when it
+    /// runs.
     pub fn new(what: Named, after: &str) -> Self {
         let after = after.trim();
         Self {
@@ -485,6 +493,7 @@ pub struct SetShown {
 }
 
 impl SetShown {
+    /// Shows block `id` or hides it; whether it was shown is read when it runs.
     pub fn new(id: fieldform_scene::NodeId, shown: bool) -> Self {
         Self { id, after: shown, before: shown }
     }
@@ -526,6 +535,7 @@ pub struct SetLocked {
 }
 
 impl SetLocked {
+    /// Locks block `id` or frees it; whether it was locked is read when it runs.
     pub fn new(id: fieldform_scene::NodeId, locked: bool) -> Self {
         Self { id, after: locked, before: locked }
     }
@@ -558,7 +568,7 @@ impl Command for SetLocked {
 }
 
 /// Turns a block's eye on or off — **the one write every eye makes**, and an undo step, which the
-/// eye was not (`block-ownership-spec.md` §7.3, §8).
+/// eye was not (the block ownership spec §7.3, §8).
 ///
 /// The flag is handed in rather than worked out here: which of the two the eye means depends on
 /// where the block sits in its part's graph (`EyeFlag` says how), and that is asked by the app,
@@ -574,6 +584,7 @@ pub struct SetVisible {
 }
 
 impl SetVisible {
+    /// Sets one eye `flag` of `node`; what it was is read when it runs.
     pub fn new(node: fieldform_scene::NodeId, flag: EyeFlag, visible: bool) -> Self {
         Self { node, flag, before: visible, after: visible }
     }
@@ -624,6 +635,7 @@ pub struct SetCurve {
 }
 
 impl SetCurve {
+    /// `curve` from `before` to `after`, either of which may be none: made, changed or removed.
     pub fn new(curve: CurveId, before: Option<Curve>, after: Option<Curve>) -> Self {
         Self { curve, before, after }
     }
@@ -678,9 +690,12 @@ impl Command for SetCurve {
 /// the same id.
 ///
 /// **Each end is the parameter as the document last held it there, and the document as it is
-/// decides the rest.** A parameter's name, number and expression are edited off the history, so
-/// between this entry being made and an undo or a redo reaching it the parameter can have been
-/// renamed, given another number, or come to be read by an expression typed since. Replaying the
+/// decides the rest.** A parameter's name, number and expression were edited off the history
+/// until [`SetParameterValue`] and [`RenameParameter`] put them on it, and nothing stops a writer
+/// reaching the document without those, so between this entry being made and an undo or a redo
+/// reaching it the parameter can have been renamed, given another number, or come to be read by
+/// an expression typed since. The care below is kept for that case and costs nothing in the
+/// other, where the entries above this one have put the parameter back as it was. Replaying the
 /// copies the entry was built with undid those edits as a side effect, and taking out a parameter
 /// something had come to read left that reader dangling -- the failure this command is here to
 /// end. So:
@@ -704,6 +719,8 @@ pub struct SetParameter {
 }
 
 impl SetParameter {
+    /// Parameter `id` from `before` to `after`, either of which may be none: made, changed or
+    /// removed.
     pub fn new(id: ParamId, before: Option<Parameter>, after: Option<Parameter>) -> Self {
         Self { id, before, after }
     }
@@ -755,7 +772,102 @@ impl Command for SetParameter {
     }
 }
 
-/// A relation between curves made, broken, marked or re-aligned (`profile-group-spec.md`
+/// A parameter's own value changed: the number it holds, or the expression that computes it.
+///
+/// **On the history, where it was not.** A value typed into a Number's row or by `param` was
+/// written straight into the document, so the undo after one took back whatever lay under it
+/// instead -- in a script, the name given on the line before -- and the number stayed where it
+/// was. The value alone at both ends, never the name: a rename is its own entry
+/// ([`RenameParameter`]), and an entry holding both would put an old name back over a new one.
+///
+/// **The ends are what they were made with**, unlike [`SetParameter`]'s, which refresh from the
+/// document as they are left. A drag replaces its own entry frame after frame
+/// (`CommandStack::replace_top`), and an end refreshed on the way would forget where the drag
+/// began.
+///
+/// Written through `Document::put_parameter`, so an expression put back after a parameter it
+/// reads was renamed says the name that parameter has now. A parameter no longer in the document
+/// is left alone: there is nothing to give the value to.
+pub struct SetParameterValue {
+    id: ParamId,
+    before: ParamValue,
+    after: ParamValue,
+}
+
+impl SetParameterValue {
+    /// Parameter `id`'s value, literal or expression, from `before` to `after`.
+    pub fn new(id: ParamId, before: ParamValue, after: ParamValue) -> Self {
+        Self { id, before, after }
+    }
+
+    fn put(id: ParamId, doc: &mut Document, value: &ParamValue) {
+        if let Some(held) = doc.parameters.get(&id).cloned() {
+            doc.put_parameter(Parameter { value: value.clone(), ..held });
+        }
+    }
+}
+
+impl Command for SetParameterValue {
+    fn name(&self) -> &str {
+        "parameter.set_value"
+    }
+
+    fn execute(&mut self, doc: &mut Document) -> Result<(), OpError> {
+        Self::put(self.id, doc, &self.after);
+        Ok(())
+    }
+
+    fn undo(&mut self, doc: &mut Document) -> Result<(), OpError> {
+        Self::put(self.id, doc, &self.before);
+        Ok(())
+    }
+}
+
+/// A parameter renamed, with every expression reading it saying the name it has now.
+///
+/// Off the history until [`SetParameterValue`] went on it, for the same reason and with the same
+/// cost: the undo after a rename took back something else. The name alone at both ends. One
+/// taken by another parameter by the time an undo or a redo reaches this becomes the first free
+/// `_2`, `_3` after it, as `Document::put_parameter` gives any parameter coming back, so no step
+/// through the history can leave two parameters under one name.
+pub struct RenameParameter {
+    id: ParamId,
+    before: String,
+    after: String,
+}
+
+impl RenameParameter {
+    /// Parameter `id`'s name from `before` to `after`.
+    pub fn new(id: ParamId, before: impl Into<String>, after: impl Into<String>) -> Self {
+        Self { id, before: before.into(), after: after.into() }
+    }
+
+    fn put(id: ParamId, doc: &mut Document, name: &str) {
+        if let Some(held) = doc.parameters.get(&id).cloned()
+            && held.name != name
+        {
+            doc.put_parameter(Parameter { name: name.to_string(), ..held });
+        }
+    }
+}
+
+impl Command for RenameParameter {
+    fn name(&self) -> &str {
+        "parameter.rename"
+    }
+
+    fn execute(&mut self, doc: &mut Document) -> Result<(), OpError> {
+        Self::put(self.id, doc, &self.after);
+        Ok(())
+    }
+
+    fn undo(&mut self, doc: &mut Document) -> Result<(), OpError> {
+        Self::put(self.id, doc, &self.before);
+        Ok(())
+    }
+}
+
+/// A relation between curves made, broken, marked or re-aligned (the profile group spec
 /// §5). The record alone: the points a relation drives are ordinary control points, moved by
 /// their own commands or by the re-derivation that follows any edit, so breaking one is a
 /// pure metadata edit and moves nothing.
@@ -766,6 +878,7 @@ pub struct SetRelation {
 }
 
 impl SetRelation {
+    /// Relation `id`'s record from `before` to `after`, either of which may be none.
     pub fn new(
         id: fieldform_scene::id::RelationId,
         before: Option<fieldform_scene::RelationRecord>,
@@ -774,10 +887,12 @@ impl SetRelation {
         Self { id, before, after }
     }
 
+    /// Relation `id` made, with `record`.
     pub fn insert(id: fieldform_scene::id::RelationId, record: fieldform_scene::RelationRecord) -> Self {
         Self::new(id, None, Some(record))
     }
 
+    /// Relation `id` removed; `record` is what undo puts back.
     pub fn remove(id: fieldform_scene::id::RelationId, record: fieldform_scene::RelationRecord) -> Self {
         Self::new(id, Some(record), None)
     }
@@ -821,6 +936,7 @@ pub struct SetSurfacePoint {
 }
 
 impl SetSurfacePoint {
+    /// The surface record of `point` from `before` to `after`, either of which may be none.
     pub fn new(
         point: NodeId,
         before: Option<fieldform_scene::SurfacePoint>,
@@ -829,6 +945,7 @@ impl SetSurfacePoint {
         Self { point, before, after }
     }
 
+    /// The surface record of `point` made, with `record`.
     pub fn insert(point: NodeId, record: fieldform_scene::SurfacePoint) -> Self {
         Self::new(point, None, Some(record))
     }
@@ -872,14 +989,17 @@ pub struct SetSketch {
 }
 
 impl SetSketch {
+    /// The sketch record of `curve` from `before` to `after`, either of which may be none.
     pub fn new(curve: CurveId, before: Option<fieldform_scene::Sketch>, after: Option<fieldform_scene::Sketch>) -> Self {
         Self { curve, before, after }
     }
 
+    /// The sketch record of `curve` made, with `sketch`.
     pub fn insert(curve: CurveId, sketch: fieldform_scene::Sketch) -> Self {
         Self::new(curve, None, Some(sketch))
     }
 
+    /// The sketch record of `curve` removed; `sketch` is what undo puts back.
     pub fn remove(curve: CurveId, sketch: fieldform_scene::Sketch) -> Self {
         Self::new(curve, Some(sketch), None)
     }
@@ -925,6 +1045,7 @@ pub struct SetSurfaceAxis {
 }
 
 impl SetSurfaceAxis {
+    /// The axis record of `curve` from `before` to `after`, either of which may be none.
     pub fn new(
         curve: CurveId,
         before: Option<fieldform_scene::SurfaceAxis>,
@@ -933,6 +1054,7 @@ impl SetSurfaceAxis {
         Self { curve, before, after }
     }
 
+    /// The axis record of `curve` made, with `axis`.
     pub fn insert(curve: CurveId, axis: fieldform_scene::SurfaceAxis) -> Self {
         Self::new(curve, None, Some(axis))
     }
@@ -978,6 +1100,7 @@ pub struct SetControlWeights {
 }
 
 impl SetControlWeights {
+    /// The weights of control points `points` of `curve` from `before` to `after`.
     pub fn new(curve: CurveId, points: Vec<usize>, before: Vec<f64>, after: Vec<f64>) -> Self {
         Self { curve, points, before, after }
     }
@@ -1022,7 +1145,7 @@ impl Command for SetControlWeights {
 /// small next to anything else on the stack.
 ///
 /// **It settles who owns what, and its undo puts that back rather than settling again**
-/// (`block-ownership-spec.md` §4.1, §4.3). Every graph edit is one of these, so a settle here is
+/// (the block ownership spec §4.1, §4.3). Every graph edit is one of these, so a settle here is
 /// a settle after every edit to who reads a block, and inside a [`Batch`] it happens at this
 /// point *in* the batch, so a later member acts on the settled state — which is why it is not in
 /// [`crate::CommandStack`]. Undo writes back the graph and both ownership maps: the maps a gesture
@@ -1051,6 +1174,8 @@ pub struct SetPartGraph {
 }
 
 impl SetPartGraph {
+    /// `part`'s graph from `before` to `after`, with the ownership maps taken as they stand when
+    /// it first runs.
     pub fn new(part: PartId, before: Graph, after: Graph) -> Self {
         Self::with_ownership(part, before, after, None)
     }
@@ -1185,7 +1310,7 @@ impl OwnershipSnapshot {
 }
 
 /// Where one block sits in the list, and its name: make variable, put back inside, and rename
-/// (`block-ownership-spec.md` §5, §8).
+/// (the block ownership spec §5, §8).
 ///
 /// **The name goes with the ownership** because the acts need both at once: a block made a
 /// variable needs a name to be typed by (I4), one put back keeps its own, and a rename leaves it
@@ -1283,6 +1408,7 @@ pub struct SetPartMaterial {
 }
 
 impl SetPartMaterial {
+    /// `part`'s material from `before` to `after`; none is the default.
     pub fn new(part: PartId, before: Option<Material>, after: Option<Material>) -> Self {
         Self { part, before, after }
     }
@@ -1324,6 +1450,7 @@ pub struct SetOutputs {
 }
 
 impl SetOutputs {
+    /// Every Tessellate and Export block, from the lists `before` to the lists `after`.
     pub fn new(
         before: (Vec<fieldform_scene::Tessellation>, Vec<fieldform_scene::Export>),
         after: (Vec<fieldform_scene::Tessellation>, Vec<fieldform_scene::Export>),
@@ -1362,6 +1489,7 @@ pub struct SetImages {
 }
 
 impl SetImages {
+    /// Every Save Image block, from the list `before` to the list `after`.
     pub fn new(before: Vec<fieldform_scene::SaveImage>, after: Vec<fieldform_scene::SaveImage>) -> Self {
         Self { before, after }
     }
@@ -1390,6 +1518,7 @@ pub struct SetSections {
 }
 
 impl SetSections {
+    /// Every section cut, from the list `before` to the list `after`.
     pub fn new(before: Vec<fieldform_scene::SectionCut>, after: Vec<fieldform_scene::SectionCut>) -> Self {
         Self { before, after }
     }
@@ -1418,6 +1547,7 @@ pub struct SetCombs {
 }
 
 impl SetCombs {
+    /// Every curvature comb, from the list `before` to the list `after`.
     pub fn new(before: Vec<fieldform_scene::CurvatureComb>, after: Vec<fieldform_scene::CurvatureComb>) -> Self {
         Self { before, after }
     }
@@ -1439,6 +1569,34 @@ impl Command for SetCombs {
     }
 }
 
+/// Sets the whole list of surface reads, before and after.
+pub struct SetReads {
+    before: Vec<fieldform_scene::SurfaceRead>,
+    after: Vec<fieldform_scene::SurfaceRead>,
+}
+
+impl SetReads {
+    pub fn new(before: Vec<fieldform_scene::SurfaceRead>, after: Vec<fieldform_scene::SurfaceRead>) -> Self {
+        Self { before, after }
+    }
+}
+
+impl Command for SetReads {
+    fn name(&self) -> &str {
+        "reads.set"
+    }
+
+    fn execute(&mut self, doc: &mut Document) -> Result<(), OpError> {
+        doc.reads = self.after.clone();
+        Ok(())
+    }
+
+    fn undo(&mut self, doc: &mut Document) -> Result<(), OpError> {
+        doc.reads = self.before.clone();
+        Ok(())
+    }
+}
+
 /// Sets or removes an import's record.
 pub struct SetSource {
     id: fieldform_scene::id::SourceId,
@@ -1447,6 +1605,7 @@ pub struct SetSource {
 }
 
 impl SetSource {
+    /// Import `id`'s record from `before` to `after`, either of which may be none.
     pub fn new(
         id: fieldform_scene::id::SourceId,
         before: Option<fieldform_scene::ImportSource>,
@@ -1491,6 +1650,7 @@ pub struct SetSurface {
 }
 
 impl SetSurface {
+    /// Surface `id` and its name from `before` to `after`, either of which may be none.
     pub fn new(
         id: fieldform_scene::QuadMeshId,
         before: Option<(fieldform_cage::QuadMesh, Option<String>)>,
@@ -1548,6 +1708,7 @@ pub struct Batch {
 }
 
 impl Batch {
+    /// `commands` as one history entry called `name`, run in order and undone in reverse.
     pub fn new(name: impl Into<String>, commands: Vec<Box<dyn Command>>) -> Self {
         Self { name: name.into(), commands }
     }
@@ -1589,7 +1750,7 @@ impl Command for Batch {
 /// **A guard, not a tuned value.** A cube goes 6, 24, 96, 384, 1 536, 6 144, 24 576, and both
 /// the cage field's evaluation and tessellation grow with the face count, so this is here so
 /// that one reflexive extra click cannot wedge the application. Raise it on evidence rather
-/// than on feel (`cage-refine-spec.md` §6) — a cube takes five refines and is stopped at the
+/// than on feel (the cage refine spec §6) — a cube takes five refines and is stopped at the
 /// sixth.
 pub(crate) const REFINE_MAX_FACES: usize = 20_000;
 
@@ -1598,7 +1759,7 @@ fn grouped(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -1631,7 +1792,7 @@ fn check_refinable(op: &str, cage: &fieldform_cage::Cage) -> Result<(), OpError>
 /// at six faces as it will ever be and this buys one thing only: more control points to move.
 /// It is therefore called *refine*, and there is deliberately no linear variant and no flag
 /// for one: the topology change is identical and the positions are not, and two operations
-/// that look the same and produce different shapes is the silence `cage-refine-spec.md` §3
+/// that look the same and produce different shapes is the silence the cage refine spec §3
 /// exists to prevent.
 ///
 /// The cage is replaced under the **same id**, so every `Node::Cage` that names it still
@@ -1830,7 +1991,7 @@ mod tests {
     /// **The eye is an undo step, and it writes the one flag it is handed and nothing else.**
     ///
     /// Which flag is the app's to decide — a body's eye means `hidden`, a consumed block's means
-    /// `shown` (`block-ownership-spec.md` §7.2). This holds the command to that flag alone, so the
+    /// `shown` (the block ownership spec §7.2). This holds the command to that flag alone, so the
     /// other one, the name and where every block sits come through an eye and its undo as they
     /// were; and an entry that was absent is absent again, since a block with nothing to remember
     /// has none.
@@ -2065,6 +2226,70 @@ mod tests {
         assert_eq!(doc.parameter_value(boss), Some(48.0));
     }
 
+    /// **A value typed is one undo step, and takes back the value and nothing else.**
+    ///
+    /// Written straight into the document it was no step at all: the undo after `param name=d
+    /// value=5` took back the entry under it and left the five. Here the entry under it is a
+    /// rename, which has to survive the value's undo and its redo.
+    #[test]
+    fn a_parameters_value_is_one_undo_step_and_leaves_its_name_alone() {
+        let (mut doc, _) = doc();
+        let id = doc.add_parameter("d", 2.0);
+        let mut stack = CommandStack::default();
+        stack.execute(&mut doc, Box::new(RenameParameter::new(id, "d", "depth"))).unwrap();
+        stack
+            .execute(&mut doc, Box::new(SetParameterValue::new(id, ParamValue::Literal(2.0), ParamValue::Literal(5.0))))
+            .unwrap();
+        assert_eq!(doc.parameter_value(id), Some(5.0));
+
+        assert_eq!(stack.undo(&mut doc).as_deref(), Some("parameter.set_value"));
+        assert_eq!((doc.parameters[&id].name.as_str(), doc.parameter_value(id)), ("depth", Some(2.0)));
+        assert_eq!(stack.redo(&mut doc).as_deref(), Some("parameter.set_value"));
+        assert_eq!((doc.parameters[&id].name.as_str(), doc.parameter_value(id)), ("depth", Some(5.0)));
+    }
+
+    /// **A drag is one step back to where it began**, however many frames replaced its entry: the
+    /// ends are not refreshed from the document, which by the second frame holds the first's value.
+    #[test]
+    fn a_dragged_value_undoes_to_where_the_drag_began() {
+        let (mut doc, _) = doc();
+        let id = doc.add_parameter("d", 2.0);
+        let mut stack = CommandStack::default();
+        let frame = |to: f64| Box::new(SetParameterValue::new(id, ParamValue::Literal(2.0), ParamValue::Literal(to)));
+        stack.execute(&mut doc, frame(3.0)).unwrap();
+        stack.replace_top(&mut doc, frame(4.0)).unwrap();
+        stack.replace_top(&mut doc, frame(5.0)).unwrap();
+        assert_eq!((stack.depth(), doc.parameter_value(id)), (1, Some(5.0)));
+        stack.undo(&mut doc).unwrap();
+        assert_eq!(doc.parameter_value(id), Some(2.0));
+    }
+
+    /// **An expression put back says the names its parameters have now**, and a rename undone
+    /// takes every reader's text back with it.
+    #[test]
+    fn an_expression_and_a_rename_step_through_the_history_together() {
+        let (mut doc, _) = doc();
+        let wall = doc.add_parameter("wall", 2.0);
+        let boss = doc.add_parameter("boss", 0.0);
+        let mut stack = CommandStack::default();
+        let was = doc.parameters[&boss].value.clone();
+        doc.set_parameter_expression(boss, "wall * 5").unwrap();
+        let now = doc.parameters[&boss].value.clone();
+        stack.execute(&mut doc, Box::new(SetParameterValue::new(boss, was, now))).unwrap();
+        stack.execute(&mut doc, Box::new(RenameParameter::new(wall, "wall", "rim"))).unwrap();
+        let said = |doc: &Document| doc.parameters[&boss].value.expression().map(|e| e.source().to_string());
+        assert_eq!((said(&doc).as_deref(), doc.parameter_value(boss)), (Some("rim * 5"), Some(10.0)));
+
+        stack.undo(&mut doc).unwrap();
+        assert_eq!((doc.parameters[&wall].name.as_str(), said(&doc).as_deref()), ("wall", Some("wall * 5")));
+        stack.undo(&mut doc).unwrap();
+        assert_eq!((said(&doc), doc.parameter_value(boss)), (None, Some(0.0)));
+        // Renamed off to the side while the expression is out, then the expression comes back.
+        doc.rename_parameter(wall, "skin").unwrap();
+        stack.redo(&mut doc).unwrap();
+        assert_eq!((said(&doc).as_deref(), doc.parameter_value(boss)), (Some("skin * 5"), Some(10.0)));
+    }
+
     /// **A parameter comes back as it was when it left, not as it was when the entry was made.**
     ///
     /// Its name, number and expression are edited off the history, so between an entry being made
@@ -2232,7 +2457,7 @@ mod tests {
     }
 
     /// Linear subdivision: the same topology change as a refine and none of the smoothing — the
-    /// operation `cage-refine-spec.md` §3 says must never be a mode of this one.
+    /// operation the cage refine spec §3 says must never be a mode of this one.
     fn linear_subdivide(cage: &Cage) -> Cage {
         use std::collections::HashMap;
         let mut positions: Vec<Point3<f64>> =

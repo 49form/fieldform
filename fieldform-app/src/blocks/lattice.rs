@@ -251,8 +251,8 @@ impl App {
                     thickness: Some(radial),
                 };
             }
-            if ui.add(mode_button(is_cyl, "Cylindrical")).clicked() && !is_cyl {
-                if true {
+            if ui.add(mode_button(is_cyl, "Cylindrical")).clicked() && !is_cyl
+                && true {
                     // A count that puts circumferential cells nearest the size already
                     // chosen, measured at the part's own radius so the first result is
                     // in the right neighbourhood rather than at some arbitrary default.
@@ -268,7 +268,6 @@ impl App {
                         arc_count: CellMap::arc_count_for(size, r_ref),
                     };
                 }
-            }
         })
         .response
         .on_hover_text(
@@ -669,7 +668,7 @@ impl App {
         // offset's distance and a pipe's radius have, because it is the same question.
         // What it drives is the phase's own number, which is what makes a graded wall
         // follow its ramp: grading through an offset grows a surface cell's wall by the
-        // offset times the field's shortfall, and `graded-lattice-spec.md` measures a
+        // offset times the field's shortfall, and the graded lattice spec measures a
         // gyroid asked for 5 mm reading 7.4.
         let driver = new_phase.param().driver();
         ui.horizontal(|ui| {
@@ -1022,7 +1021,7 @@ impl App {
         // stiffness and strength read from published fits at it -- after the numbers it is read
         // from, and from the block as it is being edited this frame, so a dragged wall moves
         // the estimate under the hand rather than a frame later.
-        let editing = Node::Lattice { frame: frame.clone(), cell: new_cell, map: new_map, phase: new_phase };
+        let editing = Node::Lattice { frame, cell: new_cell, map: new_map, phase: new_phase };
         self.lattice_estimate(ui, id, &editing, &mut new_phase);
         ui.label(
             egui::RichText::new(

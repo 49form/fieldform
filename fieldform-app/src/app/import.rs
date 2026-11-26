@@ -194,12 +194,10 @@ impl App {
                                  folder to point at it",
                             )
                             .clicked()
-                        {
-                            if let Some(path) = known {
+                            && let Some(path) = known {
                                 self.importing.step_options = options;
                                 self.import_step_into(&path, Some(source));
                             }
-                        }
                     }
                     ui.separator();
                 }
@@ -461,17 +459,6 @@ impl App {
         }
     }
 
-    /// Opens a native file picker for an OBJ file and, if the user picks one, imports it as
-    /// [`Self::import_obj_from`] does. Errors are surfaced in the UI rather than panicking,
-    /// since a bad import is an expected user-facing outcome, not a bug.
-    pub(crate) fn import_obj(&mut self) {
-        if !self.may_open_a_dialog("importobj", "import file=<path>") {
-            return;
-        }
-        let dialog = rfd::FileDialog::new().add_filter("Wavefront OBJ", &["obj", "OBJ"]);
-        self.ask_for_path(dialog, Ask::Open, |app, path| app.import_obj_from(&path));
-    }
-
     /// Imports an OBJ as bodies, beside whatever else the document holds.
     ///
     /// **It used to replace the whole document**, and prompted to save first — the same discard
@@ -667,6 +654,11 @@ impl App {
         // triangles: a cage is a quad control mesh, and its faces are what an OBJ's faces became.
         let faces: usize = cages.iter().map(|c| c.face_count()).sum();
         let points: usize = cages.iter().map(|c| c.vertex_count()).sum();
+        // What the file's points span, every cage together, in millimetres: the size the unit
+        // made, which is what the message is for. Not the bake's box, which is padded.
+        let hull = cages.iter().filter_map(|c| cage_hull(c.mesh())).reduce(|(lo, hi), (l, h)| {
+            (Point3::new(lo.x.min(l.x), lo.y.min(l.y), lo.z.min(l.z)), Point3::new(hi.x.max(h.x), hi.y.max(h.y), hi.z.max(h.z)))
+        });
 
         // An open mesh is a red cage (R16): said with its hole count, since the next thing to do
         // is close it, and nothing else on screen says how many holes there are to close.
@@ -711,12 +703,10 @@ impl App {
                 self.importing.obj_unit.abbreviation(),
             )
         };
-        let (lo, hi) = cage_box(self.cage());
-        let size = hi - lo;
-        said.push_str(&format!(
-            " — {:.1} x {:.1} x {:.1} mm",
-            size.x, size.y, size.z,
-        ));
+        if let Some((lo, hi)) = hull {
+            let size = hi - lo;
+            said.push_str(&format!(" — its points span {:.1} x {:.1} x {:.1} mm", size.x, size.y, size.z));
+        }
         if !holes.is_empty() {
             let total: usize = holes.iter().sum();
             said.push_str(&format!(
@@ -725,14 +715,6 @@ impl App {
             ));
         }
         self.say(said);
-    }
-
-    pub(crate) fn import_step(&mut self) {
-        if !self.may_open_a_dialog("importstep", "import file=<path>") {
-            return;
-        }
-        let dialog = rfd::FileDialog::new().add_filter("STEP", &["stp", "step", "STP", "STEP"]);
-        self.ask_for_path(dialog, Ask::Open, |app, path| app.import_step_from(&path));
     }
 
     /// Reads a STEP solid in as a body: a mesh in the document, and a node that references it.
@@ -816,7 +798,6 @@ impl App {
                 // Without this the window only redraws on input, so the elapsed time would
                 // freeze and the application would look hung while working perfectly.
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
-                return;
             }
             Ok(Some(status)) => {
                 self.console.progress = None;
@@ -1025,7 +1006,7 @@ impl App {
                 Err(_) => continue,
             }
         }
-        // Placed now, as everything written past the history is (`block-ownership-spec.md`
+        // Placed now, as everything written past the history is (the block ownership spec
         // §4.1).
         self.doc.settle_ownership();
         // In the file's order, like the solids above: a curve is a row in the same list.
@@ -1079,14 +1060,6 @@ impl App {
         self.say(said);
     }
 
-    pub(crate) fn import_iges(&mut self) {
-        if !self.may_open_a_dialog("importiges", "import file=<path>") {
-            return;
-        }
-        let dialog = rfd::FileDialog::new().add_filter("IGES", &["igs", "iges", "IGS", "IGES"]);
-        self.ask_for_path(dialog, Ask::Open, |app, path| app.import_iges_from(&path));
-    }
-
     pub(crate) fn import_iges_from(&mut self, path: &std::path::Path) {
         match fieldform_io::import_iges(path) {
             Ok(import) => {
@@ -1097,7 +1070,7 @@ impl App {
                     self.doc.curves.insert(curve.id, curve);
                 }
                 // Placed now, as everything written past the history is
-                // (`block-ownership-spec.md` §4.1).
+                // (the block ownership spec §4.1).
                 self.doc.settle_ownership();
                 // In the file's order, which is the order `made` is already in.
                 self.stamp_curves_in_order(&made);

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 49form
 //! What a union walked as a loop costs and buys, against the same union written out.
 //!
-//! **The reading that decides `RUN_FLOOR`.** `union-compile-8fa06b7.md` measured that a union of
+//! **The reading that decides `RUN_FLOOR`.** the union compile note measured that a union of
 //! sixteen pipes costs the driver 122 931 ms cold, because `march` reads the field at six places
 //! and each operand is written into all six — 1 835 inlined lines a pipe, against a sphere's 48 —
 //! and the driver's compile is a power of about 2–2.5 in that size. `pipe_run_distance` collapses
@@ -237,7 +237,7 @@ fn measure(
 }
 
 /// `n` bent pipes on their own spokes, meeting only near the hub, in one union — the shape
-/// `union-compile-8fa06b7.md` measured and the one `OperandMasks`' own table is built on.
+/// the union compile note measured and the one `OperandMasks`' own table is built on.
 fn spokes(n: usize) -> (Document, Graph) {
     let mut doc = Document::new();
     let mut graph = Graph::empty();

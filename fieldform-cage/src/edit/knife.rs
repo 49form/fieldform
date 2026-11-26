@@ -26,8 +26,17 @@ use std::collections::HashMap;
 /// A point of a cut path: on a vertex, or on an edge at `t` from `edge.0`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CutPoint {
+    /// Through an existing vertex.
     Vertex(VertexId),
-    Edge { edge: (VertexId, VertexId), t: f64 },
+    /// Across an edge, at a new vertex.
+    Edge {
+        /// The edge, by its two ends, in either order.
+        edge: (VertexId, VertexId),
+        /// The fraction of the way from `edge.0` to `edge.1`. One within the mesh's length
+        /// tolerance of either end is read as that end's vertex, and one that is not finite as
+        /// `edge.0`.
+        t: f64,
+    },
 }
 
 /// A cut worked out but not applied: what the preview draws.
@@ -65,6 +74,7 @@ pub enum Pattern {
 /// An applied cut.
 #[derive(Debug, Clone)]
 pub struct Cut {
+    /// The cut mesh; each touched face keeps its slot for the first of its quads.
     pub result: EditResult,
     /// The new edges that lie on the drawn path -- not the fronts' -- so the tool can select them.
     pub cut_edges: Vec<(VertexId, VertexId)>,

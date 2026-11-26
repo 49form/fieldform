@@ -28,7 +28,8 @@ impl App {
             "Closed curves passed through in turn along a centerline, the solid \
              changing from one to the next. Each is read square to the centerline \
              where it passes nearest the curve's middle, so the list is the order the \
-             path meets them. An interpolation always reads a little short, so a \
+             path meets them. Ticked Wall, the sections are given a thickness instead, \
+             and may be open curves. An interpolation always reads a little short, so a \
              fillet against it is marked approximate.",
         );
         ui.separator();
@@ -45,8 +46,12 @@ impl App {
         // loop, so what is offered is each closed row as itself and each closed curve in no row.
         // It listed every curve by name, which made a square of four lines four entries none of
         // which said it was a square, and offered open curves a loft refuses.
+        // A thin loft takes open curves too, since a wall need not close.
+        let thin = sections.first().is_some_and(|o| o.is_wall());
         let curves: Vec<(CurveId, String)> =
-            self.profile_choices(true).into_iter().filter(|(cid, _)| Some(*cid) != spine).collect();
+            self.profile_choices(!thin).into_iter().filter(|(cid, _)| Some(*cid) != spine).collect();
+        // What a section added or repicked is: the first one's kind and numbers, on its curve.
+        let template = sections.first().copied().unwrap_or_else(fieldform_scene::Outline::empty);
         let offered = self.curve_choices(&curves);
         // A section naming any curve of a row is shown, and counted as taken, as that row.
         let as_row = |app: &App, c: CurveId| app.curve_ui.profiles.key_of(c).unwrap_or(c);
@@ -70,7 +75,7 @@ impl App {
                     RefKind::Curve,
                     DropsFrom::curve(|c| c),
                 ) {
-                    new_sections[i] = fieldform_scene::Outline::closed(picked);
+                    new_sections[i] = new_sections[i].reading(picked);
                 }
                 // `\u{2b06}` and `\u{2b07}`, which egui's icon font has -- its text
                 // face has no triangles at all; `grip_mark` records the discovery.
@@ -119,7 +124,11 @@ impl App {
             row_label(ui, "");
             if eligible.is_empty() {
                 ui.label(
-                    egui::RichText::new("Every closed profile in the document is in the list.")
+                    egui::RichText::new(if thin {
+                        "Every profile and curve in the document is in the list."
+                    } else {
+                        "Every closed profile in the document is in the list."
+                    })
                         .weak()
                         .italics(),
                 );
@@ -131,7 +140,7 @@ impl App {
                             .on_hover_text("Add this profile as the last section")
                             .clicked()
                         {
-                            new_sections.push(fieldform_scene::Outline::closed(*c));
+                            new_sections.push(template.reading(*c));
                             ui.close();
                         }
                     }
@@ -159,6 +168,7 @@ impl App {
                 );
             });
         }
+        self.loft_wall_controls(ui, &mut new_sections, spine);
         ui.separator();
         // **The centerline: a curve, or "derived".** The field never answers "clear",
         // so going back to a derived one is a button beside it; and a derived one can
@@ -263,7 +273,7 @@ impl App {
                         Ok(curve) => {
                             self.doc.curves.insert(cid, curve);
                             // Placed now, as everything written past the history
-                            // is (`block-ownership-spec.md` §4.1): the edit pointing
+                            // is (the block ownership spec §4.1): the edit pointing
                             // the loft at it below can be refused.
                             self.doc.settle_ownership();
                             self.rebuild_curve_display();
@@ -305,7 +315,7 @@ impl App {
                 }
             }
         });
-        // **The readings, under the list** (`loft-spec.md` §3, §6): what the field
+        // **The readings, under the list** (the loft spec §3, §6): what the field
         // divides by, how far each section is from square to its path, and whether the
         // solid necks between two of them. Readings and never knobs -- each says what
         // to redraw, not what to type.
@@ -387,6 +397,128 @@ impl App {
         };
         if rebuilt != *node {
             self.replace_node(id, rebuilt);
+        }
+    }
+
+    /// **A thin loft: every section a wall, of one thickness, one side and one way of ending.**
+    ///
+    /// The thickness is each section's own, as an extrude's wall is (D9), so a section handed
+    /// from a thin extrude keeps what it had; the loft runs it straight from one section to the
+    /// next. Set here it is set on all of them, and where a file holds different ones the row
+    /// says so. Round loops the side is Centre, Inside or Outside, each section's inside asked of
+    /// its own winding, so Inside is inside on every one; along open curves a loft is centred,
+    /// and how the wall ends is the one choice left.
+    fn loft_wall_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        sections: &mut [fieldform_scene::Outline],
+        spine: Option<CurveId>,
+    ) {
+        use fieldform_scene::{Outline, WallEnds, WallSide};
+        ui.separator();
+        let was_thin = sections.first().is_some_and(|o| o.is_wall());
+        let mut thin = was_thin;
+        ui.horizontal(|ui| {
+            row_label(ui, "");
+            ui.checkbox(&mut thin, "Wall").on_hover_text(
+                "Gives every section a thickness instead of filling it: a tube between closed \
+                 curves, or a thin sheet between open ones. The ends stay open.",
+            );
+        });
+        if thin != was_thin {
+            let thickness = ParamRef::Literal(self.next.wall_thickness);
+            for o in sections.iter_mut() {
+                *o = if thin {
+                    Outline::Wall { curve: *o.slot(), thickness, side: WallSide::Centre, ends: WallEnds::Square }
+                } else {
+                    Outline::Closed { profile: *o.slot() }
+                };
+            }
+        }
+        let Some(Outline::Wall { thickness, side, ends, .. }) = sections.first().copied() else {
+            return;
+        };
+        let insides: Vec<Option<WallSide>> = sections
+            .iter()
+            .map(|o| o.curve().and_then(|c| fieldform_field::loft_section_inside(&self.doc, c, spine)))
+            .collect();
+        let open = sections[0].curve().is_some() && insides[0].is_none();
+        let (typed, _) = self.parametric_field(
+            ui,
+            "Thickness:",
+            thickness,
+            0.5,
+            POSITIVE_MM,
+            "The whole thickness of the wall, set on every section.",
+        );
+        let differ: Vec<String> = sections
+            .iter()
+            .filter_map(|o| match o {
+                Outline::Wall { thickness: t, .. } => Some(*t),
+                Outline::Closed { .. } => None,
+            })
+            .map(|t| self.doc.resolve(&t).map_or_else(|| "?".to_string(), |v| format!("{v:.2}")))
+            .collect();
+        if differ.windows(2).any(|w| w[0] != w[1]) {
+            ui.horizontal(|ui| {
+                row_label(ui, "");
+                ui.label(egui::RichText::new(format!("varies: {} mm", differ.join(", "))).small().weak())
+                    .on_hover_text(
+                        "The sections hold different thicknesses, and the wall runs straight from \
+                         each to the next. Typing one above sets it on all of them.",
+                    );
+            });
+        }
+        let mut new_side = side;
+        let mut new_ends = ends;
+        if open {
+            ui.horizontal(|ui| {
+                row_label(ui, "Side:");
+                ui.label(egui::RichText::new("centred on the curve").weak()).on_hover_text(
+                    "Along open curves a thin loft is centred on them: a one-sided wall is built \
+                     for one curve, and a loft's curve is a different one at every station.",
+                );
+            });
+            ui.horizontal(|ui| {
+                row_label(ui, "Ends:");
+                for choice in [WallEnds::Square, WallEnds::Round] {
+                    ui.selectable_value(&mut new_ends, choice, choice.label()).on_hover_text(match choice {
+                        WallEnds::Square => "Cut square to the curve, at its ends.",
+                        WallEnds::Round => "A half-round of the wall's own thickness beyond each end.",
+                    });
+                }
+            });
+        } else {
+            ui.horizontal(|ui| {
+                row_label(ui, "Side:");
+                for (choice, word, hover) in side_choices(insides[0]) {
+                    ui.selectable_value(&mut new_side, choice, word).on_hover_text(hover);
+                }
+            });
+        }
+        for (k, o) in sections.iter_mut().enumerate() {
+            if let Outline::Wall { thickness: t, side: s, ends: e, .. } = o {
+                if typed != thickness {
+                    *t = typed;
+                }
+                if new_ends != ends {
+                    *e = new_ends;
+                }
+                if new_side != side {
+                    // In the first section's words, put on each section's own side: Inside is
+                    // each loop's inside, whichever way it happens to run.
+                    *s = match (new_side, insides[0], insides[k]) {
+                        (WallSide::Centre, _, _) => WallSide::Centre,
+                        (asked, Some(first), Some(own)) => if asked == first { own } else { across(own) },
+                        (asked, _, _) => asked,
+                    };
+                }
+            }
+        }
+        if typed != thickness
+            && let ParamRef::Literal(t) = typed
+        {
+            self.next.wall_thickness = t;
         }
     }
 }

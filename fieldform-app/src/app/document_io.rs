@@ -23,7 +23,7 @@ impl App {
             .get_mut(&active_part)
             .expect("with_cage inserts one")
             .graph = Graph::empty();
-        // A graph written past the history settles like any other (`block-ownership-spec.md`
+        // A graph written past the history settles like any other (the block ownership spec
         // §4.1). An empty one has nothing to place, so this moves nothing and leaves nothing to
         // say, and it keeps the rule without an exception to remember.
         doc.settle_ownership();
@@ -109,7 +109,7 @@ impl App {
                 self.active_part = part;
                 self.active_cage = cage;
                 // Quietly: whatever opening the file settled is where its rows already were,
-                // and a file is not changed by being read (`block-ownership-spec.md` §9.2).
+                // and a file is not changed by being read (the block ownership spec §9.2).
                 // After the active part is this document's, since naming a block can fall back
                 // to describing it by the active part's graph.
                 self.drain_ownership_changes(true);
@@ -125,7 +125,7 @@ impl App {
                 // The loops this file holds were closed before it was opened, so the first
                 // partition is computed quietly rather than reported as edits.
                 self.curve_ui.profiles = ProfileRows::default();
-                // **Relations are checked, not enforced** (`profile-group-spec.md` §5.4): one
+                // **Relations are checked, not enforced** (the profile group spec §5.4): one
                 // that does not hold -- the file was edited by a build that could not keep it
                 // true -- is kept, marked with why, and not applied. A file that opened with a
                 // slightly different shape than it saved with would be wrong. `realign`
@@ -223,13 +223,16 @@ impl App {
         // The clock restarts either way, so a failing disk is retried on the same cadence
         // rather than on every frame.
         self.saving.autosaved_at = std::time::Instant::now();
-        // Before any save, this one included (`block-ownership-spec.md` §4.2): a variable a settle
+        // Before any save, this one included (the block ownership spec §4.2): a variable a settle
         // made since the frame began is named before the file is written, as `save_document`
         // does, so not even an autosave holds one that cannot be typed (I4).
         self.drain_ownership_changes(false);
         let path = autosave_path();
         let started = std::time::Instant::now();
-        match fieldform_io::to_archive(&self.doc).and_then(|archive| archive.write(&path)) {
+        let compressed = &mut self.saving.compressed;
+        match fieldform_io::to_archive(&self.doc)
+            .and_then(|archive| archive.write_keeping(&path, compressed))
+        {
             // **Logged with what it cost, every time.** The interval is chosen against this
             // number, and it is the only way to notice the day a document gets heavy enough
             // that a minute's insurance costs a visible stutter. In the log, not the console:
@@ -278,7 +281,7 @@ impl App {
             }
         } else {
             // A variable a settle made since the frame began is named first, as every save does,
-            // so the kept file holds none that cannot be typed (`block-ownership-spec.md` I4).
+            // so the kept file holds none that cannot be typed (the block ownership spec I4).
             self.drain_ownership_changes(false);
             match write_recovered(&self.doc, self.saving.file.as_ref()) {
                 // Forward slashes, so the line can be typed back as it reads: see
@@ -357,11 +360,10 @@ impl App {
         // An agent host's unsaved-work file goes with it, for the same reason.
         self.forget_agent_checkpoint();
         let path = autosave_path();
-        if path.exists() {
-            if let Err(e) = std::fs::remove_file(&path) {
+        if path.exists()
+            && let Err(e) = std::fs::remove_file(&path) {
                 log::warn!("the autosave {} could not be removed: {e}", path.display());
             }
-        }
     }
 
     /// Saves the document, asking for a path when there is not one to reuse.
@@ -436,16 +438,17 @@ impl App {
         // would attach a plugin's data to geometry it was never about.
         //
         // A variable a settle made since the frame began is named first, so the file never holds
-        // one that cannot be typed (`block-ownership-spec.md` I4).
+        // one that cannot be typed (the block ownership spec I4).
         self.drain_ownership_changes(false);
         self.prune_profile_names();
+        let compressed = &mut self.saving.compressed;
         let result = match &mut self.saving.file {
             Some((previous, archive)) if *previous == path => {
                 fieldform_io::update_archive(archive, &self.doc)
-                    .and_then(|()| archive.write(&path))
+                    .and_then(|()| archive.write_keeping(&path, compressed))
             }
             _ => fieldform_io::to_archive(&self.doc).and_then(|archive| {
-                let written = archive.write(&path);
+                let written = archive.write_keeping(&path, compressed);
                 if written.is_ok() {
                     self.saving.file = Some((path.clone(), archive));
                 }

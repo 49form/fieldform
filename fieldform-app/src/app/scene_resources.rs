@@ -76,19 +76,58 @@ impl App {
         // meshes, and rebuilding them was 90 ms of the pause on a 109 000-triangle import.
         // From the box measured above, which is the one the overlay's readings keep.
         let tolerance = (hi - lo).norm() * 1e-3;
+        // Every body asked afresh: one left out last time may have been mended since.
+        self.refused_bodies.clear();
         let graph = self.display_graph();
         let compiling = std::time::Instant::now();
-        let compiled = GraphField::compile_cached(
+        let mut compiled = GraphField::compile_cached(
             &self.doc,
             &graph,
             tolerance.max(1e-4),
             &mut self.leaves,
         );
+        // **One body that cannot be built leaves the others drawn.** The viewport draws what
+        // the kernel builds, and used to draw nothing at all when anything failed to: a direction
+        // typed along an extrude's own profile emptied a part of four bodies, and the edit that
+        // mended it rebuilt every one of them from nothing. So a part that fails is asked body
+        // by body -- only when it fails, since this runs on every edit -- and the bodies that
+        // fail alone are left out of the view and named, as a body drawn as a mesh is left out.
+        if compiled.is_err() {
+            let roots = graph.roots();
+            let mut refused = Vec::new();
+            if roots.len() > 1 {
+                for body in &roots {
+                    let mut alone = graph.clone();
+                    for other in roots.iter().filter(|r| *r != body) {
+                        alone.remove_body_and_its_own(*other);
+                    }
+                    if let Err(e) = GraphField::compile_cached(&self.doc, &alone, tolerance.max(1e-4), &mut self.leaves) {
+                        refused.push((*body, self.explain_compile(&e)));
+                    }
+                }
+            }
+            if !refused.is_empty() && refused.len() < roots.len() {
+                self.refused_bodies = refused;
+                let rest = self.display_graph();
+                match GraphField::compile_cached(&self.doc, &rest, tolerance.max(1e-4), &mut self.leaves) {
+                    Ok(field) => compiled = Ok(field),
+                    // Failing together what passes apart: the part as a whole is at fault.
+                    Err(_) => self.refused_bodies.clear(),
+                }
+            }
+        }
         self.note_stage("compiling the part for picking", compiling);
         match compiled {
             Ok(field) => {
                 self.pick_field = Some(field);
-                self.compile_error = None;
+                // Said for what was left out, where the error is said, and drawn for the rest.
+                self.compile_error = (!self.refused_bodies.is_empty()).then(|| {
+                    self.refused_bodies
+                        .iter()
+                        .map(|(body, why)| format!("\u{201c}{}\u{201d} is left out of the view: {why}", self.body_label(*body)))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                });
                 self.draft_refused = None;
             }
             Err(e) => {

@@ -34,25 +34,37 @@ use nalgebra::{Matrix3, Point3, Vector3};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// Why an IGES file could not be imported.
 #[derive(thiserror::Error, Debug)]
 pub enum IgesError {
+    /// The file could not be read.
     #[error("failed to read IGES file: {0}")]
     Io(#[from] std::io::Error),
+    /// No line carries a section letter in column 73.
     #[error("not an IGES file: no section codes found in column 73")]
     NotIges,
+    /// The global section could not be read; the text says what was wrong.
     #[error("global section is malformed: {0}")]
     Global(String),
+    /// The global section's unit flag is one with no conversion to millimetres here.
     #[error("unit flag {0} is not one this importer knows how to convert to millimetres")]
     UnknownUnits(i64),
+    /// An entity of a supported type whose parameters cannot be read as that type.
     #[error("entity {entity} (type {entity_type}) is malformed: {reason}")]
     Entity {
+        /// Its directory entry's sequence number, the odd number other entities point at.
         entity: usize,
+        /// Its IGES entity type number.
         entity_type: u32,
+        /// What is wrong with its parameters.
         reason: String,
     },
+    /// An entity that read cleanly but made a curve the curve type refuses.
     #[error("entity {entity} produced an invalid curve: {source}")]
     Curve {
+        /// Its directory entry's sequence number.
         entity: usize,
+        /// The curve's refusal.
         #[source]
         source: CurveError,
     },
@@ -60,6 +72,7 @@ pub enum IgesError {
 
 /// What an IGES file yielded.
 pub struct IgesImport {
+    /// The converted curves, placed by their transforms and scaled to millimetres.
     pub curves: Vec<Curve>,
     /// Entity types present but not converted, and how many of each. Reported so an import
     /// that dropped the interesting half of a file cannot look like a successful one.

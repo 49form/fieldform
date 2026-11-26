@@ -23,6 +23,9 @@
 //!                                        doc mutated          pushed for undo
 //! ```
 
+// Every public item says what it is: this crate is the layer a script is written against.
+#![warn(missing_docs)]
+
 mod cage_edits;
 mod command;
 mod keymap;
@@ -37,8 +40,8 @@ pub use command::{Command, CommandStack, OpError, StackMark, DEFAULT_BYTE_LIMIT}
 pub use fieldform_scene::Document;
 pub use keymap::{Keymap, Modifiers, Shortcut};
 pub use ops::{
-    Batch, Named, OwnershipSnapshot, SetControlPoints, SetControlWeights, SetCurve, SetCombs, SetImages, SetLocked, SetSections,
-    SetName, SetOutputs, SetOwnership, SetParameter, SetPartGraph, SetPartMaterial, SetRelation, SetShown,
+    Batch, Named, OwnershipSnapshot, RenameParameter, SetControlPoints, SetControlWeights, SetCurve, SetCombs, SetReads, SetImages, SetLocked, SetSections,
+    SetName, SetOutputs, SetOwnership, SetParameter, SetParameterValue, SetPartGraph, SetPartMaterial, SetRelation, SetShown,
     SetSketch, SetSource, SetSurface, SetSurfaceAxis, SetSurfacePoint, SetSurfacePositions, SetVertexPositions, SetVisible,
 };
 pub use registry::{Args, OpRegistry, Value};

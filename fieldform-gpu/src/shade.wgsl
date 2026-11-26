@@ -2,7 +2,7 @@
 // Copyright (c) 2026 49form
 // The lighting pass: from the march's normal, depth and owner to a displayed colour.
 //
-// Deferred, as `shading-spec.md` §3 asks: the geometry pass wrote a lean G-buffer — a normal,
+// Deferred, as the shading spec §3 asks: the geometry pass wrote a lean G-buffer — a normal,
 // a depth and a body index per pixel — and this one full-screen pass turns it into light. It
 // knows nothing about the field. Whatever traces the surface, this shades it, and every line
 // here survives a change to what does the tracing.
@@ -52,13 +52,36 @@ struct Shading {
     // x: the selected body, or 0xffffffff.  y: frames already accumulated into `hdr`.
     // z: the outline's radius in texels of this frame.
     frame: vec4<u32>,
-    // The draft read: xyz the unit pull direction, w 1 when it is on.
-    draft_dir: vec4<f32>,
-    // x: the draft a face needs, degrees  y: the blur either side of it, degrees  z: opacity
-    draft_params: vec4<f32>,
-    // Display-encoded colours for a face with enough draft and one without.
-    draft_pass: vec4<f32>,
-    draft_fail: vec4<f32>,
+    // The surface reads: x how many bodies are painted (`paints`, at most `MAX_PAINTS`).
+    paint_count: vec4<u32>,
+    // x: a line's width, texels.
+    paint_look: vec4<f32>,
+    // The curvature colour scale, display values, from the scale's negative end to its positive
+    // end at equal steps -- the same table the legend is drawn from.
+    ramp: array<vec4<f32>, 5>,
+    paints: array<Paint, 8>,
+}
+
+// One body painted with a read in place of its light, or tinted over it by a draft read. See
+// `Paint` in shading.rs for what each kind puts where.
+struct Paint {
+    // x: the kind -- 1 isophotes, 2 highlight lines, 3 curvature colour, 4 draft  y: the body, as
+    // the owners buffer numbers it  z: the curvature measure -- 0 Gaussian, 1 mean, 2 maximum,
+    // 3 minimum
+    head: vec4<u32>,
+    // xyz: the isophote direction, the way toward the highlight lights' plane, or the unit pull.
+    dir: vec4<f32>,
+    // x: isophote lines over the half-turn, the curvature at the scale's ends (1/mm), or the
+    // draft a face needs (degrees)  y: the draft's blur either side of it, degrees
+    // z: the surface's grey, or the draft tint's opacity  w: the lines' grey -- display values,
+    // a read being painted
+    params: vec4<f32>,
+    // xyz: the unit direction across the lights, in their plane, or the draft's colour for a
+    // face with enough  w: the lights' spacing, mm.
+    across: vec4<f32>,
+    // xyz: a point on the lights' plane, where the distance across is nought, or the draft's
+    // colour for a face without enough.
+    origin: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -92,6 +115,12 @@ struct Shading {
 // The flake normal map and its repeating sampler — see `flake.rs`.
 @group(1) @binding(4) var flake_map: texture_2d<f32>;
 @group(1) @binding(5) var flake_sampler: sampler;
+// A room the same all the way round, by elevation: a column per elevation from straight down to
+// straight up, a row per roughness from a mirror to 1, and the irradiance as one row. Read in
+// place of both cubes when it is more than a single texel -- which says the room is one, so the
+// bind group answers for itself and no flag rides along in the uniform.
+@group(1) @binding(6) var elevation_specular: texture_2d<f32>;
+@group(1) @binding(7) var elevation_irradiance: texture_2d<f32>;
 
 const PI: f32 = 3.14159265359;
 // The roughness a mirror is clamped up to for the lamps: below this the GGX lobe is narrower
@@ -200,9 +229,34 @@ fn brush_tangent(n: vec3<f32>) -> vec3<f32> {
     return normalize(reference - n * dot(reference, n));
 }
 
+// Where elevation `z` (the sine of it) falls along a table `columns` wide, whose first and last
+// columns stand for straight down and straight up: texel centres, so the sampler's own linear
+// filter is the interpolation between two columns' elevations.
+fn elevation_u(z: f32, columns: u32) -> f32 {
+    let e = asin(clamp(z, -1.0, 1.0));
+    let w = f32(columns);
+    return ((e / PI + 0.5) * (w - 1.0) + 0.5) / w;
+}
+
 fn sample_specular(direction: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let table = textureDimensions(elevation_specular, 0);
+    if table.x > 1u {
+        let rows = f32(table.y);
+        let v = (clamp(roughness, 0.0, 1.0) * (rows - 1.0) + 0.5) / rows;
+        let u = elevation_u(normalize(direction).z, table.x);
+        return textureSampleLevel(elevation_specular, env_sampler, vec2<f32>(u, v), 0.0).rgb;
+    }
     let level = roughness * (SPECULAR_LEVELS - 1.0);
     return textureSampleLevel(specular_map, env_sampler, direction, level).rgb;
+}
+
+fn sample_irradiance(n: vec3<f32>) -> vec3<f32> {
+    let columns = textureDimensions(elevation_irradiance, 0).x;
+    if columns > 1u {
+        let u = elevation_u(n.z, columns);
+        return textureSampleLevel(elevation_irradiance, env_sampler, vec2<f32>(u, 0.5), 0.0).rgb;
+    }
+    return textureSampleLevel(irradiance_map, env_sampler, n, 0.0).rgb;
 }
 
 fn sample_brdf(n_dot_v: f32, roughness: f32) -> vec2<f32> {
@@ -288,7 +342,7 @@ fn shade_surface(s: Surface) -> vec3<f32> {
     let dfg = sample_brdf(n_dot_v, ibl_roughness);
     let e = f0 * dfg.x + vec3<f32>(dfg.y);
     let energy_compensation = 1.0 + f0 * (1.0 / max(dfg.x + dfg.y, 1e-4) - 1.0);
-    let irradiance = textureSampleLevel(irradiance_map, env_sampler, n, 0.0).rgb;
+    let irradiance = sample_irradiance(n);
     var prefiltered = sample_specular(reflected, ibl_roughness);
     // **Substituted, never added** (the shading notes, section 15.5): the traced radiance stands
     // in for the environment this lobe would otherwise reflect, by the weight the camera chose.
@@ -373,7 +427,7 @@ fn shade_surface(s: Surface) -> vec3<f32> {
 // AgX, in the minimal form: an inset toward the primaries, a log encoding over the
 // curve's 16.5 stops, a sixth-order fit of its sigmoid, and the inverse inset. Chosen over ACES
 // because it desaturates highlights less objectionably on saturated paint, which is the case
-// this viewport is judged on (shading-spec.md §6.4). Returns linear light for the display's
+// this viewport is judged on (the shading spec §6.4). Returns linear light for the display's
 // own transfer function to encode.
 fn agx(color: vec3<f32>) -> vec3<f32> {
     let inset = mat3x3<f32>(
@@ -442,17 +496,298 @@ fn selection_edge(pixel: vec2<u32>, owner: u32) -> f32 {
     return 0.0;
 }
 
-// The draft read, as surface-analysis tools evaluate it: a face's angle from vertical along the pull, against
-// the angle it needs to leave the mould. A face with enough draft is one colour; one without —
-// vertical, or undercut — is the other; and the line between is blurred over a tolerance either
-// side of the angle, so on a curved face it is a soft band rather than a contour that would
-// read as a crease in the surface. The other mould half is the same read with the pull reversed.
-fn draft_tint(n: vec3<f32>) -> vec3<f32> {
-    let draft = degrees(asin(clamp(dot(n, shading.draft_dir.xyz), -1.0, 1.0)));
-    let angle = shading.draft_params.x;
-    let tolerance = max(shading.draft_params.y, 0.01);
+// The draft read, as surface-analysis tools evaluate it: a face's angle from vertical along the
+// pull, against the angle it needs to leave the mould. A face with enough draft is one colour; one
+// without -- vertical, or undercut -- is the other; and the line between is blurred over a
+// tolerance either side of the angle, so on a curved face it is a soft band rather than a contour
+// that would read as a crease in the surface. The other mould half is the same read with the pull
+// reversed. Read `e` of the table, which is a draft read.
+fn draft_tint(n: vec3<f32>, e: u32) -> vec3<f32> {
+    let read = shading.paints[e];
+    let draft = degrees(asin(clamp(dot(n, read.dir.xyz), -1.0, 1.0)));
+    let angle = read.params.x;
+    let tolerance = max(read.params.y, 0.01);
     let enough = smoothstep(angle - tolerance, angle + tolerance, draft);
-    return mix(shading.draft_fail.rgb, shading.draft_pass.rgb, enough);
+    return mix(read.origin.rgb, read.across.rgb, enough);
+}
+
+const MAX_PAINTS: u32 = 8u;
+const PAINT_ISOPHOTES: u32 = 1u;
+const PAINT_HIGHLIGHTS: u32 = 2u;
+const PAINT_CURVATURE: u32 = 3u;
+const PAINT_DRAFT: u32 = 4u;
+
+// What `line_value` answers where a surface has no line value at all: a face turned away from
+// the highlight lights, whose normal never reaches them.
+const NO_LINE: f32 = -3.0e38;
+
+// Which read paints the body `owner`, or -1 for none: a body with no read is lit.
+fn paint_of(owner: u32) -> i32 {
+    let count = min(shading.paint_count.x, MAX_PAINTS);
+    for (var i = 0u; i < count; i = i + 1u) {
+        if shading.paints[i].head.y == owner {
+            return i32(i);
+        }
+    }
+    return -1;
+}
+
+// The angle between a normal and the isophote direction, in radians. Through `atan2` rather
+// than `acos`, which loses most of its precision exactly where the lines are densest in angle
+// per pixel -- round the pole, where the surface faces the direction.
+fn isophote_angle(n: vec3<f32>, d: vec3<f32>) -> f32 {
+    return atan2(length(cross(n, d)), dot(n, d));
+}
+
+// Where a point's normal, carried on, meets the plane of the highlight lights, as a distance
+// across the lights in units of their spacing. That is the highlight line of the CAD literature
+// (Beck, Farouki and Hinds, 1986): the points of a surface whose extended normal meets a straight
+// light. The lights lie in one plane beyond the part, all running one way and evenly spaced
+// across it, so the distance across is the whole of which light a point sees. It depends on where
+// the point is as well as on its normal, which is what puts lines across a flat face, and on
+// nothing about the camera, so the lines stay on the surface as it is turned. Only a normal that
+// reaches the plane going forward sees a light: a face turned away has none, and nor does a point
+// beyond the plane.
+fn highlight_value(p: vec3<f32>, n: vec3<f32>, e: u32) -> f32 {
+    let toward = shading.paints[e].dir.xyz;
+    let origin = shading.paints[e].origin.xyz;
+    let facing = dot(n, toward);
+    let height = dot(origin - p, toward);
+    if facing <= 1e-6 || height <= 0.0 {
+        return NO_LINE;
+    }
+    let meets = p + n * (height / facing);
+    return dot(meets - origin, shading.paints[e].across.xyz) / shading.paints[e].across.w;
+}
+
+// A line read's value at a hit, in lines: a line's centre wherever it is a whole number and a
+// half. For isophotes the lines are the middles of `count` equal steps of the half-turn; for
+// highlight lines they are the lights, which sit a half-spacing either side of the rig's middle.
+fn line_value(pixel: vec2<u32>, g: vec4<f32>, e: u32) -> f32 {
+    let n = normalize(g.xyz);
+    if shading.paints[e].head.x == PAINT_HIGHLIGHTS {
+        let ray = primary_ray(camera, pixel);
+        return highlight_value(ray.origin + ray.dir * g.w, n, e);
+    }
+    return isophote_angle(n, shading.paints[e].dir.xyz) * shading.paints[e].params.x / PI;
+}
+
+// How much of a pixel a line of half-width `h` covers whose centre is `d` pixels from the
+// pixel's: the overlap of the line with the pixel's own unit box.
+fn line_overlap(d: f32, h: f32) -> f32 {
+    return clamp(min(h, d + 0.5) - max(-h, d - 0.5), 0.0, 1.0);
+}
+
+// How far the read's value moves to the next pixel along one axis, in lines, or -1 where neither
+// neighbour is the same body with a value of its own. The smaller of the two sides rather than
+// their mean, so a pixel beside a crease or a silhouette reads the side that is still its own
+// surface and keeps its line the width the rest are.
+fn line_step(
+    pixel: vec2<u32>,
+    index: u32,
+    owner: u32,
+    value: f32,
+    before: bool,
+    after: bool,
+    offset: vec2<u32>,
+    stride: u32,
+    e: u32,
+) -> f32 {
+    var step = 3.4e38;
+    if before {
+        let at = index - stride;
+        let g = gbuffer[at];
+        if g.w >= 0.0 && owners[at] == owner {
+            let v = line_value(pixel - offset, g, e);
+            if v > -1.0e38 {
+                step = min(step, abs(v - value));
+            }
+        }
+    }
+    if after {
+        let at = index + stride;
+        let g = gbuffer[at];
+        if g.w >= 0.0 && owners[at] == owner {
+            let v = line_value(pixel + offset, g, e);
+            if v > -1.0e38 {
+                step = min(step, abs(v - value));
+            }
+        }
+    }
+    return select(step, -1.0, step > 3.0e38);
+}
+
+// A line read, painted in place of the light: the surface one grey, and a line of the other
+// wherever the read's value is a whole number and a half. A line's width is held in pixels, not
+// in the value, so it is as thin on a tight fillet as on a flat panel -- which takes how fast the
+// value moves from pixel to pixel, read from the neighbours in the G-buffer. Where the lines come
+// closer together than the pixels can show, they fade to the share of the surface they cover,
+// which is what a picture with infinitely many samples would show there, rather than to a moire
+// that would read as a ripple.
+//
+// **And a line is never more than a third of the gap it sits in.** At 256 isophotes a sphere a
+// couple of hundred pixels across has its lines a pixel and a half apart, and lines as wide as
+// that merge into a solid of the line's grey -- the whole part black, with nothing to read. Thinned
+// to a third, dense lines fade to a darker grey instead, which says "too dense at this zoom"
+// rather than looking like a surface with no lines on it at all.
+fn line_paint(pixel: vec2<u32>, index: u32, g: vec4<f32>, e: u32) -> vec3<f32> {
+    let asked = 0.5 * shading.paint_look.x;
+    let surface = shading.paints[e].params.z;
+    let line = shading.paints[e].params.w;
+    let value = line_value(pixel, g, e);
+    if value < -1.0e38 {
+        return vec3<f32>(surface);
+    }
+    let width = camera.frame.x;
+    let height = camera.frame.y;
+    let owner = owners[index];
+    let across = line_step(pixel, index, owner, value, pixel.x > 0u, pixel.x + 1u < width, vec2<u32>(1u, 0u), 1u, e);
+    let down = line_step(pixel, index, owner, value, pixel.y > 0u, pixel.y + 1u < height, vec2<u32>(0u, 1u), width, e);
+    if across < 0.0 && down < 0.0 {
+        // A pixel alone on its body: nothing to read a width from, so no line.
+        return vec3<f32>(surface);
+    }
+    // Lines per pixel, from whichever axes read.
+    let rate = length(vec2<f32>(max(across, 0.0), max(down, 0.0)));
+    // The nearest line's centre is a whole number away from this.
+    let lines = value - 0.5;
+    let off = abs(lines - round(lines));
+    // Pixels between lines, and from this pixel to the nearest.
+    let period = 1.0 / max(rate, 1e-7);
+    let half_width = min(asked, period / 6.0);
+    let d = off * period;
+    let covered = min(line_overlap(d, half_width) + line_overlap(period - d, half_width), 1.0);
+    let mean = min(2.0 * half_width / period, 1.0);
+    let coverage = mix(mean, covered, smoothstep(1.5, 3.0, period));
+    return vec3<f32>(mix(surface, line, coverage));
+}
+
+// How the surface moves and turns from this pixel to its neighbours along one axis: a step along
+// the surface and the change of normal over it, or `ok` false where neither neighbour is this
+// body. The step is taken on the tangent plane -- the neighbour's ray met with the plane through
+// this hit -- rather than between two marched depths, which differ by the march's own tolerance
+// and would put that tolerance into every curvature. Both sides when both read, which halves the
+// error of the difference; the one side where the other turns more than four times as sharply,
+// which is a crease or another face, so a curvature beside an edge is its own face's.
+struct SurfaceStep {
+    along: vec3<f32>,
+    turn: vec3<f32>,
+    ok: bool,
+}
+
+fn on_tangent_plane(q: vec2<u32>, p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let ray = primary_ray(camera, q);
+    let facing = dot(ray.dir, n);
+    let t = dot(p - ray.origin, n) / select(facing, -1e-6, abs(facing) < 1e-6);
+    return ray.origin + ray.dir * t;
+}
+
+fn surface_step(
+    pixel: vec2<u32>,
+    index: u32,
+    owner: u32,
+    p: vec3<f32>,
+    n: vec3<f32>,
+    before: bool,
+    after: bool,
+    offset: vec2<u32>,
+    stride: u32,
+) -> SurfaceStep {
+    var back = SurfaceStep(vec3<f32>(0.0), vec3<f32>(0.0), false);
+    var ahead = SurfaceStep(vec3<f32>(0.0), vec3<f32>(0.0), false);
+    if before {
+        let g = gbuffer[index - stride];
+        if g.w >= 0.0 && owners[index - stride] == owner {
+            back = SurfaceStep(p - on_tangent_plane(pixel - offset, p, n), n - normalize(g.xyz), true);
+        }
+    }
+    if after {
+        let g = gbuffer[index + stride];
+        if g.w >= 0.0 && owners[index + stride] == owner {
+            ahead = SurfaceStep(on_tangent_plane(pixel + offset, p, n) - p, normalize(g.xyz) - n, true);
+        }
+    }
+    if back.ok && ahead.ok {
+        let b = length(back.turn);
+        let a = length(ahead.turn);
+        if a > 4.0 * b + 1e-6 {
+            return back;
+        }
+        if b > 4.0 * a + 1e-6 {
+            return ahead;
+        }
+        return SurfaceStep(back.along + ahead.along, back.turn + ahead.turn, true);
+    }
+    if ahead.ok {
+        return ahead;
+    }
+    return back;
+}
+
+// The curvature colour, painted in place of the light: the shape operator solved from how the
+// normal turns along the two steps to the neighbouring pixels, `S a = b` for each step `a` on the
+// tangent plane and its turn `b`, symmetrised, and the measure asked for read off it -- positive
+// where the surface bulges outward, as a ball's does. Coloured on the fixed scale: nought at the
+// scale's middle, the limit and beyond at its ends.
+fn curvature_paint(pixel: vec2<u32>, index: u32, g: vec4<f32>, e: u32) -> vec3<f32> {
+    let width = camera.frame.x;
+    let height = camera.frame.y;
+    let owner = owners[index];
+    let ray = primary_ray(camera, pixel);
+    let p = ray.origin + ray.dir * g.w;
+    let n = normalize(g.xyz);
+    let sx = surface_step(pixel, index, owner, p, n, pixel.x > 0u, pixel.x + 1u < width, vec2<u32>(1u, 0u), 1u);
+    let sy = surface_step(pixel, index, owner, p, n, pixel.y > 0u, pixel.y + 1u < height, vec2<u32>(0u, 1u), width);
+    let flat_grey = vec3<f32>(shading.paints[e].params.z);
+    if !sx.ok || !sy.ok {
+        return flat_grey;
+    }
+    // A basis of the tangent plane.
+    let e1 = normalize(sx.along - n * dot(sx.along, n));
+    let e2 = cross(n, e1);
+    // Columns: each step and each turn in that basis.
+    let a = mat2x2<f32>(vec2<f32>(dot(sx.along, e1), dot(sx.along, e2)), vec2<f32>(dot(sy.along, e1), dot(sy.along, e2)));
+    let b = mat2x2<f32>(vec2<f32>(dot(sx.turn, e1), dot(sx.turn, e2)), vec2<f32>(dot(sy.turn, e1), dot(sy.turn, e2)));
+    let det_a = determinant(a);
+    // Two steps that run the same way -- a face seen edge on -- span no plane to solve over.
+    if abs(det_a) < 1e-12 * (dot(sx.along, sx.along) * dot(sy.along, sy.along) + 1e-30) {
+        return flat_grey;
+    }
+    let a_inv = mat2x2<f32>(vec2<f32>(a[1][1], -a[0][1]), vec2<f32>(-a[1][0], a[0][0])) * (1.0 / det_a);
+    let solved = b * a_inv;
+    let off = 0.5 * (solved[0][1] + solved[1][0]);
+    let s11 = solved[0][0];
+    let s22 = solved[1][1];
+    let mean = 0.5 * (s11 + s22);
+    let gauss = s11 * s22 - off * off;
+    let spread = sqrt(max(mean * mean - gauss, 0.0));
+    var value = mean;
+    switch shading.paints[e].head.z {
+        case 0u: {
+            value = sign(gauss) * sqrt(abs(gauss));
+        }
+        case 2u: {
+            value = mean + spread;
+        }
+        case 3u: {
+            value = mean - spread;
+        }
+        default: {}
+    }
+    let limit = max(shading.paints[e].params.x, 1e-12);
+    // From nought at the scale's negative end to four at its positive end, over the ramp's five
+    // stops.
+    let at = (clamp(value / limit, -1.0, 1.0) + 1.0) * 2.0;
+    let i = min(u32(floor(at)), 3u);
+    return mix(shading.ramp[i].rgb, shading.ramp[i + 1u].rgb, at - f32(i));
+}
+
+// A body's read, painted in place of its light.
+fn paint_body(pixel: vec2<u32>, index: u32, g: vec4<f32>, e: u32) -> vec3<f32> {
+    if shading.paints[e].head.x == PAINT_CURVATURE {
+        return curvature_paint(pixel, index, g, e);
+    }
+    return line_paint(pixel, index, g, e);
 }
 
 // How open the surface at this pixel is and how much of the key light reaches it: read where the
@@ -535,6 +870,18 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     // after it, so the lights, the dome, the clearcoat and the occlusion read are skipped and not
     // merely zeroed -- which is where this view being cheaper than a lit one comes from.
     let normals = shading.look.w > 0.5;
+    // A body with a read on it is painted the same way, and wins over the normal view: the read
+    // was asked for over whatever room was chosen. Both are data rather than light, so from here
+    // on the two share every path a painted pixel takes past exposure and the tonemap. Per pixel,
+    // since a read paints one body and the rest are lit.
+    let read = select(-1, paint_of(owners[index]), hit);
+    // **A draft read is laid over the body's light, not painted in its place**: the finish reads
+    // through it, as it did when it was an overlay of the whole view. So its body is lit, and
+    // tinted in display space at the end, where exposure cannot reach the colours.
+    let draft = read >= 0 && shading.paints[u32(max(read, 0))].head.x == PAINT_DRAFT;
+    let tint = select(-1, read, draft);
+    let paint = select(read, -1, draft);
+    let painted = normals || paint >= 0;
     // A saved image placed on another background later: a miss adds no colour and no coverage,
     // so what accumulates is premultiplied by coverage and is un-premultiplied at the end. The
     // lighting is untouched -- the dome still lights and reflects in the part; only the backdrop
@@ -542,7 +889,9 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     let transparent = shading.background.w > 0.5;
     var color = select(shading.background.rgb, vec3<f32>(0.0), transparent);
     if hit {
-        if normals {
+        if paint >= 0 {
+            color = paint_body(pixel, index, g, u32(paint));
+        } else if normals {
             // The ordinary mapping, so +Z reads mid-blue and a face turning away darkens: the
             // same picture Fidget's viewer draws and this viewport drew before the lighting pass.
             color = 0.5 + 0.5 * normalize(g.xyz);
@@ -630,25 +979,29 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
             // it when the picture is transparent and a miss added nothing.
             let backdrop = select(shading.background.rgb, vec3<f32>(0.0), transparent);
             lit = max((mean.rgb - (1.0 - mean.a) * backdrop) / mean.a, vec3<f32>(0.0));
-            if !normals {
+            if !painted {
                 lit = agx(lit * shading.look.y);
             }
         }
-        let shown = select(encode_srgb(lit), lit, normals);
+        var shown = select(encode_srgb(lit), lit, painted);
+        // The tint goes on the lit share alone, before the backdrop is mixed in by coverage, so
+        // a silhouette's edge is tinted as much as the body is there and the backdrop not at all
+        // -- and a transparent picture carries it like any other colour of the body.
+        if tint >= 0 {
+            let e = u32(tint);
+            shown = mix(shown, draft_tint(normalize(g.xyz), e), shading.paints[e].params.z);
+        }
         if transparent {
             textureStore(present, vec2<i32>(pixel), vec4<f32>(shown, mean.a));
             return;
         }
-        var over = mix(encode_srgb(shading.background.rgb), shown, mean.a);
-        if hit && shading.draft_dir.w > 0.5 {
-            over = mix(over, draft_tint(normalize(g.xyz)), shading.draft_params.z);
-        }
+        let over = mix(encode_srgb(shading.background.rgb), shown, mean.a);
         textureStore(present, vec2<i32>(pixel), vec4<f32>(over, 1.0));
         return;
     }
 
     var display = mean.rgb;
-    if hit && !normals {
+    if hit && !painted {
         display = agx(mean.rgb * shading.look.y);
     }
     // Analysis and interface over the finished image, in display space where exposure cannot
@@ -658,9 +1011,10 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     // at 0.74 and bend the ramp, so two faces 10 degrees apart would read further apart near
     // grazing than face on -- which is exactly the judgement this view exists to support. A miss
     // keeps the encode, because the background behind the silhouette is still a colour.
-    var encoded = select(encode_srgb(display), display, hit && normals);
-    if hit && shading.draft_dir.w > 0.5 {
-        encoded = mix(encoded, draft_tint(normalize(g.xyz)), shading.draft_params.z);
+    var encoded = select(encode_srgb(display), display, hit && painted);
+    if tint >= 0 {
+        let e = u32(tint);
+        encoded = mix(encoded, draft_tint(normalize(g.xyz), e), shading.paints[e].params.z);
     }
     encoded = mix(encoded, shading.outline.rgb, mean.a);
     textureStore(present, vec2<i32>(pixel), vec4<f32>(encoded, 1.0));

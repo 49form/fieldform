@@ -346,7 +346,7 @@ fn cases() -> Vec<(&'static str, Build)> {
         ),
         // **A held loop's corner, which is the real case the three above stand in for.** Two
         // open curves meeting at both ends, each meeting's two ends sitting on a Point block
-        // (`profile-group-spec.md` §4), and an extrude reading the loop. A drag on a held
+        // (the profile group spec §4), and an extrude reading the loop. A drag on a held
         // corner moves the block's literals and both ends follow, so all three move here.
         //
         // Built once and *mutated* per value, unlike the cases above. When this row was

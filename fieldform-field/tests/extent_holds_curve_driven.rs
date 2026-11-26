@@ -262,7 +262,7 @@ fn a_pipe_bent_through_a_quadratic_s_extent_holds_every_solid_point() {
 /// A cubic S-curve bending in all three axes, so every face of the box is set by an interior
 /// extremum of the curve rather than by an end.
 #[test]
-#[ignore = "drawn-surface slack of a few tenths of a millimetre or less (bake margin, tessellation, rounding) -- tile-mask-design-01941c5.md 1.8 R7"]
+#[ignore = "drawn-surface slack of a few tenths of a millimetre or less (bake margin, tessellation, rounding) -- the tile mask design note 1.8 R7"]
 fn a_pipe_bent_through_a_3d_cubic_s_extent_holds_every_solid_point() {
     let mut doc = Document::new();
     let curve = spline(
@@ -302,7 +302,7 @@ fn a_pipe_round_a_closed_polyline_s_extent_holds_every_solid_point() {
 /// A closed smooth loop has no end and no knot at any of its extremes, so no face of the box is
 /// set by a point the tessellation is obliged to sample.
 #[test]
-#[ignore = "drawn-surface slack of a few tenths of a millimetre or less (bake margin, tessellation, rounding) -- tile-mask-design-01941c5.md 1.8 R7"]
+#[ignore = "drawn-surface slack of a few tenths of a millimetre or less (bake margin, tessellation, rounding) -- the tile mask design note 1.8 R7"]
 fn a_pipe_round_a_closed_cubic_loop_s_extent_holds_every_solid_point() {
     let mut doc = Document::new();
     let curve = closed_cubic(

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
 //! The Save Image block in the application: its verb, its runs, its panel and its clock
-//! (backlog item 117, `image-export-spec.md` §6 and §7).
+//! (backlog item 117, the image export spec §6 and §7).
 //!
 //! The block is a document thing (`fieldform_scene::SaveImage`); everything here about
 //! *running* one -- the result of the last save, the per-block log, the `{n}` counter, the
@@ -717,7 +717,7 @@ impl App {
             }
         }
         if save {
-            // The echo: a click says the line that does the same (`interaction-spec.md` §6).
+            // The echo: a click says the line that does the same (the interaction spec §6).
             self.echo_line(format!("snap block={}", quoted(before.title())));
             self.run_image_block(id, false);
         }

@@ -14,11 +14,14 @@ use nalgebra::{Point3, Vector3};
 /// **Clone rather than Copy**, because one of these carries a whole surface. The others are a
 /// handful of scalars and always were; a conformal map holds an `Arc` to a tessellated mesh with
 /// a spatial index over it, which is shared rather than duplicated and is why the payload's
-/// shape is the thing `conformal-cell-map-spec.md` §10.6 asked to confirm.
+/// shape is the thing the conformal cell map spec §10.6 asked to confirm.
 #[derive(Clone, Debug)]
 pub enum LatticeMap {
     /// Cartesian tiling, one period per cell along each axis.
-    Rectangular { cell: Vector3<f64> },
+    Rectangular {
+        /// One period along each axis of the lattice's frame, millimetres.
+        cell: Vector3<f64>,
+    },
     /// Tiling in cylindrical coordinates about the frame's own +Z axis, so the pattern wraps
     /// an axis rather than filling a box.
     ///
@@ -28,8 +31,12 @@ pub enum LatticeMap {
     /// fractional count puts a discontinuity down the full height of the cylinder — walls not
     /// meeting walls, which reads as a modelling bug and is a parameterization error.
     Cylindrical {
+        /// One period along the radius from the axis, millimetres: a cell's radial size, not a
+        /// radius of its own.
         cell_radius: f64,
+        /// One period along `+Z`, millimetres.
         cell_height: f64,
+        /// Cells round the full turn; whole, for the reason above.
         arc_count: u32,
     },
     /// Tiling in spherical coordinates about the frame's origin, so the pattern wraps a centre
@@ -40,6 +47,8 @@ pub enum LatticeMap {
     /// through the pole. A fraction of either tears a seam — one running pole to pole, the
     /// other around the equator.
     Spherical {
+        /// One period along the radius from the origin, millimetres: a cell's radial size, not a
+        /// radius of its own.
         cell_radius: f64,
         /// Cells around the equator.
         azimuth_count: u32,
@@ -226,7 +235,7 @@ impl LatticeMap {
     /// The two definitions agree for every map that has one — rectangular and cylindrical both
     /// — so nothing here changes value. What changes is what the abstraction covers.
     ///
-    /// `cell-map-family.md` §1 derives it. With `J[k][i] = ∂arg_k/∂x_i` and the cell's
+    /// The cell map family note §1 derives it. With `J[k][i] = ∂arg_k/∂x_i` and the cell's
     /// per-argument gradient components taken as uncorrelated with RMS magnitudes `g_k`,
     ///
     /// ```text
@@ -283,7 +292,7 @@ impl LatticeMap {
             // **The case the redefinition above was for.** A quad mesh's parametrization has
             // shear, so `grad s` and `grad t` are neither orthogonal to each other nor aligned
             // with anything convenient — and it does not matter, because only their norms reach
-            // the thickness formula. `cell-map-family.md` §1 is the derivation.
+            // the thickness formula. The cell map family note §1 is the derivation.
             //
             // `grad s` comes from the surface itself and is exact for the tessellation: the
             // parametric coordinates are linear across a triangle, so their gradients are

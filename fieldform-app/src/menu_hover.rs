@@ -109,13 +109,12 @@ mod tests {
 
         fn frame(&mut self, events: Vec<egui::Event>) {
             self.time += 0.05;
-            let mut raw = egui::RawInput::default();
-            raw.screen_rect = Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(800.0, 600.0),
-            ));
-            raw.time = Some(self.time);
-            raw.events = events;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
 
             let mut rects = Vec::new();
             let mut bars = BarMenus::default();

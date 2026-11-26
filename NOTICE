@@ -14,6 +14,9 @@ Third-party material that is incorporated or closely followed:
   H. Hoppe et al., "Piecewise Smooth Surface Reconstruction", SIGGRAPH 1994, and T. DeRose, M. Kass
   and T. Truong, "Subdivision Surfaces in Character Animation", SIGGRAPH 1998, as published; no code
   is carried over.
+* Highlight lines (fieldform-gpu/src/shade.wgsl `highlight_value`, shading.rs `Highlights`): the
+  definition follows K.-P. Beck, R. T. Farouki and J. K. Hinds, "Surface Analysis Methods", IEEE
+  Computer Graphics and Applications 6(12), 1986, as published; no code is carried over.
 * Block-family colour check (tools/design/family_palette_check.py): the colour-vision simulation
   follows G. M. Machado, M. M. Oliveira and L. A. F. Fernandes, "A Physiologically-based Model for
   Simulation of Color Vision Deficiency", IEEE Transactions on Visualization and Computer Graphics

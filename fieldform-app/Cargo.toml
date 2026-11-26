@@ -65,3 +65,6 @@ march-stats = ["fieldform-gpu/march-stats"]
 [[bin]]
 name = "fieldform"
 path = "src/main.rs"
+
+[lints]
+workspace = true

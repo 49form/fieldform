@@ -58,7 +58,7 @@ impl App {
         // can override it silently, which means a timing that halves after a driver update looks
         // like a regression in this code and is not.
         //
-        // `shading-spec.md` §10.8 asks for exactly this and calls it the cheapest of three
+        // The shading spec §10.8 asks for exactly this and calls it the cheapest of three
         // things worth doing, because every number measured on this application is ambiguous
         // without it. egui_wgpu already logs the adapters it *found*; nothing said which one it
         // took.
@@ -158,7 +158,7 @@ impl App {
             .get_mut(&active_part)
             .expect("with_cage inserts one")
             .graph = Graph::empty();
-        // Settled as every graph written past the history is (`block-ownership-spec.md` §4.1),
+        // Settled as every graph written past the history is (the block ownership spec §4.1),
         // as `new_document` does after the same write.
         doc.settle_ownership();
         starting_look(&mut doc, active_part);
@@ -264,6 +264,7 @@ impl App {
                 // instant it is touched — which on a heavy one is a stall for no gain, the file
                 // having just been opened.
                 autosaved_at: std::time::Instant::now(),
+                compressed: Default::default(),
             },
             document_moves: 0,
             kept: Kept {
@@ -307,6 +308,7 @@ impl App {
             pending_snap: None,
             images: image_block::ImageRuns::default(),
             comb_runs: comb_block::CombRuns::default(),
+            read_runs: read_block::ReadRuns::default(),
             written: WrittenState {
                 verdicts: std::collections::HashMap::new(),
                 drafts: std::collections::HashMap::new(),
@@ -335,7 +337,6 @@ impl App {
                 // Horizon, with the starting part in chrome (`starting_look`): the owner's choice of
                 // first impression, 2026-11-07.
                 environment: fieldform_gpu::EnvironmentChoice::Horizon,
-                draft: DraftAnalysis::default(),
                 // The rung chosen last session if there is one; otherwise a guess from the adapter,
                 // corrected once by the first draft it measures: a discrete card is offered
                 // everything and demoted if its first draft misses the budget, and anything else
@@ -442,9 +443,12 @@ impl App {
             gesture: None,
             verification: None,
             material_gesture: None,
+            parameter_gesture: None,
             showing_original: std::collections::HashSet::new(),
             leaves: fieldform_field::LeafCache::default(),
             compile_error: None,
+            refused_bodies: Vec::new(),
+            edit_refused: None,
             draft_refused: None,
             parameter_edits: ParameterEdits::default(),
             outputs: Default::default(),

@@ -66,7 +66,10 @@ pub enum Frame {
     ///
     /// Consumed like any other operand, so a plane being used as a frame stops being a body of
     /// its own — the same rule a boolean's operands follow.
-    From { node: NodeId },
+    From {
+        /// The block that supplies it: a plane gives its origin and its normal.
+        node: NodeId,
+    },
     /// Taken from a curve: it starts where the curve starts and points the way the curve runs.
     ///
     /// **A line is the obvious way to say where an axis is**, and it was always meant to be one
@@ -78,7 +81,10 @@ pub enum Frame {
     /// Start to *end*, not the tangent at the start: it is the direction the line as a whole
     /// runs, which is what somebody drawing a line to mean an axis means by it. A curve whose
     /// ends coincide has no direction, and falls back to `+Z` the way a zero vector does.
-    Along { curve: CurveId },
+    Along {
+        /// The curve whose start and end give the place and the direction.
+        curve: CurveId,
+    },
     /// Taken from two blocks: it sits at the first and points at the second.
     ///
     /// **The way somebody says a direction when there is no line to draw.** Asked for twice, in
@@ -97,7 +103,12 @@ pub enum Frame {
     /// Two ends in the same place have no direction between them, and fall back to `+Z` the way
     /// a zero vector and a closed curve already do. It is a state you pass through while
     /// dragging one of them.
-    Between { from: NodeId, to: NodeId },
+    Between {
+        /// The block it sits at.
+        from: NodeId,
+        /// The block it points at.
+        to: NodeId,
+    },
     /// Taken from where a curve *starts*: at its first point, facing the way it sets off.
     ///
     /// **The tangent, not the chord — which is the whole difference from [`Frame::Along`].**
@@ -115,7 +126,10 @@ pub enum Frame {
     ///
     /// A curve with no length has no direction to read, and falls back to `+Z` the way a zero
     /// vector and a closed curve already do.
-    Tangent { curve: CurveId },
+    Tangent {
+        /// The curve whose start it sits at.
+        curve: CurveId,
+    },
 }
 
 impl Default for Frame {

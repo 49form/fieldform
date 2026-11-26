@@ -67,11 +67,10 @@ impl App {
         // switching to a ramp in one gesture fits the band to what was just put in.
         ui.horizontal(|ui| {
             row_label(ui, "Amount:");
-            if ui.add(mode_button(driver.is_none(), "One number")).clicked() {
-                if let Some(ramp) = driver {
+            if ui.add(mode_button(driver.is_none(), "One number")).clicked()
+                && let Some(ramp) = driver {
                     self.drop_driver(id, ramp);
                 }
-            }
             if ui.add(mode_button(driver.is_some(), "Ramp")).clicked()
                 && driver.is_none()
             {
@@ -80,7 +79,7 @@ impl App {
         });
         // The switch makes a ramp; this picks one that exists. Both write the same
         // `ParamRef::Field`, so a ramp reached either way is the same ramp and one of
-        // them can drive this morph and an offset at once (`ramp-decision.md` §7.2).
+        // them can drive this morph and an offset at once (the ramp decision note §7.2).
         if let Some(choice) = self.pick_driver(ui, "morph_driver", driver) {
             match choice {
                 Some(ramp) => self.wire_driver(id, 0, ramp),

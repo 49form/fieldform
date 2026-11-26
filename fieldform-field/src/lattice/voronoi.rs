@@ -5,7 +5,7 @@
 use fieldform_scene::Banding;
 use nalgebra::{Point3, Vector3};
 
-/// A cell whose geometry comes from a jittered grid of seeds. `voronoi-lattice-spec.md` §4.
+/// A cell whose geometry comes from a jittered grid of seeds. The voronoi lattice spec §4.
 ///
 /// **A fourth family beside surfaces, beams and prisms**, and it is one for the reason the
 /// others are: what its parameter means, what its gradient bound is, and whether a blend
@@ -22,8 +22,10 @@ pub enum StochasticKind {
 }
 
 impl StochasticKind {
+    /// Every seeded cell once, which is what the tests and the profiling example walk.
     pub const ALL: [StochasticKind; 2] = [StochasticKind::VoronoiFoam, StochasticKind::VoronoiBeam];
 
+    /// The cell's name as the panel and the console's messages show it.
     pub fn label(self) -> &'static str {
         match self {
             StochasticKind::VoronoiFoam => "Voronoi foam",
@@ -49,7 +51,7 @@ impl StochasticKind {
         match self {
             // A wall has two sides; an edge beam has one. `Solid` is offered by neither, and
             // that is a measurement gap rather than an oversight: the density-to-isovalue table
-            // would need a second axis in `jitter`. `voronoi-lattice-spec.md` §4.5.
+            // would need a second axis in `jitter`. The voronoi lattice spec §4.5.
             StochasticKind::VoronoiFoam => &[Banding::Sheet],
             StochasticKind::VoronoiBeam => &[Banding::Strut],
         }
@@ -66,8 +68,8 @@ impl StochasticKind {
     /// between the measured quarters rather than fitted: the beam's row is not monotonic in
     /// jitter, and a line through it would be a worse answer than the numbers are.
     ///
-    /// `voronoi-lattice-spec.md` §4.5 asked for a per-kind constant, calibrated the way
-    /// `tpms-infill-spec.md` §5.2 calibrated `g_kind`, so that the wall *measured* comes out the
+    /// The voronoi lattice spec §4.5 asked for a per-kind constant, calibrated the way
+    /// the TPMS infill spec §5.2 calibrated `g_kind`, so that the wall *measured* comes out the
     /// width asked for on average. Measurement said not to, and the number that said so is the
     /// **thinnest** chord rather than the mean one. `voronoi_profile` reports, over 900 lines at
     /// two-micron steps:
@@ -105,7 +107,7 @@ impl StochasticKind {
 /// device boundary.
 ///
 /// **PCG3D**, Jarzynski and Olano, *Hash Functions for GPU Rendering*, JCGT 9(3) 2020, table 1 --
-/// named and written down because `voronoi-lattice-spec.md` §4.1 disqualifies the usual
+/// named and written down because the voronoi lattice spec §4.1 disqualifies the usual
 /// `sin(dot(p, k)) * 43758.5453` on two counts: it is not reproducible across drivers, which D7
 /// forbids outright, and it has visible structure. Every operation here is 32-bit integer and
 /// wraps, so `prelude.wgsl`'s copy is the same arithmetic rather than a near-enough one --
@@ -209,7 +211,7 @@ pub(crate) fn nearest_seeds(
 /// The measure and its gradient, both in cell units: `max(0, (min(d_k, l) - d_1) / 2)`.
 ///
 /// **The ring radius is a correctness parameter and one fixed ceiling is what makes it one.**
-/// `voronoi-lattice-spec.md` §4.3: a seed in a cell at Chebyshev distance two or more is at least
+/// The voronoi lattice spec §4.3: a seed in a cell at Chebyshev distance two or more is at least
 /// `l = 1 + (1 - jitter)/2` away, while the query's own-cell seed can be as far as
 /// `sqrt(3)(1 + jitter)/2`. Setting the second below the first gives
 /// `jitter <= (3 - sqrt(3))/(1 + sqrt(3)) ~ 0.464` as the condition under which one ring provably

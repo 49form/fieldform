@@ -379,7 +379,7 @@
     ///
     /// The case with the most explicit intended order in the application: the importer numbers
     /// them `file (1)`, `file (2)` and a re-import pairs them up *by that position*
-    /// (`cad-import-block-spec.md` §4). They were named in order, matched in order, and listed in
+    /// (the cad import block spec §4). They were named in order, matched in order, and listed in
     /// random order — because every solid of one import arrives in a single write, and a single
     /// write used to give them all one stamp.
     ///
@@ -1194,7 +1194,7 @@
     }
 
     /// `extrude --wall 2 --side left` is `extrude wall=2 side=left`: a long flag takes the word
-    /// after it as its value, which is how `outline-wall-spec.md` §6 writes its commands.
+    /// after it as its value, which is how the outline wall spec §6 writes its commands.
     ///
     /// **Only a long one, and only a bare word.** A short flag stays a switch whatever follows,
     /// so a stray word after `boolean -u` is still reported rather than swallowed; and a flag,
@@ -2394,7 +2394,7 @@
     }
 
     /// **Undoing a drag that followed a new block leaves no block nested with no reader**
-    /// (`block-ownership-spec.md` §4.3, the boolean-then-fillet case).
+    /// (the block ownership spec §4.3, the boolean-then-fillet case).
     ///
     /// A blend adopts its two operands, and dragging its radius straight after continues the
     /// same gesture: each instant replaces the blend's entry with one reaching back to the graph
@@ -2402,7 +2402,7 @@
     /// owns what has to be from there too. Taken at each instant instead, it held both operands
     /// nested, and the undo left them nested with the only block that read them gone. No parent
     /// is stored since 112, so the invariant `Inside(p)`'s "the readers are exactly `{p}`" became
-    /// is what that breaks: a `Nested` block has at least one reader (`notebook-spec.md` §12).
+    /// is what that breaks: a `Nested` block has at least one reader (the notebook spec §12).
     ///
     /// Through the function `set_part_graph` runs, for the reason the test above gives; the
     /// command's own half is `fieldform-ops`' test of the same case.
@@ -2462,7 +2462,7 @@
     }
 
     /// **A gesture's next instant settles from where the gesture began, so the entry it leaves owns
-    /// what one edit from there would** (`block-ownership-spec.md` §4.3, refactor plan 2.22).
+    /// what one edit from there would** (the block ownership spec §4.3, refactor plan 2.22).
     ///
     /// The next instant replaces the entry on top without undoing it, so it runs on a document
     /// that already holds the first instant's settle, and a settle never changes a variable. A
@@ -2470,7 +2470,7 @@
     /// it, which is how the console's `sweep profile= spine=` ran: built on a spine of its own
     /// choosing, then pointed at the one it was told, in one undo step. When its choice was the
     /// curve a pipe held, the sweep was that curve's second reader for one instant -- a shared
-    /// instance for that instant and nothing more, since 112 (`notebook-spec.md` §7.3) -- and once
+    /// instance for that instant and nothing more, since 112 (the notebook spec §7.3) -- and once
     /// the line is done nothing but the pipe reads it, so the pipe is the one place it is drawn.
     ///
     /// Each arm is held to the same edit made as one: both ownership maps entry for entry, the pipe
@@ -2577,7 +2577,7 @@
     }
 
     /// **A move a gesture made is said once, however many frames the gesture spans**
-    /// (`block-ownership-spec.md` §4.3, §6.3).
+    /// (the block ownership spec §4.3, §6.3).
     ///
     /// The application hears what settling moved at the top of every frame, and a drag is an
     /// instant a frame, each settled from where the gesture began. Settled from there, every
@@ -2588,7 +2588,7 @@
     /// **The placement arm says nothing at all, since 112**, and that is the other half of the
     /// rule rather than a case that lapsed: a body dragged with the gizmo for the first time is
     /// wrapped in a placement that takes every reader the body had, and two readers are a shared
-    /// instance now, not a variable (`notebook-spec.md` §12, R5) — so the frame that wraps it has
+    /// instance now, not a variable (the notebook spec §12, R5) — so the frame that wraps it has
     /// nothing to announce, and neither has any frame after it.
     ///
     /// Each frame's lines, from what that frame's drain takes, as `ownership_news` makes them.
@@ -2675,10 +2675,10 @@
     }
 
     /// **A block let go of is said once, while it is still true, and nothing else is said at
-    /// all** (`block-ownership-spec.md` §4.2, §6.3).
+    /// all** (the block ownership spec §4.2, §6.3).
     ///
     /// Adoption is what every consume does, and saying so would be a line for every boolean.
-    /// **A second reader is said again, 2026-10-24** (R1 inverted, `notebook-spec.md` §17): it
+    /// **A second reader is said again, 2026-10-24** (R1 inverted, the notebook spec §17): it
     /// declares the block, which takes it out of the slot it was drawn in, and that is a move
     /// nobody asked for in so many words. So two lines are left — the promotion and the release —
     /// and both name who was involved. And news an edit took back before the frame heard it is not
@@ -2785,14 +2785,14 @@
     }
 
     /// **However the readers changed before the frame heard of it, only losing every one of
-    /// them is said** (`block-ownership-spec.md` §6.3, `notebook-spec.md` §12).
+    /// them is said** (the block ownership spec §6.3, the notebook spec §12).
     ///
     /// What a settle reports is who read the block when it ran, and more than one edit can come
     /// before anything hears of it: every line of a script runs in one frame, and a reader can be
     /// added and deleted again inside one. **This is where the "is now a variable" line gets its
     /// readers right**, which is the reason the line is built from the document rather than from
     /// the change: a reader deleted since does not use the block, and one added since would
-    /// otherwise go unnamed. The line came back with R1's inversion (`notebook-spec.md` §17), and
+    /// otherwise go unnamed. The line came back with R1's inversion (the notebook spec §17), and
     /// so did this hazard.
     ///
     /// **And once declared, it stays declared**: `settle_one` leaves a `Variable` alone however
@@ -2866,11 +2866,11 @@
     }
 
     /// **Opening a file names the unnamed variables two blocks read, and no other**
-    /// (`block-ownership-spec.md` §9.2, §4.2).
+    /// (the block ownership spec §9.2, §4.2).
     ///
     /// A file from before 3.15 places a block two others read as a variable, by the rule its list
     /// was laid out by, and has no name for it, so the drain after a load names it, quietly. That
-    /// rule is the one thing 112 deliberately leaves alone (`notebook-spec.md` §15): the old list
+    /// rule is the one thing 112 deliberately leaves alone (the notebook spec §15): the old list
     /// drew such a block as a row of its own, and an old file has to open drawing the same things,
     /// so it opens a variable rather than the shared instance a new document would make of it.
     ///
@@ -3613,9 +3613,10 @@
 
     /// **A value named where no graph edit takes it stays off the history.**
     ///
-    /// The draft analysis's pull offers "Name this value" on X, Y and Z. The pull is the panel's
-    /// own, not the document's, so no graph edit follows the naming, and the parameter went on the
-    /// history alone: the next Ctrl+Z took it out while the pull still read it, so the field said
+    /// A surface read's direction offers "Name this value" on X, Y and Z, and a read is a record
+    /// of the document rather than a node, so no graph edit follows the naming. The parameter once
+    /// went on the history alone -- named on the draft overlay's pull, which was the panel's own
+    /// state -- and the next Ctrl+Z took it out while the pull still read it, so the field said
     /// `missing` and the pull resolved to nought. A parameter goes on the history with the
     /// reference to it or not at all, so this one stays in the document, and Ctrl+Z reaches the
     /// edit before.
@@ -3639,35 +3640,7 @@
         assert!(doc.parameters.contains_key(&pulled), "and left what the pull reads");
     }
 
-    /// **Undoing a naming leaves the draft pull on the number it showed.**
-    ///
-    /// The pull can be pointed at a parameter that exists ("or use"), and being the panel's own
-    /// state it is nothing the history knows reads one. Undoing the naming that made the parameter
-    /// takes it out, and the pull read `missing` and resolved to nought. It goes back to the number
-    /// it showed, as the × beside a named value does; a parameter still there is still read.
-    #[test]
-    fn undoing_a_naming_leaves_the_draft_pull_on_the_number_it_showed() {
-        use super::{keep_typed_direction, step_history, typed_direction};
-        use fieldform_ops::Document;
-        use fieldform_scene::{ParamRef, Sweep};
-
-        let lit = ParamRef::Literal;
-        let mut doc = Document::with_cage(fieldform_cage::Cage::cube_of(10.0));
-        let part = *doc.parts.keys().next().expect("with_cage makes one part");
-        let kept = doc.add_parameter("kept", 1.0);
-        let (balls, mut stack) = balls_on_the_history(&mut doc, part, &[lit(10.0)]);
-        let radius = name_radius(&mut doc, &mut stack, part, balls[0], 10.0);
-        let mut pull =
-            Sweep::Toward { xyz: [ParamRef::Named(kept), lit(0.0), ParamRef::Named(radius)] };
-
-        let was = typed_direction(&doc, &pull);
-        assert!(step_history(&mut stack, &mut doc, &mut None, true).is_some());
-        assert!(!doc.parameters.contains_key(&radius), "nothing in the document reads it");
-        keep_typed_direction(&doc, &mut pull, was);
-        assert_eq!(pull, Sweep::Toward { xyz: [ParamRef::Named(kept), lit(0.0), lit(10.0)] });
-    }
-
-    /// **Putting a number back turns its socket into the value** (`block-ownership-spec.md` §11,
+    /// **Putting a number back turns its socket into the value** (the block ownership spec §11,
     /// test 19), **and is refused wherever there is not one socket for it to go back into.**
     ///
     /// A parameter is a variable already: *Name this value* takes a number out of its field into a
@@ -4232,7 +4205,7 @@
     }
 
     /// **One eye: it means `hidden` while a block is a body and `shown` once something consumes
-    /// it, and a plane or a point means `hidden` whatever consumes it** (`block-ownership-spec.md`
+    /// it, and a plane or a point means `hidden` whatever consumes it** (the block ownership spec
     /// §7.2). Whichever flag that is, the eye draws or stops drawing the block, as one undo step.
     ///
     /// The eye used to speak to the two flags from places that chose for themselves, so the H key
@@ -4384,7 +4357,7 @@
     }
 
     /// **A mirror's source still draws after the mirror is undone and redone**
-    /// (`block-ownership-spec.md` §7.3, test 13).
+    /// (the block ownership spec §7.3, test 13).
     ///
     /// It consumes the body it is made from and turns that body's eye on, since it was on screen a
     /// moment before. The graph edit and the eye were two entries, so Ctrl+Z took two presses to
@@ -4599,7 +4572,7 @@
 
     /// A degree-9 curve saved earlier still opens and edits.
     ///
-    /// Degree 9 left `CURVE_DEGREES` on 2026-09-24 (`profile-group-spec.md` §7): 7 already
+    /// Degree 9 left `CURVE_DEGREES` on 2026-09-24 (the profile group spec §7): 7 already
     /// carries G3 at both ends. Only the picker changed. A curve of degree 9 from a file
     /// written before that day is still built, still moves a control point, and can still be
     /// taken to an offered degree — refusing it would destroy saved work. The reading half of
@@ -4628,7 +4601,7 @@
         assert!((a - c).norm() < 1e-9 && (b - d).norm() < 1e-9, "the ends are pinned");
     }
 
-    /// Phase 2 of `profile-group-spec.md`: joints, at the level of the document and its
+    /// Phase 2 of the profile group spec: joints, at the level of the document and its
     /// commands, which is where the rules live so that they can be run without a window.
     mod joints {
         use super::super::{
@@ -5143,7 +5116,7 @@
 
         /// **The curve an extrude names comes out by its V when its loop opens, and goes back** —
         /// backlog item 73's reported case, as the list draws it (refactor plan 2.19,
-        /// `block-ownership-spec.md` §10).
+        /// the block ownership spec §10).
         ///
         /// "All of the curves went outside of the extrude body, except for the first one. That one
         /// is now trapped inside extrude. And I cannot release it." An extrude names one curve of
@@ -5305,7 +5278,7 @@
         /// split was a coin flip on walk order. And a file from before ownership was stored, whose
         /// list folded such a curve in, opened split.
         ///
-        /// **A second reader declares the curve** (R1 inverted 2026-10-24, `notebook-spec.md`
+        /// **A second reader declares the curve** (R1 inverted 2026-10-24, the notebook spec
         /// §17), so the loop is one profile row of its **own**, above the two blocks that read it,
         /// and neither of them holds it. Between 112 and the inversion it was nested and drawn in
         /// full inside both readers. The loop still may not split, which is what the one row
@@ -5450,7 +5423,7 @@
         /// A curve belongs to the document, not to a part, so one curve can be what blocks in two
         /// parts are built on. The deletes asked the part on screen alone (refactor plan §3.3, root
         /// cause 10), so a curve another part was built on could go, and that part stopped
-        /// evaluating out of sight. Readers are counted as `block-ownership-spec.md` I2 counts them —
+        /// evaluating out of sight. Readers are counted as the block ownership spec I2 counts them —
         /// nodes in any part whose `Node::curves` names the curve — with the blocks whose section is
         /// walked through it besides, and asked from both sides, since which part is the other one
         /// depends on which is on screen.
@@ -6108,7 +6081,7 @@
         /// original block and the pasted one — a shared instance of a curve nobody shared
         /// (refactor plan §3.3, root cause 5; before 112 it lost its owner and stood on its own).
         /// Counted as the block list counts it, distinct readers by `Node::curves`
-        /// (`block-ownership-spec.md` I2), for the curve each block names. The pipe's line is the
+        /// (the block ownership spec I2), for the curve each block names. The pipe's line is the
         /// control, since a pipe's curve was always copied.
         #[test]
         fn a_paste_leaves_each_of_the_original_s_curves_with_the_one_reader_it_had() {
@@ -6354,7 +6327,7 @@
     /// The count behind "in how many places is this drawn". It was the V's guard — "if it's used
     /// in more than one place, you can't undeclare it. Just like in programming." — and 112
     /// reversed that: a block goes back inside every reader and is one block in each
-    /// (`notebook-spec.md` §6.6, §7.3), so no count refuses the move and the number says how many
+    /// (the notebook spec §6.6, §7.3), so no count refuses the move and the number says how many
     /// places the one block appears in.
     ///
     /// The third case is what makes deduplication load-bearing rather than tidy, and it is the
@@ -6420,7 +6393,7 @@
     }
 
     /// **The blocks a variable goes back inside are named as a line reads them**
-    /// (`notebook-spec.md` §6.6).
+    /// (the notebook spec §6.6).
     ///
     /// This was the refusal the V and the row menu's Variable untick both asked for: two or more
     /// readers were no single block to go back inside, so the answer was a reason naming them.
@@ -6475,7 +6448,7 @@
         }
 
         /// Every block `id` is drawn inside, ascending — empty for a row of its own, and two
-        /// entries for a block two blocks read, which is one block in both (`notebook-spec.md`
+        /// entries for a block two blocks read, which is one block in both (the notebook spec
         /// §7.3).
         fn owners(&self, id: fieldform_scene::NodeId) -> Vec<fieldform_scene::NodeId> {
             self.doc.nesting_in(&self.doc.parts[&self.part].graph).owners_of(id).to_vec()
@@ -6496,7 +6469,7 @@
     }
 
     /// **Making a variable and putting it back are each one undo, and the name stays**
-    /// (`block-ownership-spec.md` §5.1, §5.2, §8).
+    /// (the block ownership spec §5.1, §5.2, §8).
     ///
     /// The V, the row menu and a drop on the list all reach these two, so what holds here holds
     /// for each. Making one takes the row out of the block that reads it and gives the block a
@@ -6505,7 +6478,7 @@
     /// keeps the name, which is the difference from the gesture it replaced: clearing the name was
     /// the move back inside, so the name could not survive it.
     ///
-    /// **With two readers it goes inside both, since 112** (`notebook-spec.md` §6.6): there is no
+    /// **With two readers it goes inside both, since 112** (the notebook spec §6.6): there is no
     /// one block to be inside, and with no parent stored that is not a contradiction to refuse but
     /// one block drawn in each of the two — a shared instance (§7.3). It used to be the one
     /// refusal, answered with who the readers were. With no readers at all it stands on its own.
@@ -6548,7 +6521,7 @@
         at.step(true);
         assert!(at.owners(sphere).is_empty(), "one undo makes it a variable again");
 
-        // **A second reader refuses it, and names them** (`notebook-spec.md` §6.6 as amended
+        // **A second reader refuses it, and names them** (the notebook spec §6.6 as amended
         // 2026-10-24, §17). 112 had it go back inside both and be one block in each; a second
         // reader declares the block now, so there is nowhere for it to go and a settle would put
         // it straight back. The wiring itself has already made it a variable here, which is the
@@ -6582,7 +6555,7 @@
     }
 
     /// **Clearing a variable's name is refused, and a rename moves no block**
-    /// (`block-ownership-spec.md` §5.3, I4).
+    /// (the block ownership spec §5.3, I4).
     ///
     /// A name is a label now, so writing one changes nothing about where a block is drawn,
     /// whatever it was: a block inside a union stays inside it named or not, a body stays a body,
@@ -6677,7 +6650,7 @@
     ///
     /// The untick puts the block back inside exactly as the bright V does, and since 112 that
     /// move always has an answer: the block goes inside every reader and is one block in each, so
-    /// no count can leave the item with nothing to do (`notebook-spec.md` §6.6, §12). The item went
+    /// no count can leave the item with nothing to do (the notebook spec §6.6, §12). The item went
     /// dead above one reader until then, and the reader names it was given to say why are gone
     /// with the guard -- the count does not reach it at all now. Where it goes back *to* is
     /// `making_a_variable_and_putting_it_back_are_each_one_undo_and_the_name_stays`.
@@ -6864,7 +6837,7 @@
     /// A drag moves a body together with what only it reads, so a variable pinned above the body
     /// that consumes it travels with it. A line drawn on the body's own row therefore promised one
     /// place and delivered the one above it — seen by running the list, which is what
-    /// `block-order-spec.md` §8.4 asked for before anything else was built on this drag.
+    /// the block order spec §8.4 asked for before anything else was built on this drag.
     #[test]
     fn the_insertion_line_sits_at_the_top_of_a_branch_rather_than_on_its_body() {
         use crate::{branch_starts, nest_rows, Block, BlockRow};
@@ -7054,7 +7027,7 @@
             ("blend", g.add(Node::Blend {
                 op: fieldform_scene::BooleanOp::Union,
                 inputs: vec![ball.into(), ball.into()],
-                fillet: round.clone(),
+                fillet: round,
             })),
             ("shell", g.add(Node::Shell { input: ball.into(), thickness: lit(2.0) })),
             ("morph", g.add(Node::Morph { a: ball.into(), b: ball.into(), t: lit(0.5) })),
@@ -7306,7 +7279,7 @@
         // `boolean -u` then runs with a seed naming a node that is now inside something. Both
         // seeds are lifted, so the union is still of the two patterns -- unlifted, it took the
         // pipe, which then has the union for a second reader and is drawn inside it as well as
-        // inside its pattern (`notebook-spec.md` §7.3), which is not the body anybody pointed at.
+        // inside its pattern (the notebook spec §7.3), which is not the body anybody pointed at.
         let seed = |id| Some(crate::outermost_in(&nesting, id));
         assert_eq!(
             starting_pair_among(&graph, made, seed(extrude), seed(pipe), |_| true),

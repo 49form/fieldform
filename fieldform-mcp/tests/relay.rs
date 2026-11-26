@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) 2026 49form
-//! The relay's choices: attach, launch, or either (`mcp-server-spec.md` §3.1). None of these needs
+//! The relay's choices: attach, launch, or either (the MCP server spec §3.1). None of these needs
 //! a FieldForm application: a stand-in endpoint takes its place, so the relay is tested for what it
 //! does and not for what it carries.
 

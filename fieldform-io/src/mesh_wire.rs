@@ -28,12 +28,19 @@ const MAGIC: [u8; 4] = *b"FFMW";
 /// Why an encoded mesh could not be read back.
 #[derive(Debug, thiserror::Error)]
 pub enum WireError {
+    /// Reading failed for a reason other than the data running out.
     #[error("the import result is not readable: {0}")]
     Io(#[from] std::io::Error),
+    /// The first four bytes are not this encoding's tag.
     #[error("the import result is not a mesh (wrong magic)")]
     NotAMesh,
+    /// The layout version is not this build's, which is an importer from another build.
     #[error("the import result was written by a different build (version {found}, expected {VERSION})")]
-    Version { found: u32 },
+    Version {
+        /// The version the data carries.
+        found: u32,
+    },
+    /// The data ends before the lengths it declares, or its curve list does not parse.
     #[error("the import result is truncated")]
     Truncated,
 }

@@ -50,6 +50,7 @@ const CANCELLED: u8 = 1;
 const OUT_OF_MEMORY: u8 = 2;
 
 impl Cancel {
+    /// A token not yet cancelled, with no memory limit.
     pub fn new() -> Self {
         Self::default()
     }
@@ -168,15 +169,20 @@ impl Cancel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Stage {
+    /// The adaptive mesher is descending, and the weld after it.
     Meshing = 0,
+    /// Collapsing edges the chord tolerance allows.
     Reducing = 1,
+    /// Relaxing vertices and flipping edges for better-shaped triangles.
     Improving = 2,
+    /// Finished; nothing more will change.
     Done = 3,
     /// Working out what the run will hold, before anything is meshed.
     Estimating = 4,
 }
 
 impl Stage {
+    /// The stage in lower-case words, for a block's status line.
     pub fn label(self) -> &'static str {
         match self {
             Stage::Meshing => "meshing",
@@ -215,10 +221,12 @@ impl Drop for Held<'_> {
 pub struct Progress(Arc<AtomicU8>);
 
 impl Progress {
+    /// A fresh record, which reads [`Stage::Meshing`] until the run sets another.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// The stage the run last entered; every clone reads the same one.
     pub fn stage(&self) -> Stage {
         Stage::from_u8(self.0.load(Ordering::Relaxed))
     }
@@ -230,6 +238,7 @@ impl Progress {
 
 /// A finished tessellation.
 pub struct Tessellated {
+    /// The mesh as the last stage asked for left it: welded, and reduced or reshaped if asked.
     pub mesh: FieldMesh,
     /// Triangles as meshed and welded, before any reduction — so a report can say what
     /// reducing bought rather than only what came out.
@@ -278,7 +287,10 @@ pub fn tessellate(
     }
     if reduce {
         progress.set(Stage::Reducing);
-        crate::simplify::simplify_cancellable(&mut mesh, field, tolerance.chord_mm, cancel)?;
+        // **Asked to improve the shape as well, the reduce pass keeps it**: neither pass after
+        // this one can mend a needle a collapse makes on a flat face, so with the shape wanted
+        // none is made, and with it not wanted the triangles are as few as the tolerance allows.
+        crate::simplify::simplify_cancellable(&mut mesh, field, tolerance.chord_mm, improve, cancel)?;
     }
     if improve {
         progress.set(Stage::Improving);
@@ -299,10 +311,20 @@ pub enum Stopped {
     /// It was told to stop.
     Cancelled,
     /// Its estimate was more than its limit, so nothing was meshed.
-    WouldNotFit { estimate: Estimate, limit: usize },
+    WouldNotFit {
+        /// What the run was expected to hold.
+        estimate: Estimate,
+        /// The token's memory limit, in bytes, that the estimate passed.
+        limit: usize,
+    },
     /// It outgrew its limit, or the allocator refused it, part way through. `held` is what it
     /// had charged when it stopped.
-    OutOfMemory { held: usize, limit: Option<usize> },
+    OutOfMemory {
+        /// Bytes charged to the token when it stopped.
+        held: usize,
+        /// The token's memory limit in bytes, or `None` where only the allocator refused.
+        limit: Option<usize>,
+    },
 }
 
 /// [`tessellate`], estimated first and refused before anything is meshed when the estimate is
@@ -634,7 +656,9 @@ mod tests {
         let full = || Cancel::with_memory_limit(1);
 
         let cancel = full();
-        assert!(crate::simplify::simplify_cancellable(&mut mesh(), &Ball, 0.01, &cancel).is_none());
+        assert!(
+            crate::simplify::simplify_cancellable(&mut mesh(), &Ball, 0.01, false, &cancel).is_none()
+        );
         assert!(cancel.ran_out_of_memory(), "reducing");
         let cancel = full();
         assert!(crate::simplify::relax_cancellable(&mut mesh(), &Ball, 0.01, &cancel).is_none());

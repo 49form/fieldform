@@ -35,7 +35,7 @@
 //! the joints and, off a plane, twists about them, and the reading gives up what those can
 //! account for ([`frame_tilt`]). Everything else divides its whole value by the stretch, as a
 //! twist and an attractor divide by theirs. Both report [`Normalization::LowerBound`].
-//! `sweep-spec.md` §4 carries the argument.
+//! The sweep spec §4 carries the argument.
 
 use crate::{Normalization, ScalarField, Spine};
 use nalgebra::{Matrix3, Point2, Point3, Vector3};
@@ -55,12 +55,26 @@ pub enum Held {
     /// Flush with the profile's own plane at the start, carrying that tilt relative to the path
     /// the whole way. Given as the profile's basis; the tilt itself is worked out once, against
     /// the frame's first sample, and carried by the frame from there.
-    Flush { normal: Vector3<f64>, u: Vector3<f64>, v: Vector3<f64> },
+    Flush {
+        /// The profile plane's unit normal, in world space.
+        normal: Vector3<f64>,
+        /// The profile's own `+u` axis, a unit vector in its plane, in world space.
+        u: Vector3<f64>,
+        /// The profile's own `+v` axis, completing the basis with `u` and `normal`.
+        v: Vector3<f64>,
+    },
     /// Never turns. One section basis for the whole path: the profile's own.
-    Parallel { normal: Vector3<f64>, u: Vector3<f64>, v: Vector3<f64> },
+    Parallel {
+        /// The profile plane's unit normal, in world space.
+        normal: Vector3<f64>,
+        /// The profile's own `+u` axis, a unit vector in its plane, in world space.
+        u: Vector3<f64>,
+        /// The profile's own `+v` axis, completing the basis with `u` and `normal`.
+        v: Vector3<f64>,
+    },
 }
 
-/// How a section changes size along the path -- `sweep-v2-spec.md` §2.
+/// How a section changes size along the path -- the sweep v2 spec §2.
 ///
 /// **Two, because they answer different questions and each is one line in the leaf.** Scale
 /// keeps the section's shape and is what a guide rail will drive; a draft leans every wall at
@@ -69,24 +83,33 @@ pub enum Held {
 /// extrude of the same section.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Taper {
+    /// The section keeps its drawn size the whole way.
     None,
     /// The section is `end` times its drawn size where the path ends, following the law.
-    Scale { end: f64 },
+    Scale {
+        /// The scale at the window's end, as a factor of the drawn size; 1 is no change.
+        end: f64,
+    },
     /// Every wall leans out by this angle's tangent per millimetre of path. A constant angle
     /// by definition, so it does not follow the law.
-    Draft { tangent: f64 },
+    Draft {
+        /// The tangent of the draft angle: millimetres outward per millimetre of path, negative
+        /// for a draft inward.
+        tangent: f64,
+    },
 }
 
 /// How a section changes as it travels: its taper, its turn about the path, the law that
 /// distributes both, and the stretch of path the solid occupies.
 ///
-/// The one mechanism of `sweep-v2-spec.md` §2: with `f` the fraction of the way along the
+/// The one mechanism of the sweep v2 spec §2: with `f` the fraction of the way along the
 /// window, the section at `f` is the outline scaled by `s(f) = 1 + (end − 1)·shape(f)` about
 /// the point the path carries it by, then turned by `θ(f) = twist·shape(f)`. Built as a
 /// function of arc fraction and not baked into the field, so a guide rail (V2) can drive the
 /// same two numbers from a curve instead.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SectionLaw {
+    /// How the section changes size along the window.
     pub taper: Taper,
     /// Whether a draft rounds the section's corners or mitres them -- the same choice an
     /// extrude carries, because a drafted sweep along a straight path *is* the drafted
@@ -129,6 +152,26 @@ impl SectionLaw {
     /// The same law for a section whose longest mitre vector is `mitre`.
     pub(crate) fn with_mitre(self, mitre: f64) -> Self {
         Self { mitre: mitre.max(1.0), ..self }
+    }
+
+    /// The same window, said as fractions of a path `this` long where it was meant of one
+    /// `measured` long.
+    ///
+    /// **One window at every tolerance.** A compile flattens the path at its own tolerance, and a
+    /// coarser flattening is a shorter path, so the same fractions put the window's ends a few
+    /// hundredths of a millimetre apart from one compile to the next -- 0.055 mm at the end of the
+    /// display check's turned sweep, between a picture and a measurement of it. Measured on the
+    /// path flattened at the default tolerance, as the shader measures it, the window is the same
+    /// millimetres whatever this compile's tolerance. Held to the path, so a window to its end
+    /// still runs to this path's end.
+    pub(crate) fn measured_on(self, measured: f64, this: f64) -> Self {
+        if !(measured > 0.0 && this > 0.0) || self.window == (0.0, 1.0) {
+            return self;
+        }
+        let k = measured / this;
+        let (p0, p1) = self.window;
+        let end = if p1 >= 1.0 { 1.0 } else { (p1 * k).min(1.0) };
+        Self { window: ((p0 * k).min(1.0), end), ..self }
     }
 
     /// How far the boundary moves per millimetre of path under a draft: the draft's tangent,
@@ -174,7 +217,7 @@ impl SectionLaw {
     }
 
     /// What the law adds to the bend's stretch: `√(1 + K²)`, with `K` how fast the reading can
-    /// change along the path -- `sweep-v2-spec.md` §3: `|s′|·r + |θ′|ρ + |tan α|`, the law's
+    /// change along the path -- the sweep v2 spec §3: `|s′|·r + |θ′|ρ + |tan α|`, the law's
     /// slopes bounded by its shape's steepest over the window's length. One under the plain law.
     ///
     /// **The scale's term is the reach, proved 2026-10-16, and was `2ρ/s_min + r` before.** A
@@ -191,8 +234,27 @@ impl SectionLaw {
     /// still takes `ρ` to the solid's reach, which is the one place a local bound (backlog item 50)
     /// is still owed here.
     pub(crate) fn stretch_along(&self, reach: f64, run: f64) -> f64 {
+        let along = self.rate_along(reach, run);
+        (1.0 + along * along).sqrt()
+    }
+
+    /// How fast the law turns the section about its own middle, in radians per millimetre of
+    /// path at the steepest of its shape: the part of [`Self::rate_along`] that grows with how
+    /// far from the path a point is. Nought without a twist.
+    pub(crate) fn turn_rate(&self, run: f64) -> f64 {
+        if run.is_nan() || run <= 0.0 {
+            return 0.0;
+        }
+        self.shape.slope_factor() * self.twist.abs() / run
+    }
+
+    /// `K` itself: how fast the section's reading can change per millimetre of path under this
+    /// law. Apart from [`Self::stretch_along`] because a landing on the section that contains
+    /// the point adds the frame's own lean to it before the square root is taken
+    /// ([`LandingBend::stretch`]).
+    pub(crate) fn rate_along(&self, reach: f64, run: f64) -> f64 {
         if !(run > 0.0) {
-            return 1.0;
+            return 0.0;
         }
         let k = self.shape.slope_factor();
         let rho_max = self.reach_under(reach, run);
@@ -205,8 +267,7 @@ impl SectionLaw {
         // corners' rate (`draft_rate`): divided by the walls' alone, a square drafted 25° and
         // mitred claimed 0.495 mm more room than there was outside a corner.
         let lean = self.draft_rate().abs();
-        let along = scale_rate * reach + turn_rate * rho_max + lean;
-        (1.0 + along * along).sqrt()
+        scale_rate * reach + turn_rate * rho_max + lean
     }
 }
 
@@ -225,7 +286,12 @@ pub enum SweepError {
     /// reach, so its section cannot taper, turn or be cut short.
     LawOnAClosedPath,
     /// A window that starts where it ends, runs backwards, or lies off the path.
-    EmptyWindow { start: f64, end: f64 },
+    EmptyWindow {
+        /// Where the window starts, in per cent of the path's length.
+        start: f64,
+        /// Where it ends, in per cent of the path's length.
+        end: f64,
+    },
     /// A draft pushes a section's boundary out from its inside, and an open wall has none.
     DraftOnAnOpenWall,
     /// A draft that mitres the section's corners and moves its walls past where the mitred
@@ -234,6 +300,7 @@ pub enum SweepError {
     DraftCrossesTheSection {
         /// The draft asked for, in degrees, and which way it leans the walls.
         degrees: f64,
+        /// "inward" or "outward".
         way: &'static str,
         /// How far the walls may move before the outline crosses itself, in millimetres.
         room: f64,
@@ -276,6 +343,25 @@ pub enum SweepError {
     SectionAlmostAlongThePath {
         /// The worst angle anywhere on the path, in degrees from square to the section.
         degrees: f64,
+    },
+    /// A section started flush reaches further from the path than its own planes stay apart.
+    ///
+    /// A tilted section's planes cross one another nearer the path than a square one's do: at
+    /// the cosine of the tilt over how fast the path turns them, measured in the section's
+    /// plane. Past there the sweep folds through itself, as a square section's does past the
+    /// middle of its bend, and no divisor bounds a reading. Both numbers are reported because
+    /// either one is the fix.
+    ///
+    /// **Refused for now, the owner's ruling of 2026-11-23**, while what such sweeps are drawn
+    /// for is looked at. Until then it was built, and divided by the number it always had.
+    /// The planes' turn is read within each leg of the path as it is flattened, so a corner
+    /// with a short leg beside it closes them in a few millimetres out, and a flush section
+    /// carried round such a corner is refused where a square one is not.
+    FlushSectionFoldsThroughItself {
+        /// How far the section reaches from the path, in millimetres.
+        reach: f64,
+        /// How far from the path, in the section's plane, its planes first cross one another.
+        closes: f64,
     },
 }
 
@@ -328,6 +414,13 @@ impl std::fmt::Display for SweepError {
                 "the path runs {degrees:.0}\u{00b0} off square to the section it carries, which \
                  is so nearly along it that the sweep has no thickness \u{2014} turn the profile \
                  toward the path, or hold the section square to it"
+            ),
+            SweepError::FlushSectionFoldsThroughItself { reach, closes } => write!(
+                f,
+                "the section reaches {reach:.2} mm from the path and, started flush as it is, \
+                 its planes cross one another {closes:.2} mm from the path, so the sweep would \
+                 fold through itself \u{2014} shrink the profile, ease the bend, or hold the \
+                 section square to the path"
             ),
             SweepError::FoldsThroughItself { curvature, reach } => write!(
                 f,
@@ -428,6 +521,12 @@ impl SpineFrame {
     pub(crate) fn normals(&self) -> &[Vector3<f64>] {
         &self.normals
     }
+
+    /// The tangent at each sample: the frame's own, which the cubic a section is read from
+    /// leaves and arrives along ([`leg_bulge`]).
+    pub(crate) fn tangents(&self) -> &[Vector3<f64>] {
+        &self.tangents
+    }
 }
 
 /// A unit tangent at each sample: the segment's direction at the ends, and the mean of the two
@@ -457,6 +556,72 @@ fn sample_tangents(points: &[Point3<f64>]) -> Option<Vec<Vector3<f64>>> {
     Some(out)
 }
 
+/// How far the curve a spine was walked from stands off leg `i` a fraction `f` along it, as a
+/// cubic through the leg's two joints has it: the joint's own tangent at each end where the walk
+/// made the joint, and the leg's own direction where the curve has a corner there
+/// ([`Spine::is_corner`]). Nought at both joints. The shader's `spine_bulge`, to the line.
+///
+/// **A section read from the leg alone is faceted.** Its walls are flat along every leg and turn
+/// a corner at every joint, as a tube round a polyline does, and the corner is the walk's angle.
+/// The viewport's walk is not always as fine as its rung asks -- a floor on the walk's tolerance
+/// stops it first on a tight bend, at a degree and a half on the owner's bend at every rung --
+/// and on a mirror finish that reads as a stripe at every joint, the reflection turning twice
+/// as far. Lowering the floor took the stripes out and cost an Enchilada still of a pipe nearly
+/// four times as long (2.2 s to 8.2 s) and its drafts twice; read from the cubic, the walls turn
+/// smoothly through every joint on the same points, and the largest step down the owner's
+/// curved wall fell from nine levels to two.
+pub(crate) fn leg_bulge(spine: &Spine, tangents: &[Vector3<f64>], i: usize, f: f64) -> Vector3<f64> {
+    let (e, len, ta, tb) = leg_ends(spine, tangents, i);
+    cubic_off_the_leg(e, len, ta, tb, f)
+}
+
+/// The most the walk's cubic stands off any of its legs: `4/27` of a leg's length times how far
+/// each end's tangent turns off the leg, which is what `h10` and `h11` reach at their largest.
+///
+/// **What every bound by the distance from the legs owes the cubic.** Nothing of the solid is
+/// further from the path than the section's reach -- from the path the cubic draws, which is up
+/// to this far from the legs the distance is measured to. So wherever a reading is held to that
+/// distance less the reach, or a tube is judged wider than the solid, the reach is lengthened by
+/// this. A degree and a half of joint on a 20 mm bend is two thousandths of a millimetre; the
+/// parity gate's quarter-millimetre walks reach a third of one, and held to the bare reach there
+/// a flush section's draft stood 0.088 mm off the kernel's surface, past its bake's margin.
+pub(crate) fn walk_bulge(spine: &Spine, tangents: &[Vector3<f64>]) -> f64 {
+    (0..spine.points().len().saturating_sub(1))
+        .map(|i| {
+            let (e, len, ta, tb) = leg_ends(spine, tangents, i);
+            let along = if len > 1e-300 { e / len } else { ta };
+            4.0 / 27.0 * len * ((ta - along).norm() + (tb - along).norm())
+        })
+        .fold(0.0, f64::max)
+}
+
+/// The cubic's own direction there, unnormalised: what moves along it as `f` does.
+fn leg_heading(spine: &Spine, tangents: &[Vector3<f64>], i: usize, f: f64) -> Vector3<f64> {
+    let (e, len, ta, tb) = leg_ends(spine, tangents, i);
+    let f2 = f * f;
+    (ta * (3.0 * f2 - 4.0 * f + 1.0) + tb * (3.0 * f2 - 2.0 * f)) * len + e * (6.0 * f - 6.0 * f2)
+}
+
+/// Leg `i`, its length, and the tangent the cubic leaves and arrives along.
+fn leg_ends(spine: &Spine, tangents: &[Vector3<f64>], i: usize) -> (Vector3<f64>, f64, Vector3<f64>, Vector3<f64>) {
+    let pts = spine.points();
+    let e = pts[i + 1] - pts[i];
+    let len = e.norm();
+    let along = if len > 1e-300 { e / len } else { tangents[i] };
+    let j = (i + 1).min(tangents.len() - 1);
+    let ta = if spine.is_corner(i) { along } else { tangents[i] };
+    let tb = if spine.is_corner(j) { along } else { tangents[j] };
+    (e, len, ta, tb)
+}
+
+/// The Hermite cubic from the leg's start to its end with tangents `ta` and `tb` scaled by its
+/// length, less the leg: `h10 T_a L + h11 T_b L + (h01 - f) E`.
+fn cubic_off_the_leg(e: Vector3<f64>, len: f64, ta: Vector3<f64>, tb: Vector3<f64>, f: f64) -> Vector3<f64> {
+    let f2 = f * f;
+    let f3 = f2 * f;
+    (ta * (f3 - 2.0 * f2 + f) + tb * (f3 - f2)) * len + e * (3.0 * f2 - 2.0 * f3 - f)
+}
+
 /// Whether a polyline closes on itself: three points or more, the last on the first -- the rule
 /// the sweep reads a closed path by.
 fn closes(points: &[Point3<f64>]) -> bool {
@@ -467,6 +632,204 @@ fn closes(points: &[Point3<f64>]) -> bool {
 fn any_perpendicular(t: Vector3<f64>) -> Vector3<f64> {
     let axis = if t.x.abs() < 0.9 { Vector3::x() } else { Vector3::y() };
     t.cross(&axis)
+}
+
+/// What a landing on the section that contains the point owes the polyline it is made on.
+///
+/// A point is landed where the plane of a section passes through it, and between two joints
+/// those planes are the mix of the two joints' own. Three things about that mix bound how fast
+/// a reading taken there can rise, and all three belong to the polyline and its frame rather
+/// than to the curve the polyline stands for:
+///
+/// - **how fast the planes turn within a leg**, which is what stretches the arc. Read between
+///   the two joints of one leg, not at a joint over the mean of its two legs as
+///   [`max_curvature`] reads it: on an even cut the two agree, and on an uneven one the planes
+///   of a short leg between two long ones turn several times faster than its joints suggest.
+///   Measured: just inside a cap on a path with every third point taken out, the reading rose
+///   2.78 where the bend read at the joints allowed 1.85;
+/// - **how far the frame leans off a leg**, because a leg runs across its sections' planes at
+///   that lean, so the section's two coordinates slide as a point moves along the path;
+/// - **how fast the frame turns about its own tangent**, which turns a point in its section as
+///   it moves along. Nought for a frame carried exactly; what interpolating the normal between
+///   two joints leaves, sampled as [`frame_tilt`] samples the twist's range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LandingBend {
+    /// The least cosine between a leg and the frame's tangent anywhere along it.
+    pub cos: f64,
+    /// How fast the section planes turn within a leg, at most: radians a millimetre.
+    pub within: f64,
+    /// How fast the frame turns about its own tangent, at most: radians a millimetre. For a
+    /// section started flush, how fast its two axes turn in its own plane.
+    pub twist: f64,
+    /// The most squarely the path crosses the section anywhere: one for a section held square,
+    /// the cosine of its tilt for one started flush.
+    pub lean: f64,
+}
+
+/// The planes of a section started flush, one at each point of the path, facing along it: the
+/// section's plane normal as the frame carries it there. `ua` and `vb` are the section's two
+/// axes written in the frame ([`flush_in_the_frame`]).
+///
+/// **Between two joints the plane's normal is the mix of the two joints' own**, as the frame's
+/// tangent is, so that the plane through a point is a root of a quadratic on each leg and the
+/// two sides of a joint read one plane. That differs from the frame carried exactly by the
+/// square of a leg's turn, which is inside what flattening the path already costs.
+pub(crate) fn flush_planes(frame: &SpineFrame, ua: Vector3<f64>, vb: Vector3<f64>) -> Vec<Vector3<f64>> {
+    let across = ua.cross(&vb);
+    // Facing along the path, so that a point is behind a plane it has passed.
+    let along = if across.x < 0.0 { -1.0 } else { 1.0 };
+    frame
+        .tangents
+        .iter()
+        .zip(&frame.normals)
+        .map(|(t, n)| Matrix3::from_columns(&[*t, *n, t.cross(n)]) * across * along)
+        .collect()
+}
+
+/// A section's two axes, given in the world, written in the frame where the path starts: what
+/// the frame then carries, so the section keeps the tilt it was drawn at.
+pub(crate) fn flush_in_the_frame(
+    frame: &SpineFrame,
+    u: Vector3<f64>,
+    v: Vector3<f64>,
+) -> (Vector3<f64>, Vector3<f64>) {
+    let (t0, n0) = (frame.tangents[0], frame.normals[0]);
+    let into = Matrix3::from_columns(&[t0, n0, t0.cross(&n0)]).transpose();
+    (into * u, into * v)
+}
+
+/// A flush section a fraction `f` along leg `i`: its plane's normal, its two axes in that
+/// plane, and the frame's tangent there.
+///
+/// The axes are the ones the frame carries, squared up against the mixed plane: at a joint
+/// they are the frame's own to the last place, and between two joints they are in the plane
+/// the point was landed on, so its two coordinates are distances in that plane.
+fn flush_axes(
+    frame: &SpineFrame,
+    planes: &[Vector3<f64>],
+    ua: Vector3<f64>,
+    vb: Vector3<f64>,
+    i: usize,
+    f: f64,
+) -> (Vector3<f64>, Vector3<f64>, Vector3<f64>, Vector3<f64>) {
+    let j = (i + 1).min(planes.len() - 1);
+    let m = (planes[i] * (1.0 - f) + planes[j] * f).try_normalize(1e-12).unwrap_or(planes[i]);
+    let (t, n) = frame.within(i, f);
+    let carried = Matrix3::from_columns(&[t, n, t.cross(&n)]);
+    let u = carried * ua;
+    let u = (u - m * u.dot(&m)).try_normalize(1e-12).unwrap_or(u);
+    let v = carried * vb;
+    let v = v - m * v.dot(&m);
+    let v = (v - u * v.dot(&u)).try_normalize(1e-12).unwrap_or(v);
+    (m, u, v, t)
+}
+
+impl LandingBend {
+    pub(crate) fn of(points: &[Point3<f64>], frame: &SpineFrame) -> Self {
+        let tangents = &frame.tangents;
+        let (mut cos, mut within, mut twist) = (1.0f64, 0.0f64, 0.0f64);
+        for i in 0..points.len().saturating_sub(1) {
+            let leg = points[i + 1] - points[i];
+            let length = leg.norm();
+            if length < 1e-12 {
+                continue;
+            }
+            let e = leg / length;
+            let (t0, t1) = (tangents[i], tangents[i + 1]);
+            cos = cos.min(e.dot(&t0)).min(e.dot(&t1));
+            // The mix of the two tangents is shortest half way, where it is their mean, and
+            // the plane's normal is that mix made unit: it turns fastest there.
+            let least = ((t0 + t1) * 0.5).norm();
+            within = within.max(if least > 1e-12 { (t1 - t0).norm() / (length * least) } else { f64::INFINITY });
+            let mut before = frame.within(i, 0.0);
+            for k in 1..=TWIST_SAMPLES {
+                let after = frame.within(i, k as f64 / TWIST_SAMPLES as f64);
+                let binormal = before.0.cross(&before.1);
+                twist = twist.max((after.1 - before.1).dot(&binormal).abs() * TWIST_SAMPLES as f64 / length);
+                before = after;
+            }
+        }
+        Self { cos, within, twist, lean: 1.0 }
+    }
+
+    /// The same, for a section started flush, whose planes are `planes`
+    /// ([`flush_planes`]) and whose axes in the frame are `ua` and `vb`.
+    ///
+    /// Three things differ from a section held square. A leg crosses these planes at the
+    /// section's tilt, so `cos` is far from one and is the leg's direction against the plane's
+    /// normal. The planes turn as fast as the frame does, whatever the tilt. And **the section
+    /// turns in its own plane as the path bends**, at the bend's rate times how far the plane's
+    /// normal leans toward the bend's axis: a tilted frame carried round a corner spins about
+    /// its own normal. That is not an artefact of the polyline; it is read here, sampled, as
+    /// the twist.
+    pub(crate) fn of_flush(
+        points: &[Point3<f64>],
+        frame: &SpineFrame,
+        planes: &[Vector3<f64>],
+        ua: Vector3<f64>,
+        vb: Vector3<f64>,
+    ) -> Self {
+        let (mut cos, mut within, mut twist, mut lean) = (1.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for i in 0..points.len().saturating_sub(1) {
+            let leg = points[i + 1] - points[i];
+            let length = leg.norm();
+            if length < 1e-12 {
+                continue;
+            }
+            let e = leg / length;
+            let (m0, m1) = (planes[i], planes[i + 1]);
+            cos = cos.min(e.dot(&m0)).min(e.dot(&m1));
+            let least = ((m0 + m1) * 0.5).norm();
+            within = within.max(if least > 1e-12 { (m1 - m0).norm() / (length * least) } else { f64::INFINITY });
+            let mut before = flush_axes(frame, planes, ua, vb, i, 0.0);
+            lean = lean.max(before.3.dot(&before.0).abs());
+            for k in 1..=TWIST_SAMPLES {
+                let after = flush_axes(frame, planes, ua, vb, i, k as f64 / TWIST_SAMPLES as f64);
+                twist = twist.max((after.1 - before.1).dot(&before.2).abs() * TWIST_SAMPLES as f64 / length);
+                lean = lean.max(after.3.dot(&after.0).abs());
+                before = after;
+            }
+        }
+        Self { cos, within, twist, lean }
+    }
+
+    /// What a reading that rises at most one a millimetre in its section and `along` per
+    /// millimetre of path is divided by, for a section reaching `reach` from the path:
+    /// `√(1 + (along + s)²) / (cos − within·reach)`, with `s` the lean's sine and the twist
+    /// taken to the reach.
+    ///
+    /// The arc is stretched by one over that denominator, as it is round a smooth bend; the
+    /// section's coordinates slide along the path by `s` over it; and what the law reads of the
+    /// arc is `along` over it. `None` where the denominator is not positive: the section is
+    /// wider than a leg's own bend, two of that leg's planes cross inside it, and no number
+    /// bounds a reading there.
+    pub(crate) fn stretch(&self, along: f64, reach: f64) -> Option<f64> {
+        let room = self.cos - self.within * reach;
+        (room > 0.0).then(|| {
+            let slide = (1.0 - self.cos * self.cos).max(0.0).sqrt() + reach * self.twist;
+            (1.0 + (along + slide).powi(2)).sqrt() / room
+        })
+    }
+
+    /// The divisor for a section started flush, whose reading is already shortened by its lean.
+    ///
+    /// With `D` the denominator above and `x` everything that moves the section's coordinates
+    /// as a point moves along the path -- the leg's slide across the plane, which for a tilted
+    /// section is the sine of its tilt and is most of it; the section's turn in its own plane,
+    /// taken to the reach; and what the law reads of the arc -- the section's reading rises at
+    /// most `√(1 + (x/D)²)` and the cap's `1/D`, both then shortened by the lean. So
+    /// `lean · max(1, √(D² + x²)) / D`.
+    ///
+    /// **Exactly one along a straight path**, where `D` is the lean's cosine and `x` its sine:
+    /// a tilted section along a straight line is the leaning extrude, which is exact, and the
+    /// looser form a square section takes would read it short by up to a third.
+    pub(crate) fn stretch_leaning(&self, along: f64, reach: f64) -> Option<f64> {
+        let room = self.cos - self.within * reach;
+        (room > 0.0).then(|| {
+            let slide = (1.0 - self.cos * self.cos).max(0.0).sqrt() + reach * self.twist + along;
+            (self.lean * room.hypot(slide).max(1.0) / room).max(1.0)
+        })
+    }
 }
 
 /// The tightest curvature along a polyline: the turning angle at each interior sample over the
@@ -511,7 +874,7 @@ fn joint_curvature(before: Point3<f64>, at: Point3<f64>, after: Point3<f64>) -> 
 /// How far the frame's tangent leans off the segments it is read on, at most, how far the frame
 /// twists about them, and where the first segment's own region closes -- what the reading in
 /// the tube has to know about the polyline itself rather than the curve it stands for
-/// (`sweep-spec.md` §4.1).
+/// (the sweep spec §4.1).
 ///
 /// All are measured against **the frame a rigid segment would carry**: the frame pulled back
 /// onto the segment's own normal plane by the least rotation that takes its tangent to the
@@ -673,7 +1036,7 @@ pub(crate) struct FrameTilt {
 
 /// Where a square section's own reading is trusted: the tube about the spine, the reach of the
 /// solid inside it, and how much of a reading the frame's lean and twist can account for there
-/// (`sweep-spec.md` §4.1).
+/// (the sweep spec §4.1).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct InTube {
     /// The furthest any of the solid is from the spine: the section's reach over the cosine of
@@ -713,7 +1076,7 @@ impl InTube {
 
 /// How far from a spine a point can be and still read the section at its own nearest place
 /// truthfully: the radius of the tube a square section's reading is trusted in, and infinite
-/// for a straight spine (`sweep-spec.md` §4).
+/// for a straight spine (the sweep spec §4).
 ///
 /// Two things close the tube, and it is the nearer of them.
 ///
@@ -723,7 +1086,7 @@ impl InTube {
 /// short segment sits between long ones, and leans the frame off the segment as it goes. That
 /// is not read here: the reading allows for the lean itself, against the reading a rigid
 /// segment's frame would give, which a turn within a segment does not disturb ([`frame_tilt`],
-/// `sweep-spec.md` §4.1). Read here instead, it shrank the glyph's tube from 481 to 386, inside
+/// the sweep spec §4.1). Read here instead, it shrank the glyph's tube from 481 to 386, inside
 /// the 447 its section reaches, which would have kept the whole stretch on the scene this was
 /// built for.
 ///
@@ -944,8 +1307,12 @@ fn segment_gap(p1: Point3<f64>, q1: Point3<f64>, p2: Point3<f64>, q2: Point3<f64
 /// A section carried along a spine, held square to it: a profile, or a wall.
 #[derive(Clone, Debug)]
 pub struct Swept {
+    /// The section carried, laid flat in its own `u`/`v` coordinates: a closed profile or a wall.
     pub footprint: crate::Footprint,
+    /// The path the section is carried along, as a polyline in millimetres in the field's own
+    /// space (a compile may place the whole sweep where its profile starts).
     pub spine: Spine,
+    /// The rotation-minimising frame along the spine, one tangent and normal per sample.
     pub frame: SpineFrame,
     /// Whether the spine closes on itself, in which case there are no end caps.
     closed: bool,
@@ -961,10 +1328,8 @@ pub struct Swept {
     /// less what the frame's lean and twist can account for, with the stretch dividing only the
     /// caps. Otherwise the reading is divided whole and only held to the tube.
     reads_as_is: bool,
-    /// Whether the section's axes are coefficients in the frame (so they are carried along the
-    /// path) or world vectors (so they never turn).
-    follow: bool,
-    /// The section's `u` axis: in the frame's basis when `follow`, in the world otherwise.
+    /// The section's `u` axis: in the frame's basis for a section the frame carries, and in
+    /// the world for one held parallel.
     ua: Vector3<f64>,
     /// The same for `v`.
     vb: Vector3<f64>,
@@ -976,6 +1341,223 @@ pub struct Swept {
     /// How the rims are cut where the side meets each end of an open path. Hard unless
     /// [`Swept::with_rims`] says otherwise.
     rims: crate::graph_field::Rim,
+    /// How a point finds the section it is read in.
+    landing: Landing,
+    /// For a section held parallel: how high each point of the path stands along the
+    /// section's normal, rising all the way. Empty otherwise.
+    heights: Vec<f64>,
+    /// For a section started flush: its plane at each point of the path ([`flush_planes`]).
+    /// Empty otherwise.
+    planes: Vec<Vector3<f64>>,
+    /// For a section started flush whose divisor has room: what that divisor is made of, so it
+    /// can be worked out where a point is.
+    leaning: Option<Leaning>,
+    /// The most the path the section is read from stands off the spine's legs ([`walk_bulge`]):
+    /// what every bound by the distance from the legs adds to the reach.
+    bulge: f64,
+}
+
+/// What a flush section's divisor is made of.
+///
+/// **A tilted section's reading is divided where the point is, not once for the whole solid.**
+/// The divisor grows with how far a point stands from the place it landed, measured in the
+/// section's plane, since that is what the planes' turning is multiplied by -- and a plane
+/// tilted sixty degrees reaches a point 33 mm from the path at 66 mm in its own plane. Worked
+/// out once, for the section's reach, the reading rose 1.8 a millimetre 30 mm outside a lens
+/// started flush and scaled on the way, and claimed 0.19 mm more room than there was.
+///
+/// So the reach it is worked out for is the section's own, or how far the point stands from
+/// where it landed plus how far its reading says the section is from there, whichever is more:
+/// the sections that could be nearest lie within that reading of the point's own, along the
+/// path. The same for a cap, by how far along the path it is. Argued to first order and held by
+/// the march in `a_held_or_moving_sections_caps_never_claim_more_room_round_a_bend`; not proved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Leaning {
+    pub(crate) bend: LandingBend,
+    /// How fast the law moves the section along the path, at the section's reach.
+    pub(crate) rate: f64,
+    /// How fast the law turns the section, radians a millimetre: its rate grows with the reach.
+    pub(crate) turn_rate: f64,
+    /// The section's reach under the law.
+    pub(crate) reach: f64,
+}
+
+impl Leaning {
+    /// What a reading is divided by at a point `from` its landing in the section's plane, whose
+    /// section reads `section` there and whose cap is `past` millimetres of path away.
+    ///
+    /// **Held where the planes would cross within that**, at a quarter of what a straight path
+    /// leaves, or at what the section's own reach leaves if that is less. Past there nothing is
+    /// known of the reading's rate, and the tube's bound is what answers, as it does for every
+    /// sweep; an endless divisor would read nought, and nought is a surface: an arm round a
+    /// coil was hit 2.75 mm short of itself, 22 mm from its path, where this was not held.
+    pub(crate) fn divisor(&self, from: f64, section: f64, past: f64) -> f64 {
+        // **Worked out for how far the point can reach, not for the section's corner.** The
+        // planes' turning is multiplied by how far from the path, in the section's plane, the
+        // reading is taken; what is nearest a point lies within its section's reading of it, so
+        // no point the reading answers for stands further out than `from` and that reading
+        // together -- inside the section as outside it, where the nearest boundary is that far
+        // away. Held to the section's reach as a floor, a point beside a face was divided as
+        // if it stood at the corner, which on a section near folding is several times more, and
+        // was most of what a flush sweep's draft cost. The law's own rates stay worked out at the
+        // reach, which is never less than they are.
+        let far = from + section.abs() + past.max(0.0);
+        let at_the_reach = self.bend.cos - self.bend.within * self.reach;
+        let room = (self.bend.cos - self.bend.within * far).max(at_the_reach.min(0.25 * self.bend.cos));
+        let slide = (1.0 - self.bend.cos * self.bend.cos).max(0.0).sqrt()
+            + far * self.bend.twist
+            + self.rate
+            + self.turn_rate * (far - self.reach).max(0.0);
+        (self.bend.lean * room.hypot(slide).max(1.0) / room).max(1.0)
+    }
+
+    /// How much of a section's reading is kept, for a point `from` its landing in the
+    /// section's plane: all of it out to half way between the section's reach and where the
+    /// planes close in, and from there less and less, to none where they do.
+    pub(crate) fn kept(&self, from: f64) -> f64 {
+        let at_the_reach = self.bend.cos - self.bend.within * self.reach;
+        ((self.bend.cos - self.bend.within * from) / (0.5 * at_the_reach)).clamp(0.0, 1.0)
+    }
+}
+
+/// How a point finds the section it is read in.
+///
+/// **A point belongs to the section whose plane passes through it.** The first landing did not
+/// look for that plane: it took the frame at the nearest place on the path and slid the point
+/// straight along that frame's tangent, which is the right section only if the path runs
+/// straight from there to where the slide ends. On a bend it is a section the point is not in,
+/// read at an arc the point is not at. Measured on a 200 mm square round a bend of 185 mm: a
+/// section turning a right angle on the way stepped by up to 2.1 mm at the joints of its path,
+/// where the nearest place changes hands and the two sides slid from two feet; and a section
+/// held parallel, whose slide is tens of millimetres long, stood a mean 2.7 mm and up to 14 mm
+/// from the profile carried along the path, everywhere and at any flattening.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Landing {
+    /// The first landing, kept for a section held square under the plain law, which slides
+    /// almost nowhere and whose reading in the tube was argued for this landing.
+    ///
+    /// **Kept at the owner's ruling, 2026-11-25, and not settled for good.** Its step at a joint
+    /// is about 0.002 mm, and the square landing would cost every plain sweep -- the commonest
+    /// kind -- a fifth to a quarter more to compile; so the loft, which stepped a hundred times as
+    /// far, was ruled to take the landing and has ([`land_square_on`]), and this has not. The
+    /// owner expects that plain sweeps, and what reads its section the way an extrude does, may
+    /// need it eventually: a joint step that grows with the section's reach, or a measurement
+    /// that cannot live with 0.002 mm, is the sign.
+    Slid,
+    /// A section held square that a law moves or a window cuts: the plane through the point,
+    /// found in closed form on the leg the nearest place is on or the one beside it.
+    Square,
+    /// A section held parallel: the plane at the point's own height along the section's normal.
+    Parallel,
+    /// A section started flush: the plane through the point among the tilted planes the frame
+    /// carries, found by a search along the path from the nearest place and then in closed form.
+    Flush,
+}
+
+/// Where a point landed: its section, and the point in it.
+pub(crate) struct Landed {
+    /// How far along the path, in millimetres of arc, unclamped past either end.
+    pub(crate) w: f64,
+    /// The point, from the place on the path it landed at.
+    pub(crate) from: Vector3<f64>,
+    /// The section's two axes there.
+    pub(crate) u: Vector3<f64>,
+    pub(crate) v: Vector3<f64>,
+    /// How squarely the path crosses the section there: the frame's tangent against the
+    /// section's plane normal.
+    square: f64,
+    /// Whether the point landed past one of the path's own ends, where the frame is held along
+    /// the last leg and a cap is square to its walls.
+    pub(crate) past_an_end: bool,
+    /// For a section started flush, how far the point surely is from every section along the
+    /// stretch of path its landing walked ([`Clear`]). No bound at all for any other landing.
+    clear: f64,
+}
+
+/// How far a point surely is from every section along a stretch of a flush section's path.
+///
+/// A section lies in its plane, within its reach of its place on the path. So a point is at
+/// least its height over that plane from the section, and at least its distance from that
+/// place less the reach, and the least over the stretch of the greater of the two is a
+/// distance within which none of those sections lies. No section is read for it, and no
+/// landing: it is the one thing known about a point past where the planes close in, where the
+/// plane a point is read in is not the plane its nearest section is in.
+///
+/// **Found where the two cross.** Along the stretch a landing walks, the height falls toward
+/// the plane sought, which is what the walk follows, and the distance from the path rises from
+/// the nearest place. Before they cross the height is the greater and is least where the
+/// stretch ends; after, the distance is. So the bound is the height where they cross, found by
+/// halving on the leg they cross on, and no more than the distance less the reach anywhere
+/// after -- taken over each leg whole, so nothing is assumed of how the distance runs.
+#[derive(Clone, Copy, Debug)]
+struct Clear {
+    least: f64,
+    crossed: bool,
+}
+
+impl Clear {
+    fn new() -> Self {
+        Self { least: f64::INFINITY, crossed: false }
+    }
+
+    /// Takes in the stretch from `from` to `to` of one leg, as fractions of it in the way it
+    /// is walked. `d` is the point from the leg's first end and `e` the leg; `height` is the
+    /// point's height along it as the walk has it, positive and falling.
+    #[allow(clippy::too_many_arguments)]
+    fn along(
+        &mut self,
+        d: Vector3<f64>,
+        e: Vector3<f64>,
+        forward: bool,
+        height: (f64, f64, f64),
+        from: f64,
+        to: f64,
+        reach: f64,
+    ) {
+        let (a, b, c) = height;
+        let high = |s: f64| ((a * s + b) * s + c).max(0.0);
+        let away = |s: f64| (d - e * if forward { s } else { 1.0 - s }).norm() - reach;
+        // The least distance to the leg between two of its fractions, less the reach.
+        let nearest = |lo: f64, hi: f64| {
+            let (fa, fb) = if forward { (lo, hi) } else { (1.0 - hi, 1.0 - lo) };
+            let length = e.norm_squared();
+            let f = if length > 1e-24 { (d.dot(&e) / length).clamp(fa, fb) } else { fa };
+            (d - e * f).norm() - reach
+        };
+        let bound = if self.crossed {
+            nearest(from, to)
+        } else if away(to) < high(to) {
+            high(to)
+        } else {
+            self.crossed = true;
+            if away(from) >= high(from) {
+                nearest(from, to)
+            } else {
+                let (mut lo, mut hi) = (from, to);
+                for _ in 0..8 {
+                    let mid = 0.5 * (lo + hi);
+                    if away(mid) < high(mid) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                high(hi).min(nearest(hi, to))
+            }
+        };
+        self.least = self.least.min(bound);
+    }
+
+    /// Takes in the rest of a leg from `to`, where the search stopped short of a plane and is
+    /// going on: the height rises from there, so only the distance can bring the bound down.
+    fn rest_of(&mut self, d: Vector3<f64>, e: Vector3<f64>, forward: bool, to: f64, reach: f64) {
+        if self.crossed {
+            let (fa, fb) = if forward { (to, 1.0) } else { (0.0, 1.0 - to) };
+            let length = e.norm_squared();
+            let f = if length > 1e-24 { (d.dot(&e) / length).clamp(fa, fb) } else { fa };
+            self.least = self.least.min((d - e * f).norm() - reach);
+        }
+    }
 }
 
 impl Swept {
@@ -1126,10 +1708,8 @@ impl Swept {
         let (follow, ua, vb) = match held {
             Held::Square => (true, Vector3::y(), Vector3::z()),
             Held::Flush { u, v, .. } => {
-                let (t0, n0) = (frame.tangents[0], frame.normals[0]);
-                let b0 = t0.cross(&n0);
-                let into = Matrix3::from_columns(&[t0, n0, b0]).transpose();
-                (true, into * u, into * v)
+                let (ua, vb) = flush_in_the_frame(&frame, u, v);
+                (true, ua, vb)
             }
             Held::Parallel { u, v, .. } => (false, u, v),
         };
@@ -1154,8 +1734,79 @@ impl Swept {
         // frame's lean, and the divided reading rises no faster than one a millimetre wherever
         // the nearest place is unique, which is what the cap needs.
         // `sweep_cap_tube` asks the same of the graph for the shader.
-        let tube = InTube::of(points, &frame, rho_max);
+        // The cubic the section is read from stands off the legs by up to `bulge`, and the
+        // solid with it ([`walk_bulge`]).
+        let bulge = walk_bulge(&spine, &frame.tangents);
+        let tube = InTube::of(points, &frame, rho_max + bulge);
         let reads_as_is = matches!(held, Held::Square) && law.is_plain();
+        let landing = match held {
+            Held::Parallel { .. } => Landing::Parallel,
+            Held::Flush { .. } => Landing::Flush,
+            Held::Square if !law.is_plain() => Landing::Square,
+            Held::Square => Landing::Slid,
+        };
+        let planes = if landing == Landing::Flush { flush_planes(&frame, ua, vb) } else { Vec::new() };
+        // **A parallel section's path must climb through its plane on every leg.** Its landing
+        // is by height along the section's normal, which names one place on the path only if
+        // the path never runs back down. The joints' tangents, which is what the check above
+        // reads, let through a short leg running back between two joints that do not.
+        let heights = if landing == Landing::Parallel {
+            let m = ua.cross(&vb);
+            let climb = (points[points.len() - 1] - points[0]).dot(&m).signum();
+            for w in points.windows(2) {
+                let leg = w[1] - w[0];
+                let length = leg.norm();
+                if length < 1e-12 {
+                    continue;
+                }
+                let cos = leg.dot(&m) * climb / length;
+                if cos < COS_FLOOR {
+                    return Err(SweepError::SectionAlmostAlongThePath {
+                        degrees: cos.clamp(-1.0, 1.0).acos().to_degrees(),
+                    });
+                }
+            }
+            points.iter().map(|p| p.coords.dot(&m) * climb).collect()
+        } else {
+            Vec::new()
+        };
+        // **And a section landed on its own plane is divided by what that landing owes the
+        // polyline** ([`LandingBend`]): the bend read within each leg, the frame's lean off it,
+        // and the frame's twist.
+        //
+        // **Where a leg's own bend is tighter than the section reaches, the divisor it always
+        // had stands, and the sweep is not refused.** That is a corner with a short leg beside
+        // it -- a kink where a line meets a flattened arc is one -- and inside such a corner
+        // the planes of the short leg cross within the section, so no divisor bounds a reading
+        // there, this landing's or the first one's, whose step at a corner was recorded as not
+        // protected from the start. Refusing it was considered and would have refused every
+        // sweep under a law along a path with a corner in it, which builds today.
+        let along_the_bend = law.stretch_along(reach, run) / (1.0 - product);
+        // A section started flush has its own, since a leg crosses its planes at the section's
+        // tilt and the section turns in its own plane as the path bends
+        // ([`LandingBend::of_flush`]) -- and worked out again where each point is ([`Leaning`]).
+        //
+        // **And refused where its planes close in inside its own reach**
+        // ([`SweepError::FlushSectionFoldsThroughItself`]): there is no divisor there to work
+        // out, at the reach or anywhere past it.
+        let leaning = if landing == Landing::Flush {
+            let bend = LandingBend::of_flush(points, &frame, &planes, ua, vb);
+            let rate = law.rate_along(reach, run);
+            if bend.stretch_leaning(rate, rho_max).is_none() {
+                let closes = if bend.within > 0.0 { (bend.cos / bend.within).max(0.0) } else { 0.0 };
+                return Err(SweepError::FlushSectionFoldsThroughItself { reach: rho_max, closes });
+            }
+            Some(Leaning { bend, rate, turn_rate: law.turn_rate(run), reach: rho_max })
+        } else {
+            None
+        };
+        let stretch = match landing {
+            Landing::Square => LandingBend::of(points, &frame)
+                .stretch(law.rate_along(reach, run), rho_max)
+                .unwrap_or(along_the_bend),
+            Landing::Flush => leaning.map_or(along_the_bend, |leaning| leaning.divisor(0.0, 0.0, 0.0)),
+            Landing::Slid | Landing::Parallel => along_the_bend,
+        };
         Ok(Self {
             footprint,
             spine,
@@ -1164,15 +1815,19 @@ impl Swept {
             // `√(1 + K²) / (1 − κ·ρ)`: the bend's own stretch, as v1 had it, times what the
             // law adds along the path. Exactly v1's number under the plain law, which a test
             // asserts. `sweep_stretch` in `graph_field.rs` computes the same from the graph.
-            stretch: law.stretch_along(reach, run) / (1.0 - product),
+            stretch,
             tube,
             reads_as_is,
-            follow,
             ua,
             vb,
             law,
             window,
             rims: crate::graph_field::Rim::default(),
+            landing,
+            heights,
+            planes,
+            leaning,
+            bulge,
         })
     }
 
@@ -1201,7 +1856,7 @@ impl Swept {
     }
 
     /// The section's reading at `q`, at arc `w` along the path: the outline scaled and turned
-    /// as the law says it is there -- `sweep-v2-spec.md` §2's one mechanism.
+    /// as the law says it is there -- the sweep v2 spec §2's one mechanism.
     ///
     /// `q = R(−θ)·x / s` and `d₂ = s·outline(q)`: scaling a distance's argument and its value
     /// by the same number is the exact distance to the scaled outline, and the rotation is an
@@ -1247,21 +1902,379 @@ impl Swept {
         }
     }
 
-    /// The section's two axes at an arc length, in the world.
+    /// The two axes of a section the frame carries, at an arc length, in the world.
     ///
-    /// **Held sections differ only in what these two vectors are.** A square section's are the
-    /// frame's own normal and binormal; a flush one's are the same two turned by the tilt the
-    /// profile had at the start, which the frame then carries; a parallel one's are the
-    /// profile's own, the same everywhere. Written as coefficients in the frame (`follow`) or as
-    /// world vectors, so one evaluation serves all three.
+    /// **A square section and one started flush differ only in what these two vectors are.** A
+    /// square section's are the frame's own normal and binormal; a flush one's are the same two
+    /// turned by the tilt the profile had at the start, which the frame then carries. Both are
+    /// written as coefficients in the frame, so one evaluation serves both. A section held
+    /// parallel is not read here: its axes are the profile's own, the same everywhere, and its
+    /// landing is its own ([`Swept::land_parallel`]).
     fn axes(&self, arc: f64) -> (Vector3<f64>, Vector3<f64>, Vector3<f64>) {
         let (t, n) = self.frame.at(&self.spine, arc);
-        if !self.follow {
-            return (t, self.ua, self.vb);
-        }
         let b = t.cross(&n);
         let f = Matrix3::from_columns(&[t, n, b]);
         (t, f * self.ua, f * self.vb)
+    }
+}
+
+impl Swept {
+    /// The first landing: the frame at the nearest place, and the point slid along that
+    /// frame's tangent onto the section's plane through it. `None` for a path running along its
+    /// own section there, which is refused at construction.
+    fn land_slid(&self, p: Point3<f64>, near: &crate::Nearest) -> Option<Landed> {
+        let (tangent, u, v) = self.axes(near.arc);
+        // The section's own plane normal. For a square section this is the tangent and every
+        // line below reduces to what this function was before held sections existed.
+        let m = u.cross(&v);
+        // From the walked path's cubic rather than its leg ([`leg_bulge`]).
+        let (i, f) = self.spine.segment_at(near.arc);
+        let d = p - near.point - leg_bulge(&self.spine, &self.frame.tangents, i, f);
+        // **Slid onto the section, not projected across it** — the leaning extrude's
+        // arithmetic (`SkewExtrusion`), with the spine's frame in place of the plane's.
+        // Projecting instead would measure a point against a section it is not in, which is
+        // what re-centres a tilted sweep.
+        let square = tangent.dot(&m);
+        if square.abs() <= 1e-9 {
+            return None;
+        }
+        let slide = d.dot(&m) / square;
+        Some(Landed {
+            w: near.arc + slide,
+            from: d - tangent * slide,
+            u,
+            v,
+            square,
+            // Every cap this landing reads took the corner, and still does.
+            past_an_end: true,
+            clear: f64::NEG_INFINITY,
+        })
+    }
+
+    /// A section held square, landed on the plane that contains the point.
+    ///
+    /// Between two joints the frame's tangent is the mix of the two joints' own, and the zero
+    /// of the mix is the zero of the tangent, so with `E` the leg, `d` the point from its
+    /// start and `ΔT` the difference of the two tangents, the plane through the point is a root
+    /// of `(d − E·f)·(T + ΔT·f) = 0`. Its leading coefficient is second order in the turn and
+    /// vanishes on an even cut, so the root is written in the form that does not divide by it.
+    ///
+    /// **A joint's tangent is the normal of its own bisector plane**, so a point on that plane
+    /// lands at the joint from the leg before and from the leg after alike, in the joint's own
+    /// frame: the two sides of a bisector read one section, which is the whole repair, and
+    /// which side wins a tie between two nearest places no longer matters.
+    ///
+    /// The leg is the one the nearest place is on, or the one beside it: a foot inside a leg is
+    /// already between that leg's two bisector planes, and a foot on a joint belongs to one of
+    /// the two legs meeting there. Past either end of the path the frame is held along the last
+    /// leg, as it always was.
+    fn land_square(&self, p: Point3<f64>, near: &crate::Nearest) -> Landed {
+        land_square_on(&self.spine, &self.frame, p, near)
+    }
+
+    /// A section held parallel, landed on the plane at the point's own height.
+    ///
+    /// Its planes never turn, so every one of them is a height along the section's normal, and
+    /// a path that climbs through them all the way crosses each once: the landing is a search
+    /// of the path's points by height and not a search for the nearest place. Exact, and one
+    /// place everywhere rather than only inside a tube. Left unclamped on the first and last
+    /// legs, which is the frame held past the path's own ends.
+    fn land_parallel(&self, p: Point3<f64>) -> Landed {
+        let pts = self.spine.points();
+        let m = self.ua.cross(&self.vb);
+        // Rising, so the sign that made them so is the sign of the last against the first.
+        let climb = (pts[pts.len() - 1] - pts[0]).dot(&m).signum();
+        let height = p.coords.dot(&m) * climb;
+        let i = self.heights.partition_point(|h| *h <= height).clamp(1, pts.len() - 1) - 1;
+        let e = pts[i + 1] - pts[i];
+        let mut f = (height - self.heights[i]) / (self.heights[i + 1] - self.heights[i]);
+        // **On the walked path's cubic, at the point's own height** ([`leg_bulge`]): a Newton
+        // step from the leg's place. Read from the leg's place instead, the place moves with the
+        // height at a rate that steps at every joint, which is a corner in every wall.
+        let tangents = &self.frame.tangents;
+        if f > 0.0 && f < 1.0 {
+            let over = leg_bulge(&self.spine, tangents, i, f).dot(&m) * climb;
+            let rate = leg_heading(&self.spine, tangents, i, f).dot(&m) * climb;
+            if rate > 1e-12 {
+                f = (f - over / rate).clamp(0.0, 1.0);
+            }
+        }
+        let fc = f.clamp(0.0, 1.0);
+        let (t, _) = self.frame.within(i, fc);
+        Landed {
+            w: self.spine.arc_of(i) + e.norm() * f,
+            from: p - pts[i] - e * f - leg_bulge(&self.spine, tangents, i, fc),
+            u: self.ua,
+            v: self.vb,
+            square: t.dot(&m),
+            past_an_end: !(0.0..=1.0).contains(&f),
+            clear: f64::NEG_INFINITY,
+        }
+    }
+}
+
+/// The square landing of [`Swept`]'s `land_square`, on any path and frame: what a loft lands by
+/// too, since its sections are held square to its path in the same planes.
+pub(crate) fn land_square_on(spine: &Spine, frame: &SpineFrame, p: Point3<f64>, near: &crate::Nearest) -> Landed {
+    let pts = spine.points();
+    let n = pts.len();
+    let tangents = &frame.tangents;
+    let (mut i, _) = spine.segment_at(near.arc);
+    let (mut ta, mut tb) = (tangents[i], tangents[i + 1]);
+    let (mut g0, mut g1) = ((p - pts[i]).dot(&ta), (p - pts[i + 1]).dot(&tb));
+    let held = |i: usize, f: f64, w: f64, from: Vector3<f64>| {
+        let (t, normal) = frame.within(i, f);
+        Landed { w, from, u: normal, v: t.cross(&normal), square: 1.0, past_an_end: true, clear: f64::NEG_INFINITY }
+    };
+    if g0 < 0.0 {
+        if i == 0 {
+            let e = (pts[1] - pts[0]).normalize();
+            let slide = g0 / e.dot(&ta);
+            return held(0, 0.0, slide, p - pts[0] - e * slide);
+        }
+        i -= 1;
+        tb = ta;
+        ta = tangents[i];
+        g0 = (p - pts[i]).dot(&ta);
+    } else if g1 > 0.0 {
+        if i + 2 >= n {
+            let e = (pts[n - 1] - pts[n - 2]).normalize();
+            let slide = g1 / e.dot(&tb);
+            return held(n - 2, 1.0, spine.arc_of(n - 1) + slide, p - pts[n - 1] - e * slide);
+        }
+        i += 1;
+        ta = tb;
+        g0 = g1;
+        tb = tangents[i + 1];
+        g1 = (p - pts[i + 1]).dot(&tb);
+    }
+    let _ = g1;
+    let (d, e, turn) = (p - pts[i], pts[i + 1] - pts[i], tb - ta);
+    let (a, b) = (-e.dot(&turn), d.dot(&turn) - e.dot(&ta));
+    let root = (b * b - 4.0 * a * g0).max(0.0).sqrt();
+    let below = if b >= 0.0 { b + root } else { b - root };
+    // Outside the two planes after one move is outside the tube, where the tube's own
+    // bound is what answers; the nearer end of the leg is read there.
+    let f = if below.abs() > 1e-300 { (-2.0 * g0 / below).clamp(0.0, 1.0) } else { 0.0 };
+    let (t, normal) = frame.within(i, f);
+    Landed {
+        w: spine.arc_of(i) + e.norm() * f,
+        // From the walked path's cubic rather than its leg ([`leg_bulge`]); a loft's spine is
+        // built from points, so every joint of it is taken for a corner and this is nought.
+        from: d - e * f - leg_bulge(spine, tangents, i, f),
+        u: normal,
+        v: t.cross(&normal),
+        square: 1.0,
+        past_an_end: false,
+        clear: f64::NEG_INFINITY,
+    }
+}
+
+/// Where a search along one leg stops, going up the leg from `from`: the first place a height
+/// `a·f² + b·f + c`, not negative at `from`, is nought, or the place it stops falling if that
+/// comes first -- and which of the two it was, true for nought. `None` where it falls the whole
+/// leg and the search goes on to the next.
+///
+/// Nought is a plane through the point. Stopping short of it is a point past where the planes
+/// close in, at the place it comes nearest one: the two meet where the quadratic's two roots
+/// do, so a point crossing from one to the other lands in one place either side.
+fn first_stop(a: f64, b: f64, c: f64, from: f64) -> Option<(f64, bool)> {
+    if 2.0 * a * from + b >= 0.0 {
+        return Some((from, (a * from + b) * from + c <= 0.0));
+    }
+    let disc = b * b - 4.0 * a * c;
+    if disc >= 0.0 {
+        // Both roots without the cancellation, and the first of them at or after `from`.
+        let root = disc.sqrt();
+        let below = if b >= 0.0 { b + root } else { b - root };
+        let reached = |r: f64| if r >= from - 1e-9 { r } else { f64::INFINITY };
+        let one = if below.abs() > 1e-300 { reached(-2.0 * c / below) } else { f64::INFINITY };
+        let other = if a.abs() > 1e-300 { reached(-below / (2.0 * a)) } else { f64::INFINITY };
+        let first = one.min(other);
+        (first <= 1.0).then(|| (first.max(from), true))
+    } else {
+        // Falling at `from` and never nought, so it opens upward: where it is least.
+        let least = -b / (2.0 * a);
+        (a > 0.0 && least < 1.0).then(|| (least.max(from), false))
+    }
+}
+
+/// Where a flush section's search for the plane through a point came to rest.
+#[derive(Clone, Copy, Debug)]
+struct FlushStop {
+    /// The leg, and how far along it.
+    i: usize,
+    f: f64,
+    /// Whether it ran off the path, and if so whether off its end rather than its start.
+    ran_off: Option<bool>,
+    /// How far the point surely is from every section it passed ([`Clear`]).
+    clear: f64,
+}
+
+impl Swept {
+    /// A section started flush, landed on the plane that contains the point.
+    ///
+    /// Its planes lean across the path at the section's tilt, so the plane through a point
+    /// crosses the path where the tilt puts it, which can be many legs from the point's nearest
+    /// place: the slide the first landing made is a section's reach times the tangent of its
+    /// tilt long. So the plane is walked to, from the nearest place, one leg at a time
+    /// ([`Self::flush_search`]): along a leg the point's height over the leg's planes is the
+    /// quadratic a square section's is, with the planes' normals in place of the tangents, and
+    /// the plane through the point is where that is nought ([`first_stop`]).
+    ///
+    /// **Walked, and to the first such place.** Out near where a bend's planes close in, a
+    /// point stands on more than one plane, and the section it belongs to is the first from
+    /// its nearest place. A search by doubling steps was tried and stepped over that one onto
+    /// the next: a 200 mm square round a bend of 185 read 5.8 mm a millimetre outside its own
+    /// far corner, and a ray went 0.4 mm into it.
+    ///
+    /// **And past where they close in, to where the point comes nearest a plane.** Two planes
+    /// through a point meet and are gone as it crosses there, and the walk went on to the next
+    /// plane that did pass through it, eight legs further along: the same square read 5.8 mm
+    /// with 4 mm of room, 4 mm outside its corner, having read 1.3 a tenth of a millimetre
+    /// before. Where the height stops falling before it reaches nought is where those two
+    /// planes met, so the search rests there. The section is not what is read out there
+    /// ([`Leaning::kept`], [`Clear`]).
+    ///
+    /// **Every point is walked to.** Starting the search where the first landing's slide puts
+    /// a point, and taking a plane found there within the section's reach, lands most points
+    /// without the walk and lands them where the walk does. It was built and taken out again:
+    /// a shader carrying both searches took a fifth as long again to compile, and drew no
+    /// faster on any of the three sweeps it was timed on. **Nor does it pay on the processor**,
+    /// where there is no compile, measured 2026-11-25 with the walk taken only past the reach:
+    /// the reads of `sweep_landing_read_cost`'s three flush sweeps were within 2 % of the walk's,
+    /// and a square round a bend cut every quarter degree read 6 % quicker tipped 45 degrees and
+    /// 2.5 % slower tipped 70.
+    ///
+    /// The first landing slid straight along the nearest place's tangent instead, which on a
+    /// bend ends beside the path: a 200 mm square started flush round a bend of 185 stood a mean
+    /// 1.4 mm and up to 18 mm from where its path carries it, and stepped 1.2 mm at the joints
+    /// under a twist.
+    fn land_flush(&self, p: Point3<f64>, near: &crate::Nearest) -> Landed {
+        let pts = self.spine.points();
+        let last = pts.len() - 1;
+        let reach = self.leaning.as_ref().map(|leaning| leaning.reach + self.bulge);
+        let start = self.spine.segment_at(near.arc);
+        let stop = self.flush_search(p, start, reach);
+        if let Some(off_the_end) = stop.ran_off {
+            // Past an end of the path the frame is held, and the point is slid along the last
+            // leg onto the end's own plane, as it always was. It is past every plane by at
+            // least its height over that one.
+            let (i, f, at, base) =
+                if off_the_end { (last - 1, 1.0, last, self.spine.arc_of(last)) } else { (0, 0.0, 0, 0.0) };
+            let e = (pts[i + 1] - pts[i]).normalize();
+            let over = (p - pts[at]).dot(&self.planes[at]);
+            let slide = over / e.dot(&self.planes[at]);
+            let (m, u, v, t) = flush_axes(&self.frame, &self.planes, self.ua, self.vb, i, f);
+            return Landed {
+                w: base + slide,
+                from: p - pts[at] - e * slide,
+                u,
+                v,
+                square: t.dot(&m),
+                past_an_end: true,
+                clear: stop.clear.min(over.abs()),
+            };
+        }
+        let (i, mut f) = (stop.i, stop.f);
+        let (d, e) = (p - pts[i], pts[i + 1] - pts[i]);
+        // **Onto the plane through the cubic, a Newton step from the leg's** ([`leg_bulge`]). The
+        // search finds the plane through the leg's place; the cubic stands off that place across
+        // the path, and a tilted plane turns that into a slide of the section within it, which
+        // grows with the tilt's tangent -- small at twenty degrees and most of the bulge at sixty.
+        let tangents = &self.frame.tangents;
+        let j = (i + 1).min(last);
+        let bulge = leg_bulge(&self.spine, tangents, i, f);
+        let normal = self.planes[i] * (1.0 - f) + self.planes[j] * f;
+        let over = (d - e * f - bulge).dot(&normal);
+        let rate = (d - e * f - bulge).dot(&(self.planes[j] - self.planes[i]))
+            - leg_heading(&self.spine, tangents, i, f).dot(&normal);
+        if rate.abs() > 1e-12 {
+            f = (f - over / rate).clamp(0.0, 1.0);
+        }
+        let (m, u, v, t) = flush_axes(&self.frame, &self.planes, self.ua, self.vb, i, f);
+        Landed {
+            w: self.spine.arc_of(i) + e.norm() * f,
+            // From the walked path's cubic rather than its leg ([`leg_bulge`]).
+            from: d - e * f - leg_bulge(&self.spine, &self.frame.tangents, i, f),
+            u,
+            v,
+            square: t.dot(&m),
+            past_an_end: false,
+            clear: stop.clear,
+        }
+    }
+
+    /// The search for the plane through a point, from a fraction `start.1` along leg `start.0`,
+    /// keeping how far the point surely is from every section it passes if it is given the
+    /// section's `reach`.
+    fn flush_search(&self, p: Point3<f64>, start: (usize, f64), reach: Option<f64>) -> FlushStop {
+        let pts = self.spine.points();
+        let last = pts.len() - 1;
+        // The point's height over the plane a fraction `f` along leg `i`, as the three
+        // coefficients of a quadratic in `f`: positive where the point has passed the plane.
+        let height = |i: usize| {
+            let (d, e, turn) = (p - pts[i], pts[i + 1] - pts[i], self.planes[i + 1] - self.planes[i]);
+            (-e.dot(&turn), d.dot(&turn) - e.dot(&self.planes[i]), d.dot(&self.planes[i]))
+        };
+        let (mut i, at) = start;
+        let (a, b, c) = height(i);
+        // Passed the plane where it starts, and the search goes forward to the first plane the
+        // point has not; or not reached it, and back to the first it has.
+        let forward = (a * at + b) * at + c >= 0.0;
+        // Either way a leg is walked from `s = 0` to `s = 1`, its heights turned over going
+        // back, so that they are positive and falling toward the plane sought.
+        let mut s = if forward { at } else { 1.0 - at };
+        let mut clear = Clear::new();
+        // A leg a turn, and each is walked once.
+        for _ in 0..=pts.len() {
+            if s >= 1.0 {
+                if forward {
+                    i += 1;
+                } else if i == 0 {
+                    return FlushStop { i: 0, f: 0.0, ran_off: Some(false), clear: clear.least };
+                } else {
+                    i -= 1;
+                }
+                s = 0.0;
+            }
+            if forward && i == last {
+                return FlushStop { i: last - 1, f: 1.0, ran_off: Some(true), clear: clear.least };
+            }
+            let (a, b, c) = height(i);
+            let walked = if forward { (a, b, c) } else { (-a, 2.0 * a + b, -(a + b + c)) };
+            let stop = first_stop(walked.0, walked.1, walked.2, s);
+            let to = stop.map_or(1.0, |(to, _)| to);
+            let (d, e) = (p - pts[i], pts[i + 1] - pts[i]);
+            if let Some(reach) = reach {
+                clear.along(d, e, forward, walked, s, to, reach);
+            }
+            s = to;
+            if let Some((_, found)) = stop {
+                // **Stopped short of a plane, the search goes on if the next leg sets off
+                // falling again.** The planes turn at one rate along a leg and another along
+                // the next, so the height has a corner at every joint, and out where it runs
+                // almost level a corner is a dip of its own: the first dip is not the lowest,
+                // and which is first changes as a point moves. Stopped at the first, a reading
+                // 18 mm past a diamond's tip stepped 0.2 mm. Past the path's own end there is
+                // no leg to go on to.
+                let next = if forward { (i + 1 < last).then_some(i + 1) } else { i.checked_sub(1) };
+                let falls = |j: usize| {
+                    let (a, b, _) = height(j);
+                    (if forward { b } else { 2.0 * a + b }) < 0.0
+                };
+                if found || !next.is_some_and(falls) {
+                    return FlushStop { i, f: if forward { to } else { 1.0 - to }, ran_off: None, clear: clear.least };
+                }
+                if let Some(reach) = reach {
+                    clear.rest_of(d, e, forward, to, reach);
+                }
+                s = 1.0;
+            }
+        }
+        // Not reached: every turn above either comes to rest or goes on to the next leg.
+        let s = s.min(1.0);
+        FlushStop { i, f: if forward { s } else { 1.0 - s }, ran_off: None, clear: clear.least }
     }
 }
 
@@ -1271,26 +2284,20 @@ impl ScalarField for Swept {
         let Some(near) = self.spine.nearest(p) else {
             return f64::INFINITY;
         };
-        let (tangent, u, v) = self.axes(near.arc);
-        // The section's own plane normal. For a square section this is the tangent and every
-        // line below reduces to what this function was before held sections existed.
-        let m = u.cross(&v);
-        let d = p - near.point;
-        // **Slid onto the section, not projected across it.** The section a point belongs to is
-        // the one that *contains* it, so the point travels along the path's own direction until
-        // it reaches that plane — the leaning extrude's arithmetic (`SkewExtrusion`), with the
-        // spine's frame in place of the plane's. Projecting instead would measure a point
-        // against a section it is not in, which is what re-centres a tilted sweep.
-        let square = tangent.dot(&m);
-        if square.abs() <= 1e-9 {
-            // Refused at construction, so this is the belt to those braces: a path running
-            // along its own section has no sweep to measure.
-            return f64::INFINITY;
-        }
-        let slide = d.dot(&m) / square;
-        let landed = d - tangent * slide;
-        let w = near.arc + slide;
-        let (section, upright) = self.section_at(Point2::new(landed.dot(&u), landed.dot(&v)), w);
+        let landed = match self.landing {
+            Landing::Slid => match self.land_slid(p, &near) {
+                Some(landed) => landed,
+                // Refused at construction, so this is the belt to those braces: a path running
+                // along its own section has no sweep to measure.
+                None => return f64::INFINITY,
+            },
+            Landing::Square => self.land_square(p, &near),
+            Landing::Parallel => self.land_parallel(p),
+            Landing::Flush => self.land_flush(p, &near),
+        };
+        let Landed { w, square, past_an_end, .. } = landed;
+        let q = Point2::new(landed.from.dot(&landed.u), landed.from.dot(&landed.v));
+        let (section, upright) = self.section_at(q, w);
         // **And the reading is shortened by how far the section leans.** A wall `w` from the
         // middle of a leaning prism is `w·cos θ` away square to its face, so a reading taken in
         // the section overstates by `1/cos θ` — and overstating is the one thing the contract
@@ -1317,9 +2324,19 @@ impl ScalarField for Swept {
         // overstated a 45-degree lean by 8 mm where `SkewExtrusion` first met it — so it is
         // taken only where the two are square, exactly as `extrude_distance` guards it, and
         // not for a drafted section's walls either, as the extrude does not (`section_at`).
+        //
+        // **And only past the path's own ends, for a point landed on its own section.** A cap
+        // part way along a leg is not square to the leg's walls: the frame leans off the leg by
+        // up to half a joint's turn, so the section's coordinates slide as a point moves along
+        // the path and the two readings are not square to each other. Taken anyway, a 10 mm
+        // square along 100 mm legs turning five degrees read 1.025 times what its divisor of
+        // 1.006 allowed, past a cap just after a joint. Past the path's own end the frame is
+        // held along the last leg and the corner is exact.
         let hard = |slab: Option<f64>| match slab {
             None => section * lean,
-            Some(slab) if section > 0.0 && slab > 0.0 && lean >= 1.0 - 1e-9 && upright => {
+            Some(slab)
+                if section > 0.0 && slab > 0.0 && lean >= 1.0 - 1e-9 && upright && past_an_end =>
+            {
                 section.hypot(slab)
             }
             Some(slab) => (section * lean).max(slab),
@@ -1330,10 +2347,36 @@ impl ScalarField for Swept {
         // Which end is nearer is how far past the window's middle the point landed.
         // Shortened as the slab is, since a rim reads the length off the two together.
         let toward = (w - (self.window.0 + self.window.1) * 0.5) * lean;
+        // A section started flush is divided where the point is ([`Leaning`]); every other, by
+        // the one number.
+        let stretch = match &self.leaning {
+            Some(leaning) => leaning.divisor(q.coords.norm(), section, slab.map_or(0.0, |slab| slab / lean)),
+            None => self.stretch,
+        };
         let divided = match slab {
             Some(slab) if !self.rims.is_hard() => self.rims.join_ends(section * lean, slab, toward),
             _ => hard(slab),
-        } / self.stretch;
+        } / stretch;
+        // **And no less than the path allows.** Nothing of the solid is further from the path
+        // than its reach, so a point is at least its own distance from the path less that from
+        // the solid, and at least as far from every section its landing walked past as
+        // [`Clear`] says.
+        //
+        // **Out toward where the planes close in the section's reading is let go, and those
+        // are what is read.** The plane through a point there is one of two about to meet, and
+        // past where they do there is none: what the section reads in it says less and less of
+        // where the solid is, and whichever plane the landing settles on changes from leg to
+        // leg. Read as it came, a diamond 15 mm short of there stepped 0.2 mm where the landing
+        // changed legs, and before the landing stopped there at all a square read 5.8 mm with
+        // 4 mm of room.
+        let divided = match &self.leaning {
+            Some(leaning) if divided > 0.0 => {
+                (divided * leaning.kept(q.coords.norm()))
+                    .max(landed.clear)
+                    .max(near.distance - leaning.reach - self.bulge)
+            }
+            _ => divided,
+        };
         let Some(tube) = self.tube else {
             return divided;
         };
@@ -1348,7 +2391,7 @@ impl ScalarField for Swept {
             return divided.min(held_to_tube);
         }
         // **The section read as it is, and the caps divided where they are read from
-        // inside** (`sweep-spec.md` §4). The frame turns about no axis of its own, so the
+        // inside** (the sweep spec §4). The frame turns about no axis of its own, so the
         // section's coordinates change at the rate the point moves. Only the arc is stretched,
         // and only the slab reads it: past an end the nearest place is the end itself and the
         // map is rigid, so a positive slab is exact too, and a negative one is read inside the
@@ -1364,7 +2407,7 @@ impl ScalarField for Swept {
         // more than there is. Inside, the hard solid's depth says nothing of the rounded one's,
         // so a rimmed sweep reads the divided reading there.
         let own = hard(slab.map(|slab| if slab > 0.0 { slab } else { slab / self.stretch }));
-        // **Less what the frame's lean and twist can account for** (`sweep-spec.md` §4.1). A
+        // **Less what the frame's lean and twist can account for** (the sweep spec §4.1). A
         // polyline's frame leans off each segment toward the bisectors at its ends, so the
         // section is read across a plane tilted by up to half a joint's turn, which shortens a
         // reading `ρ` from the spine by up to `(1 − cos)·ρ` against the one a rigid segment's
@@ -1653,7 +2696,7 @@ mod tests {
     /// is not this code.** Every section of a torus is congruent and lies in the half-plane
     /// through the axis, which is exactly the section plane the nearest ring point gives — so
     /// the sweep's reading should be the torus's own distance, *undivided*: the bend stretches
-    /// only the arc, and a closed ring has no caps to read it (`sweep-spec.md` §4). The stretch
+    /// only the arc, and a closed ring has no caps to read it (the sweep spec §4). The stretch
     /// `1 / (1 − r/R)` is still the leaf's number, for what reads the arc. The polygonal
     /// approximations to both circles are what the tolerance is for.
     #[test]
@@ -1759,7 +2802,7 @@ mod tests {
     /// **Beside its walls a square sweep reads a true distance.** The bend stretches only the
     /// arc: a rotation-minimising frame turns about no axis of its own, so the section's two
     /// coordinates change at exactly the rate a point moves, and only the caps read the arc
-    /// (`sweep-spec.md` §4). So beside the walls the reading has the unit gradient every exact
+    /// (the sweep spec §4). So beside the walls the reading has the unit gradient every exact
     /// source is held to, where dividing everything by the stretch made it 0.72 here.
     #[test]
     fn beside_its_walls_a_square_sweep_reads_a_true_distance() {
@@ -1792,7 +2835,7 @@ mod tests {
     /// its own nearest place can be out on an arm turned away from it while the other turn's
     /// is turned toward it. Dividing by the bend's stretch did not cover that: a 16 mm square
     /// on a 20 mm arm round a coil of radius 60 read past its surface by 8.4 mm. What stops it
-    /// is the tube the section's own reading is trusted in (`sweep-spec.md` §4).
+    /// is the tube the section's own reading is trusted in (the sweep spec §4).
     #[test]
     fn a_sweep_never_overstates_the_room_between_the_turns_of_a_coil() {
         let coil: Vec<Point3<f64>> = (0..=120)
@@ -2043,7 +3086,7 @@ mod tests {
     /// turn: the solid bulges toward `reach / cos` there, and where a short leg turns its frame
     /// faster than a long one the section steps across the joint's inner bisector. Neither is
     /// second order in a coarse cut, and the reading in the tube has to allow for both
-    /// (`sweep-spec.md` §4.1): reading the section as it was, 20 mm squares round 10 and 20 mm
+    /// (the sweep spec §4.1): reading the section as it was, 20 mm squares round 10 and 20 mm
     /// legs between 40° joints claimed up to 0.14 and 0.32 mm more than dividing did, and a
     /// closed hexagon, whose frame turns its whole closing corner at once, 10.8 more. Probed
     /// round every joint, both sides and out of the plane, at the same samples for both
@@ -2490,7 +3533,7 @@ mod corner_tests {
     }
 
     /// **A drafted sweep along a straight path is the drafted extrude, corners and all.** The
-    /// two were one construction before there was a choice here (`sweep-v2-spec.md` §8) and
+    /// two were one construction before there was a choice here (the sweep v2 spec §8) and
     /// this is what keeps them one now that there is.
     #[test]
     fn a_sharp_drafted_sweep_along_a_straight_path_is_the_sharp_drafted_extrude() {
@@ -2667,7 +3710,7 @@ mod corner_tests {
     }
 }
 
-/// The section law -- `sweep-v2-spec.md` §8's acceptance, for the leaf.
+/// The section law -- the sweep v2 spec §8's acceptance, for the leaf.
 #[cfg(test)]
 mod law_tests {
     use super::*;
@@ -2941,7 +3984,7 @@ mod law_tests {
         }
     }
 
-    /// **The scale's bound is the reach, and the field holds it** (`sweep-v2-spec.md` §3, backlog
+    /// **The scale's bound is the reach, and the field holds it** (the sweep v2 spec §3, backlog
     /// item 114). The owner's wing: a lens 40 mm across with three sharp corners, narrowed to a
     /// hundredth over 90 mm under a G2 law. The bound it was divided by took the solid's reach
     /// over its least scale and came to 82.9; the proved one is `|s′|·r` and comes to 1.08. The
@@ -3118,5 +4161,957 @@ mod law_tests {
         let err = Swept::under_law(square(6.0), Spine::new(arc), Vector3::z(), Held::Square, scaled(2.0))
             .expect_err("doubled, it folds");
         assert!(matches!(err, SweepError::FoldsThroughItself { .. }), "{err:?}");
+    }
+}
+
+#[cfg(test)]
+mod landing_tests {
+    use super::*;
+    use crate::Profile;
+
+    fn square(half: f64) -> Profile {
+        Profile::new(vec![
+            Point2::new(-half, -half),
+            Point2::new(half, -half),
+            Point2::new(half, half),
+            Point2::new(-half, half),
+        ])
+        .unwrap()
+    }
+
+    /// A bend of `radius` in the plane of x and z, setting off upward from the origin and
+    /// curling toward -x, cut into legs that turn by `degrees` each in turn.
+    fn bend(radius: f64, degrees: &[f64]) -> Vec<Point3<f64>> {
+        let mut turned = 0.0f64;
+        let mut out = vec![Point3::origin()];
+        for step in degrees {
+            turned += step.to_radians();
+            out.push(Point3::new(radius * turned.cos() - radius, 0.0, radius * turned.sin()));
+        }
+        out
+    }
+
+    fn twisted(degrees: f64) -> SectionLaw {
+        SectionLaw { twist: degrees.to_radians(), ..SectionLaw::default() }
+    }
+
+    fn scaled(end: f64) -> SectionLaw {
+        SectionLaw { taper: Taper::Scale { end }, ..SectionLaw::default() }
+    }
+
+    fn over(window: (f64, f64)) -> SectionLaw {
+        SectionLaw { window, ..SectionLaw::default() }
+    }
+
+    /// **A law's window is the same millimetres at every tolerance a compile flattens at.** Said
+    /// of a path 916.960 mm long when it was meant of one 917.033 mm long -- the display check's
+    /// cubic at 0.25 mm and at the default -- the fractions land where the longer path's did; a
+    /// window to the end still runs to the end, and a law over the whole path is left alone.
+    #[test]
+    fn a_laws_window_is_the_same_millimetres_on_any_flattening_of_its_path() {
+        let (measured, this) = (917.033, 916.960);
+        let moved = over((0.2, 0.75)).measured_on(measured, this);
+        assert!((moved.window.0 * this - 0.2 * measured).abs() < 1e-9, "{:?}", moved.window);
+        assert!((moved.window.1 * this - 0.75 * measured).abs() < 1e-9, "{:?}", moved.window);
+        assert_eq!(over((0.2, 1.0)).measured_on(measured, this).window.1, 1.0, "to the end is to this end");
+        assert_eq!(SectionLaw::default().measured_on(measured, this), SectionLaw::default());
+        assert_eq!(over((0.2, 0.75)).measured_on(measured, 0.0).window, (0.2, 0.75), "no path, no change");
+    }
+
+    fn gradient(field: &dyn ScalarField, p: Point3<f64>, h: f64) -> Vector3<f64> {
+        let d = |v: Vector3<f64>| field.distance(p + v * h) - field.distance(p - v * h);
+        Vector3::new(d(Vector3::x()), d(Vector3::y()), d(Vector3::z())) / (2.0 * h)
+    }
+
+    /// **The whole repair.** A point on a joint's bisector plane, on the inside of the bend
+    /// where the nearest place changes hands, lands on the joint itself whichever side of the
+    /// plane it is a hair off. The first landing put the two sides 7.65 mm of path apart on the
+    /// scene that found this, which is 1.4 degrees of a twist and a 2 mm step.
+    #[test]
+    fn a_point_on_a_joints_bisector_lands_on_the_joint_from_either_side() {
+        let points = bend(60.0, &[8.0; 12]);
+        let centre = Point3::new(-60.0, 0.0, 0.0);
+        let swept = Swept::under_law(square(10.0), Spine::new(points.clone()), Vector3::y(), Held::Square, twisted(40.0))
+            .unwrap();
+        for (j, &joint) in points.iter().enumerate().take(points.len() - 2).skip(2) {
+            let across = swept.frame.tangents[j];
+            let inward = (centre - joint).normalize();
+            for rho in [4.0, 9.0, 13.0] {
+                let p = joint + inward * rho + Vector3::y() * 3.0;
+                let (front, back) = (p + across * 1e-7, p - across * 1e-7);
+                let (near_front, near_back) = (swept.spine.nearest(front).unwrap(), swept.spine.nearest(back).unwrap());
+                assert!(
+                    (near_front.arc - near_back.arc).abs() > 0.5,
+                    "the probe is where the nearest place changes hands, or it proves nothing"
+                );
+                for (side, near) in [(front, near_front), (back, near_back)] {
+                    let landed = swept.land_square(side, &near);
+                    assert!(
+                        (landed.w - swept.spine.arc_of(j)).abs() < 1e-5,
+                        "joint {j}, {rho} mm in: landed at {} where the joint is at {}",
+                        landed.w,
+                        swept.spine.arc_of(j)
+                    );
+                }
+            }
+        }
+    }
+
+    /// **So the solid is one surface across every joint**, turned or scaled on the way: a hair
+    /// either side of a bisector the field reads one value. It read up to half a millimetre
+    /// apart, in two places.
+    #[test]
+    fn a_swept_section_is_one_surface_across_every_joint_of_its_path() {
+        let points = bend(60.0, &[8.0; 12]);
+        let centre = Point3::new(-60.0, 0.0, 0.0);
+        for (what, law) in [("turned", twisted(40.0)), ("scaled", scaled(0.5)), ("over a window", over((0.2, 0.8)))] {
+            let swept = Swept::under_law(square(10.0), Spine::new(points.clone()), Vector3::y(), Held::Square, law)
+                .unwrap();
+            for (j, &joint) in points.iter().enumerate().take(points.len() - 1).skip(1) {
+                let across = swept.frame.tangents[j];
+                let inward = (centre - joint).normalize();
+                for k in 1..=56 {
+                    for lift in [-9.0, -4.0, 0.0, 5.0, 9.5] {
+                        let p = joint + inward * (0.25 * k as f64) + Vector3::y() * lift;
+                        let jump = swept.distance(p + across * 1e-7) - swept.distance(p - across * 1e-7);
+                        assert!(
+                            jump.abs() < 1e-5,
+                            "{what}: across joint {j}, {} mm in, the field steps by {jump}",
+                            0.25 * k as f64
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// **A point is read in the plane that contains it**: where it landed, the path's tangent
+    /// is square to the line from the path to the point, and that line starts on the path.
+    /// Neither holds for a landing that was clamped to an end of its leg, so this also says the
+    /// leg the nearest place is on, or the one beside it, is the right leg everywhere inside the
+    /// tube.
+    #[test]
+    fn a_point_lands_in_the_plane_of_the_section_it_is_read_in() {
+        let points = bend(60.0, &[3.0, 9.0, 5.0, 11.0, 4.0, 8.0, 6.0, 10.0, 7.0, 9.0]);
+        let swept = Swept::under_law(square(10.0), Spine::new(points.clone()), Vector3::y(), Held::Square, twisted(30.0))
+            .unwrap();
+        let length = swept.spine.length();
+        let mut read = 0;
+        for i in 0..40 {
+            for j in 0..9 {
+                for k in 0..5 {
+                    let turned = (72.0f64 * i as f64 / 39.0).to_radians();
+                    let radius = 60.0 + (j as f64 - 4.0) * 3.4;
+                    let p = Point3::new(radius * turned.cos() - 60.0, (k as f64 - 2.0) * 6.0, radius * turned.sin());
+                    let landed = swept.land_square(p, &swept.spine.nearest(p).unwrap());
+                    if landed.w <= 0.0 || landed.w >= length {
+                        continue;
+                    }
+                    let (leg, along) = swept.spine.segment_at(landed.w);
+                    let on_the_path = points[leg] + (points[leg + 1] - points[leg]) * along;
+                    let (tangent, _) = swept.frame.at(&swept.spine, landed.w);
+                    assert!((p - landed.from - on_the_path).norm() < 1e-9, "the point is read from a place off the path");
+                    assert!(landed.from.dot(&tangent).abs() < 1e-9, "{p:?} is {} out of its section's plane", landed.from.dot(&tangent));
+                    read += 1;
+                }
+            }
+        }
+        assert!(read > 1000, "{read} points landed along the path");
+    }
+
+    /// **The divisor reads the bend within each leg**, and has to: just inside a cap the
+    /// reading is the slab, the slab reads the arc, and the arc is stretched by how fast the
+    /// section planes turn *within the leg the cap is on*. On an uneven cut that is faster than
+    /// the turn at a joint over the mean of its two legs, which is what the bend was read by:
+    /// with every third point out of a finely cut bend the cap rose 2.78 where that allowed
+    /// 1.85. The window's start is walked along the path so the cap meets one leg after another.
+    #[test]
+    fn on_an_unevenly_cut_bend_a_caps_reading_rises_no_faster_than_one() {
+        let turns: Vec<f64> = (0..24).map(|i| if i % 2 == 0 { 2.0 } else { 6.0 }).collect();
+        let points = bend(80.0, &turns);
+        let centre = Point3::new(-80.0, 0.0, 0.0);
+        let (mut steepest, mut divided_by) = (0.0f64, 0.0f64);
+        for start in 0..=20 {
+            let window = (0.25 + 0.01 * start as f64, 0.9);
+            let swept = Swept::under_law(square(20.0), Spine::new(points.clone()), Vector3::y(), Held::Square, over(window))
+                .unwrap();
+            divided_by = swept.stretch();
+            let at = window.0 * swept.spine.length() + 0.08;
+            let (leg, along) = swept.spine.segment_at(at);
+            let e = (points[leg + 1] - points[leg]).normalize();
+            let origin = points[leg] + (points[leg + 1] - points[leg]) * along;
+            let inward = (centre - origin).normalize();
+            for k in 1..=27 {
+                for lift in [-15.0, 0.0, 15.0] {
+                    let p = origin + inward * k as f64 + Vector3::y() * lift;
+                    if swept.distance(p) >= 0.0 {
+                        continue;
+                    }
+                    let g = gradient(&swept, p, 1e-5);
+                    // Only where the reading is the cap's own: its gradient runs along the path.
+                    if g.norm() > 1e-9 && g.normalize().dot(&e).abs() > 0.95 {
+                        steepest = steepest.max(g.norm());
+                    }
+                }
+            }
+        }
+        assert!(steepest <= 1.0 + 1e-6, "just inside a cap the reading rises {steepest} a millimetre");
+        // And the bend read at the joints would not have held it, or this proves nothing.
+        let at_the_joints = 1.0 / (1.0 - max_curvature(&points) * 20.0 * 2f64.sqrt());
+        assert!(
+            steepest * divided_by > at_the_joints,
+            "before dividing the cap rises {}, which the joints' own {at_the_joints} would have held",
+            steepest * divided_by
+        );
+    }
+
+    /// **A corner with a short leg beside it is not refused**, and is divided by what it always
+    /// was. The planes of the short leg cross inside the section there, so the landing's own
+    /// divisor has no room; refusing would refuse every sweep under a law along a path with a
+    /// kink in it.
+    #[test]
+    fn where_a_legs_own_bend_is_tighter_than_the_section_reaches_the_sweep_still_builds() {
+        let points = super::tests::s_bend(20.0, 40);
+        let law = SectionLaw { taper: Taper::Scale { end: 2.0 }, twist: std::f64::consts::PI, ..SectionLaw::default() };
+        let swept = Swept::under_law(square(3.0), Spine::new(points.clone()), Vector3::y(), Held::Square, law)
+            .expect("a kinked path builds");
+        let reach = law.reach_under(3.0 * 2f64.sqrt(), swept.spine.length());
+        let frame = SpineFrame::along(&swept.spine, Vector3::y()).unwrap();
+        assert!(
+            LandingBend::of(&points, &frame).stretch(0.0, reach).is_none(),
+            "the path has a leg whose own bend is tighter than the section reaches, or this tests nothing"
+        );
+        let as_it_was = law.stretch_along(3.0 * 2f64.sqrt(), swept.spine.length()) / (1.0 - max_curvature(&points) * reach);
+        assert!((swept.stretch() - as_it_was).abs() < 1e-12, "{} against {as_it_was}", swept.stretch());
+    }
+
+    /// **A section held parallel is the profile carried along its path**, which can be written
+    /// down with no reference to the field: on each leg, the profile slid along that leg; a
+    /// point belongs to the leg whose ends stand either side of its own height, and is inside
+    /// if it is inside the profile about the place on that leg at the same height. The first
+    /// landing slid the point along the nearest place's tangent instead and stood a mean 2.7 mm,
+    /// at most 14 mm, from this on a 200 mm square round a bend of 185.
+    #[test]
+    fn a_parallel_section_is_the_profile_carried_along_its_path() {
+        let points = bend(60.0, &[5.0; 10]);
+        let flat = Held::Parallel { normal: Vector3::z(), u: Vector3::x(), v: Vector3::y() };
+        for (what, law, ends_at) in [("as drawn", SectionLaw::default(), 1.0), ("scaled", scaled(0.5), 0.5)] {
+            let swept = Swept::under_law(square(10.0), Spine::new(points.clone()), Vector3::y(), flat, law).unwrap();
+            let length = swept.spine.length();
+            let carried = |p: Point3<f64>| {
+                points.windows(2).enumerate().any(|(i, w)| {
+                    let e = w[1] - w[0];
+                    let f = (p.z - w[0].z) / e.z;
+                    let scale = 1.0 + (ends_at - 1.0) * ((swept.spine.arc_of(i) + e.norm() * f) / length).clamp(0.0, 1.0);
+                    let r = p - (w[0] + e * f);
+                    (0.0..=1.0).contains(&f) && r.x.abs() <= 10.0 * scale && r.y.abs() <= 10.0 * scale
+                })
+            };
+            let (mut inside, mut outside) = (0, 0);
+            for i in 0..56 {
+                for j in 0..15 {
+                    for k in 0..60 {
+                        let p = Point3::new(-41.3 + i as f64, -14.1 + 2.0 * j as f64, -4.7 + k as f64);
+                        let read = swept.distance(p);
+                        if read < -1e-6 {
+                            assert!(carried(p), "{what}: {p:?} reads {read}, inside, and the carried profile does not hold it");
+                            inside += 1;
+                        } else if read > 1e-6 {
+                            assert!(!carried(p), "{what}: {p:?} reads {read}, outside, and the carried profile holds it");
+                            outside += 1;
+                        }
+                    }
+                }
+            }
+            assert!(inside > 500 && outside > 500, "{what}: {inside} points inside and {outside} out");
+        }
+    }
+
+    /// **A parallel section's path must climb through its plane on every leg.** The landing is
+    /// by height, which names one place on the path only if the path never runs back down. A
+    /// short leg running back between two joints whose own tangents still climb passed the check
+    /// on the joints, and is refused by the name that check has.
+    #[test]
+    fn a_path_that_runs_back_through_a_parallel_sections_plane_is_refused_by_name() {
+        let flat = Held::Parallel { normal: Vector3::z(), u: Vector3::x(), v: Vector3::y() };
+        let back = vec![
+            Point3::origin(),
+            Point3::new(0.0, 0.0, 10.0),
+            Point3::new(3.0, 0.0, 9.7),
+            Point3::new(3.0, 0.0, 20.0),
+        ];
+        let err = Swept::under_law(square(1.0), Spine::new(back), Vector3::y(), flat, SectionLaw::default())
+            .expect_err("a leg runs back down");
+        assert!(matches!(err, SweepError::SectionAlmostAlongThePath { .. }), "{err:?}");
+        // And the same path with that leg climbing is built.
+        let up = vec![
+            Point3::origin(),
+            Point3::new(0.0, 0.0, 10.0),
+            Point3::new(3.0, 0.0, 12.0),
+            Point3::new(3.0, 0.0, 20.0),
+        ];
+        Swept::under_law(square(1.0), Spine::new(up), Vector3::y(), flat, SectionLaw::default())
+            .expect("every leg climbs");
+    }
+
+    /// **Past a window's cap the reading claims no more room than there is.** The corner
+    /// between a cap and a wall is the hypotenuse of the two readings only where they are
+    /// square to each other, and part way along a leg they are not: the frame leans off the leg,
+    /// so the section's coordinates slide as a point moves along the path. Long legs carrying a
+    /// small section are where that shows, since the lean is large and the bend's stretch is
+    /// small: this one rose 1.025 where it was divided by 1.006.
+    #[test]
+    fn past_a_windows_cap_the_reading_claims_no_more_room_than_there_is() {
+        let mut points = vec![Point3::origin()];
+        for k in 0..5 {
+            let turn = (5.0 * k as f64).to_radians();
+            let last = *points.last().unwrap();
+            points.push(last + Vector3::new(turn.sin(), 0.0, turn.cos()) * 100.0);
+        }
+        let swept = Swept::under_law(square(5.0), Spine::new(points.clone()), Vector3::y(), Held::Square, over((0.202, 0.8)))
+            .unwrap();
+        let cap = 0.202 * swept.spine.length();
+        let (mut steepest, mut read) = (0.0f64, 0);
+        for back in 1..=8 {
+            let (leg, along) = swept.spine.segment_at(cap - 0.25 * back as f64);
+            let e = (points[leg + 1] - points[leg]).normalize();
+            let origin = points[leg] + (points[leg + 1] - points[leg]) * along;
+            let side = e.cross(&Vector3::y());
+            for degrees in (0..360).step_by(15) {
+                let phi = (degrees as f64).to_radians();
+                let dir = side * phi.cos() + Vector3::y() * phi.sin();
+                for k in 0..20 {
+                    let p = origin + dir * (5.0 + 0.1 * k as f64);
+                    if swept.distance(p) <= 0.0 {
+                        continue;
+                    }
+                    steepest = steepest.max(gradient(&swept, p, 1e-5).norm());
+                    read += 1;
+                }
+            }
+        }
+        assert!(read > 1000, "{read} readings past the cap");
+        assert!(steepest <= 1.0 + 1e-6, "past a window's cap the reading rises {steepest} a millimetre");
+    }
+    /// A section started flush with a plane tipped `degrees` off the way the path sets off:
+    /// toward the bend's own plane, or out of it.
+    fn tipped(degrees: f64, out_of_the_bend: bool) -> Held {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        if out_of_the_bend {
+            let normal = Vector3::new(0.0, sin, cos);
+            Held::Flush { normal, u: Vector3::x(), v: Vector3::new(0.0, cos, -sin) }
+        } else {
+            let normal = Vector3::new(sin, 0.0, cos);
+            Held::Flush { normal, u: Vector3::new(cos, 0.0, -sin), v: Vector3::y() }
+        }
+    }
+
+    /// **At every joint a flush section is the profile, in the plane the frame carries there.**
+    /// That is the solid, said without the landing: the profile's two axes written in the frame
+    /// where the path sets off, and carried by the frame to each joint. A point of the outline
+    /// placed so reads nought, one inside reads inside and one outside reads outside, however
+    /// far along the path from its nearest place the tilt puts it. The first landing slid the
+    /// point along its nearest place's tangent and stood a mean 1.4 mm, at most 18 mm, from
+    /// this on a 200 mm square round a bend of 185.
+    #[test]
+    fn at_every_joint_a_flush_section_is_the_profile_in_the_plane_the_frame_carries() {
+        let points = bend(60.0, &[3.0; 30]);
+        for out_of_the_bend in [false, true] {
+            for (what, law) in [("as drawn", SectionLaw::default()), ("turned", twisted(30.0))] {
+                let held = tipped(50.0, out_of_the_bend);
+                let swept = Swept::under_law(square(10.0), Spine::new(points.clone()), Vector3::y(), held, law).unwrap();
+                let length = swept.spine.length();
+                for j in 0..points.len() {
+                    let (t, n) = (swept.frame.tangents[j], swept.frame.normals[j]);
+                    let carried = Matrix3::from_columns(&[t, n, t.cross(&n)]);
+                    let (u, v) = (carried * swept.ua, carried * swept.vb);
+                    // The law turns the section in its own plane by where along the path it is.
+                    let turn = law.turn_at(swept.spine.arc_of(j) / length);
+                    let (sin, cos) = turn.sin_cos();
+                    let (u, v) = (u * cos + v * sin, v * cos - u * sin);
+                    let on = |a: f64, b: f64| points[j] + u * a + v * b;
+                    for (a, b) in [(10.0, 3.0), (-10.0, -7.0), (4.0, 10.0), (-2.0, -10.0)] {
+                        let read = swept.distance(on(a, b));
+                        assert!(read.abs() < 1e-7, "{what}, joint {j}: the outline at ({a}, {b}) reads {read}");
+                    }
+                    // Clear of the caps, which the first and last joints stand on.
+                    if j > 0 && j + 1 < points.len() {
+                        assert!(swept.distance(on(0.0, 0.0)) < -1.0, "{what}, joint {j}: the middle is inside");
+                        assert!(swept.distance(on(13.0, 0.0)) > 0.5, "{what}, joint {j}: 3 mm out is outside");
+                    }
+                }
+            }
+        }
+    }
+
+    /// **And it is one surface across every joint**, as drawn, turned or scaled: a hair either
+    /// side of a joint's own tilted plane the field reads one value. Under a twist it stepped
+    /// 1.2 mm there.
+    #[test]
+    fn a_flush_section_is_one_surface_across_every_joint_of_its_path() {
+        let points = bend(60.0, &[6.0; 14]);
+        for out_of_the_bend in [false, true] {
+            for (what, law) in [("as drawn", SectionLaw::default()), ("turned", twisted(40.0)), ("scaled", scaled(0.5))] {
+                let held = tipped(40.0, out_of_the_bend);
+                let swept = Swept::under_law(square(10.0), Spine::new(points.clone()), Vector3::y(), held, law).unwrap();
+                for (j, &joint) in points.iter().enumerate().skip(1).take(points.len() - 2) {
+                    let (across, u, v, _) =
+                        flush_axes(&swept.frame, &swept.planes, swept.ua, swept.vb, j, 0.0);
+                    for a in -6..=6 {
+                        for b in -6..=6 {
+                            let p = joint + u * (2.2 * a as f64) + v * (2.2 * b as f64);
+                            let jump = swept.distance(p + across * 1e-7) - swept.distance(p - across * 1e-7);
+                            assert!(jump.abs() < 1e-5, "{what}: across joint {j} at ({a}, {b}) the field steps by {jump}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// **A flush section's point lands in the plane it is read in, however many legs away.** A
+    /// tilted plane through a point crosses the path a reach times the tangent of the tilt from
+    /// the point's nearest place, which on a fine cut is many legs: the leg is searched for,
+    /// and on it the point is in the plane and the line from the path to it starts on the path.
+    #[test]
+    fn a_flush_sections_point_lands_in_its_plane_many_legs_from_its_nearest_place() {
+        let points = bend(80.0, &[1.0; 80]);
+        let swept = Swept::under_law(square(14.0), Spine::new(points.clone()), Vector3::y(), tipped(60.0, false), SectionLaw::default())
+            .unwrap();
+        let length = swept.spine.length();
+        let (mut read, mut furthest) = (0, 0usize);
+        for i in 0..30 {
+            for j in 0..9 {
+                for k in 0..5 {
+                    let turned = (15.0f64 + 50.0 * i as f64 / 29.0).to_radians();
+                    // No nearer the bend's axis than the planes reach: they all touch a
+                    // cylinder of 69.3 mm about it, and inside that none passes through a point.
+                    let radius = 80.0 + (j as f64 - 3.0) * 3.0;
+                    let p = Point3::new(radius * turned.cos() - 80.0, (k as f64 - 2.0) * 6.0, radius * turned.sin());
+                    let near = swept.spine.nearest(p).unwrap();
+                    let landed = swept.land_flush(p, &near);
+                    if landed.w <= 0.0 || landed.w >= length {
+                        continue;
+                    }
+                    let (leg, along) = swept.spine.segment_at(landed.w);
+                    let (plane, ..) = flush_axes(&swept.frame, &swept.planes, swept.ua, swept.vb, leg, along);
+                    let on_the_path = points[leg] + (points[leg + 1] - points[leg]) * along;
+                    assert!((p - landed.from - on_the_path).norm() < 1e-9, "the point is read from a place off the path");
+                    assert!(landed.from.dot(&plane).abs() < 1e-9, "{p:?} is {} out of its section's plane", landed.from.dot(&plane));
+                    furthest = furthest.max(leg.abs_diff(swept.spine.segment_at(near.arc).0));
+                    read += 1;
+                }
+            }
+        }
+        assert!(read > 800, "{read} points landed along the path");
+        assert!(furthest > 8, "and some of them many legs from their nearest place, or the search was not asked: {furthest}");
+    }
+
+    /// **Along a straight path a flush section is divided by one**: it is the leaning extrude,
+    /// which is exact, and its divisor is its lean over its lean.
+    #[test]
+    fn along_a_straight_path_a_flush_section_is_divided_by_one() {
+        let up = vec![Point3::origin(), Point3::new(0.0, 0.0, 40.0), Point3::new(0.0, 0.0, 100.0)];
+        for degrees in [10.0, 45.0, 70.0] {
+            let swept = Swept::under_law(square(10.0), Spine::new(up.clone()), Vector3::y(), tipped(degrees, false), SectionLaw::default())
+                .unwrap();
+            assert!((swept.stretch() - 1.0).abs() < 1e-12, "tipped {degrees} degrees: divided by {}", swept.stretch());
+        }
+    }
+
+    /// **Far from a flush section its reading still claims no more room than there is.** A
+    /// tilted plane reaches a point 33 mm from the path at 66 mm in its own plane, and the
+    /// planes' turning is multiplied by that: divided once, for the section's own reach, a lens
+    /// started flush and scaled on the way rose 1.8 a millimetre 30 mm outside itself and
+    /// claimed 0.19 mm too much. Divided where the point is, it does not.
+    #[test]
+    fn far_from_a_flush_section_its_reading_claims_no_more_room_than_there_is() {
+        let points: Vec<Point3<f64>> = (0..=48)
+            .map(|i| {
+                let turned = (30.0f64 * i as f64 / 48.0).to_radians();
+                Point3::new(300.0 * turned.cos() - 300.0, 0.0, 300.0 * turned.sin())
+            })
+            .collect();
+        let lens = Profile::new(vec![
+            Point2::new(-20.0, 0.0),
+            Point2::new(-10.0, -3.0),
+            Point2::new(0.0, -4.0),
+            Point2::new(10.0, -3.0),
+            Point2::new(20.0, 0.0),
+            Point2::new(10.0, 3.0),
+            Point2::new(0.0, 4.0),
+            Point2::new(-10.0, 3.0),
+        ])
+        .unwrap();
+        for (what, law) in [("as drawn", SectionLaw::default()), ("scaled", scaled(0.6)), ("turned", twisted(40.0))] {
+            let swept = Swept::under_law(lens.clone(), Spine::new(points.clone()), Vector3::y(), tipped(60.0, false), law)
+                .unwrap();
+            let mut probes = Vec::new();
+            for &at in &[points[4], points[24], points[44]] {
+                for i in 0..5 {
+                    for j in 0..5 {
+                        for k in 0..5 {
+                            let f = |n: i32| (n as f64 / 4.0 * 2.0 - 1.0) * 34.0;
+                            probes.push(at + Vector3::new(f(i) + 0.37, f(j) - 0.21, f(k) + 0.13));
+                        }
+                    }
+                }
+            }
+            let over = crate::overstatement(&swept, &probes, &crate::probe_directions(), 0.02, 1.3);
+            assert!(over < 0.021, "{what}: claimed {over} mm more room than there was");
+        }
+    }
+
+    /// **Beside a flush section's faces its reading is never more than the distance to its
+    /// surface**, where the divisor is worked out for how far the point can reach rather than for
+    /// the section's corner. The surface is sampled apart from the landing: a station every
+    /// twentieth of a leg, the outline placed in the plane `flush_axes` gives there and turned and
+    /// scaled as the law says, every half millimetre. Points stand off the outline along its own
+    /// normal, 12 mm out to 5 mm in, and none may read more than its distance to the nearest
+    /// sample, which is never less than its distance to the surface. The diamond round a bend of
+    /// 133, tipped thirty degrees, has its tip 15 mm short of where its planes close in, so the
+    /// corner's divisor is several times a face's. A divisor of the lean alone reads 0.38 mm more
+    /// than the distance here, which is the arm this test was checked against.
+    #[test]
+    fn beside_a_flush_sections_faces_it_reads_no_more_than_its_distance_to_the_surface() {
+        let points = bend(133.0, &[5.0; 18]);
+        // The diamond's outline every half millimetre, with its outward normal.
+        let corners = [Point2::new(-100.0, 0.0), Point2::new(0.0, -20.0), Point2::new(100.0, 0.0), Point2::new(0.0, 20.0)];
+        let mut outline: Vec<(Point2<f64>, nalgebra::Vector2<f64>)> = Vec::new();
+        for k in 0..4 {
+            let (a, b) = (corners[k], corners[(k + 1) % 4]);
+            let edge: nalgebra::Vector2<f64> = b - a;
+            let out = nalgebra::Vector2::new(edge.y, -edge.x).normalize();
+            let n = (edge.norm() / 0.5_f64).ceil() as usize;
+            outline.extend((0..n).map(|s| (a + edge * (s as f64 / n as f64), out)));
+        }
+        for (what, law) in [("as drawn", SectionLaw::default()), ("scaled", scaled(0.6)), ("turned", twisted(40.0))] {
+            let swept =
+                Swept::under_law(diamond(), Spine::new(points.clone()), Vector3::y(), tipped(30.0, false), law).unwrap();
+            let length = swept.spine.length();
+            // A station: where on the path, and the section's two axes there, turned as the law says.
+            let station = |i: usize, f: f64| {
+                let (_, u, v, _) = flush_axes(&swept.frame, &swept.planes, swept.ua, swept.vb, i, f);
+                let leg = points[i + 1] - points[i];
+                let k = (swept.spine.arc_of(i) + leg.norm() * f) / length;
+                let (sin, cos) = law.turn_at(k).sin_cos();
+                (points[i] + leg * f, u * cos + v * sin, v * cos - u * sin, law.scale_at(k))
+            };
+            let legs = points.len() - 1;
+            let mut surface: Vec<Vec<Point3<f64>>> = Vec::new();
+            for i in 0..legs {
+                let mut on_leg = Vec::new();
+                for s in 0..=20 {
+                    let (at, u, v, scale) = station(i, s as f64 / 20.0);
+                    on_leg.extend(outline.iter().map(|(q, _)| at + u * (q.x * scale) + v * (q.y * scale)));
+                }
+                surface.push(on_leg);
+            }
+            let mut worst = f64::NEG_INFINITY;
+            // Clear of the caps, which are another surface.
+            for i in 2..legs - 2 {
+                let (at, u, v, scale) = station(i, 0.5);
+                for (q, out) in outline.iter().step_by(17) {
+                    for off in [-5.0, -2.0, -0.5, 0.5, 2.0, 5.0, 12.0] {
+                        let p = at + u * (q.x * scale + out.x * off) + v * (q.y * scale + out.y * off);
+                        let near = surface[i - 2..=i + 2].iter().flatten().map(|s| (p - s).norm()).fold(f64::INFINITY, f64::min);
+                        worst = worst.max(swept.distance(p).abs() - near);
+                    }
+                }
+            }
+            assert!(worst <= 1e-6, "{what}: a point reads {worst} mm more than its distance to the surface");
+        }
+    }
+
+    /// A diamond reaching 100 mm to either side and 20 up and down.
+    fn diamond() -> Profile {
+        Profile::new(vec![
+            Point2::new(-100.0, 0.0),
+            Point2::new(0.0, -20.0),
+            Point2::new(100.0, 0.0),
+            Point2::new(0.0, 20.0),
+        ])
+        .unwrap()
+    }
+
+    /// Where a line sets off from, and which way.
+    type Line = (Point3<f64>, Vector3<f64>);
+
+    /// A flush section whose tip stands 15 mm, in its own plane, short of where its planes
+    /// close in, and lines setting off from just outside that tip and running out across
+    /// there. Round a bend of 133 a section tipped thirty degrees in the bend's plane has
+    /// planes that all touch one cylinder about the bend's axis, and neighbours cross each
+    /// other 115 mm from the path.
+    fn across_where_the_planes_close_in() -> (Swept, Vec<Line>) {
+        let points = bend(133.0, &[5.0; 18]);
+        let swept =
+            Swept::under_law(diamond(), Spine::new(points.clone()), Vector3::y(), tipped(30.0, false), SectionLaw::default())
+                .unwrap();
+        assert!(swept.leaning.is_some(), "the section has room, so it is divided as a flush section is");
+        let axis = Point3::new(-133.0, 0.0, 0.0);
+        let mut lines = Vec::new();
+        for j in [5, 8, 9, 12] {
+            let (m, u, v, _) = flush_axes(&swept.frame, &swept.planes, swept.ua, swept.vb, j, 0.0);
+            let out = if (axis - points[j]).dot(&u) > 0.0 { u } else { -u };
+            for along in [-1.0, -0.4, 0.0, 0.4, 1.0] {
+                for up in [0.0, 0.3] {
+                    lines.push((points[j] + out * 100.5, (out + m * along + v * up).normalize()));
+                }
+            }
+        }
+        (swept, lines)
+    }
+
+    /// **Past where a flush section's planes close in, its reading does not jump.** Out there
+    /// no plane of the section passes through a point from nearby along the path, and the
+    /// landing went on to the next plane that did, eight legs further: a 200 mm square round a
+    /// bend read 5.8 mm with 4 mm of room, 4 mm outside its own corner, and stepped from 1.3 to
+    /// 5.8 in a tenth of a millimetre. A point there lands where it comes nearest a plane,
+    /// which is where the two planes through it met as it left.
+    #[test]
+    fn past_where_a_flush_sections_planes_close_in_its_reading_does_not_jump() {
+        let (swept, lines) = across_where_the_planes_close_in();
+        let step = 0.02;
+        let mut left_its_planes = 0;
+        for (from, dir) in lines {
+            let mut before = swept.distance(from);
+            assert!(before > 0.0, "the line sets off outside the solid, reading {before}");
+            for k in 1..=1000 {
+                let out = step * k as f64;
+                let read = swept.distance(from + dir * out);
+                assert!(
+                    (read - before).abs() < 2.5 * step,
+                    "{out} mm out along {dir:?} the reading steps from {before} to {read}"
+                );
+                before = read;
+            }
+            // And the line did leave them: at its far end the point is off the plane it is
+            // read in, or the test asked nothing.
+            let end = from + dir * (step * 1000.0);
+            let landed = swept.land_flush(end, &swept.spine.nearest(end).unwrap());
+            let (leg, along) = swept.spine.segment_at(landed.w);
+            let (plane, ..) = flush_axes(&swept.frame, &swept.planes, swept.ua, swept.vb, leg, along);
+            if landed.from.dot(&plane).abs() > 1e-6 {
+                left_its_planes += 1;
+            }
+        }
+        assert!(left_its_planes >= 10, "{left_its_planes} lines ran out past the planes");
+    }
+
+    /// **And out there it still claims no more room than there is**, marched from every
+    /// millimetre of those lines toward the solid and across it.
+    #[test]
+    fn near_where_a_flush_sections_planes_close_in_it_claims_no_more_room_than_there_is() {
+        let (swept, lines) = across_where_the_planes_close_in();
+        let mut worst = 0.0f64;
+        for (from, dir) in lines {
+            let probes: Vec<Point3<f64>> = (0..=20).map(|k| from + dir * k as f64).collect();
+            let mut directions = crate::probe_directions();
+            let (plane, u, ..) = flush_axes(&swept.frame, &swept.planes, swept.ua, swept.vb, 9, 0.0);
+            directions.extend([-dir, plane, -plane, u, -u, -dir + plane * 0.5, -dir - plane * 0.5]);
+            worst = worst.max(crate::overstatement(&swept, &probes, &directions, 0.02, 1.3));
+        }
+        assert!(worst < 0.021, "claimed {worst} mm more room than there was");
+    }
+
+    /// **A flush section wider than where its planes close in is refused by name, and one that
+    /// fits is not.** Round a bend of 133 a section tipped thirty degrees in the bend's plane
+    /// has planes that cross one another some 112 mm from the path as it is cut here. A diamond
+    /// reaching 100 goes round; one reaching 125 is refused, with both numbers in what is said,
+    /// and held square to the path the same diamond goes round, since the bend is wider than it.
+    #[test]
+    fn a_flush_section_wider_than_where_its_planes_close_in_is_refused_by_name() {
+        let points = bend(133.0, &[5.0; 18]);
+        let made = |section: Profile, held: Held| {
+            Swept::under_law(section, Spine::new(points.clone()), Vector3::y(), held, SectionLaw::default())
+        };
+        let wider = || {
+            Profile::new(vec![
+                Point2::new(-125.0, 0.0),
+                Point2::new(0.0, -20.0),
+                Point2::new(125.0, 0.0),
+                Point2::new(0.0, 20.0),
+            ])
+            .unwrap()
+        };
+        assert!(made(diamond(), tipped(30.0, false)).is_ok(), "a diamond reaching 100 mm fits");
+        match made(wider(), tipped(30.0, false)) {
+            Err(SweepError::FlushSectionFoldsThroughItself { reach, closes }) => {
+                assert!((reach - 125.0).abs() < 1e-9, "its tip reaches {reach}");
+                assert!((105.0..120.0).contains(&closes), "its planes close in {closes} mm out");
+                let said = SweepError::FlushSectionFoldsThroughItself { reach, closes }.to_string();
+                assert!(said.contains("125.00") && said.contains(&format!("{closes:.2}")), "{said}");
+            }
+            other => panic!("expected the fold to be refused by name, got {:?}", other.map(|_| ())),
+        }
+        assert!(made(wider(), Held::Square).is_ok(), "held square, the same diamond goes round");
+    }
+
+    /// **And so is one carried round a corner with a short leg beside it**, which is what the
+    /// refusal costs: the planes' turn is read within each leg, a corner turns them half its
+    /// angle over the leg beside it, and where that leg is a millimetre long they cross a few
+    /// millimetres out. Held square, the same section along the same path is built.
+    #[test]
+    fn a_flush_section_round_a_corner_beside_a_short_leg_is_refused_and_a_square_one_is_not() {
+        let mut points = vec![Point3::origin(), Point3::new(0.0, 0.0, 40.0)];
+        let mut heading = 30.0f64;
+        for _ in 0..20 {
+            let (sin, cos) = heading.to_radians().sin_cos();
+            let last = *points.last().unwrap();
+            points.push(last + Vector3::new(-sin, 0.0, cos));
+            heading += 3.0;
+        }
+        let made = |held: Held| {
+            Swept::under_law(square(10.0), Spine::new(points.clone()), Vector3::y(), held, SectionLaw::default())
+        };
+        match made(tipped(30.0, true)) {
+            Err(SweepError::FlushSectionFoldsThroughItself { reach, closes }) => {
+                assert!(closes < reach && closes < 5.0, "its planes close in {closes} mm out, inside {reach}");
+            }
+            other => panic!("expected the fold to be refused by name, got {:?}", other.map(|_| ())),
+        }
+        assert!(made(Held::Square).is_ok(), "held square it is built");
+    }
+}
+/// The section read from a cubic through the walk's joints rather than from its legs
+/// ([`leg_bulge`]): where the walk's corners go, what stays a corner, and what the bounds owe it.
+#[cfg(test)]
+mod cubic_tests {
+    use super::*;
+    use crate::Profile;
+    use fieldform_scene::{Curve, CurveId};
+    use nalgebra::Point2;
+
+    fn square(half: f64) -> Profile {
+        Profile::new(vec![
+            Point2::new(-half, -half),
+            Point2::new(half, -half),
+            Point2::new(half, half),
+            Point2::new(-half, half),
+        ])
+        .unwrap()
+    }
+
+    /// A quarter circle of radius 40 in the XY plane, exact: a rational quadratic.
+    fn quarter_arc() -> Curve {
+        Curve::new(
+            CurveId::new(),
+            "quarter arc",
+            2,
+            vec![Point3::new(40.0, 0.0, 0.0), Point3::new(40.0, 40.0, 0.0), Point3::new(0.0, 40.0, 0.0)],
+            vec![1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            false,
+        )
+        .unwrap()
+    }
+
+    /// The four ways a section is held, along the quarter arc, whose start tangent is `+y`.
+    fn holds() -> Vec<(&'static str, Held, SectionLaw)> {
+        let tip = 20f64.to_radians();
+        let normal = Vector3::y() * tip.cos() - Vector3::x() * tip.sin();
+        let u = Vector3::z();
+        let across = (Vector3::y() - Vector3::x()).normalize();
+        vec![
+            ("held square", Held::Square, SectionLaw::default()),
+            ("held square in a window", Held::Square, SectionLaw { window: (0.05, 0.95), ..SectionLaw::default() }),
+            ("started flush, tipped", Held::Flush { normal, u, v: normal.cross(&u) }, SectionLaw::default()),
+            // Tipped half way between the two ends' tangents, which the path then crosses at
+            // forty-five degrees at either end.
+            (
+                "held parallel",
+                Held::Parallel { normal: across, u, v: across.cross(&u) },
+                SectionLaw::default(),
+            ),
+        ]
+    }
+
+    /// Where along `from + t dir`, `t` in `[lo, hi]`, the field crosses nought: halved to a
+    /// hundred-thousandth of a millimetre.
+    fn crossing(field: &Swept, from: Point3<f64>, dir: Vector3<f64>, lo: f64, hi: f64) -> f64 {
+        let (mut lo, mut hi) = (lo, hi);
+        let inside = field.distance(from + dir * lo) < 0.0;
+        assert!(inside != (field.distance(from + dir * hi) < 0.0), "no crossing from {from:?} along {dir:?}");
+        while hi - lo > 1e-5 {
+            let mid = 0.5 * (lo + hi);
+            if (field.distance(from + dir * mid) < 0.0) == inside {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    }
+
+    /// **Read from a coarse walk's cubic, a sweep stands where a fine walk puts it.** The quarter
+    /// arc walked to half a millimetre is cut into legs eleven degrees apart, and a section read
+    /// from the legs stands up to a third of a millimetre off where a walk ten thousand times
+    /// finer puts it; read from the cubic through the joints, within a hundredth -- for every
+    /// way a section is held, on its outer wall, its inner and its face across the arc's plane.
+    #[test]
+    fn read_from_a_coarse_walks_cubic_a_sweep_stands_where_a_fine_walk_puts_it() {
+        let arc = quarter_arc();
+        let coarse = Spine::of_curve(&arc, 0.5);
+        assert!(coarse.points().len() < 10, "a coarse walk: {} points", coarse.points().len());
+        let legs = Spine::new(coarse.points().to_vec());
+        let fine = Spine::of_curve(&arc, 5e-5);
+        // Between the second joint and the last but one: the first and last legs take their
+        // direction from the leg and not from the curve, read from the legs or the cubic alike.
+        let joints: Vec<f64> = coarse.points().iter().map(|p| p.y.atan2(p.x)).collect();
+        let (from, to) = (joints[2], joints[joints.len() - 3]);
+        for (what, held, law) in holds() {
+            let build = |spine: &Spine| {
+                Swept::under_law(square(4.0), spine.clone(), Vector3::z(), held, law)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"))
+            };
+            let (cubic, chord, truth) = (build(&coarse), build(&legs), build(&fine));
+            let (mut off_cubic, mut off_chord) = (0.0f64, 0.0f64);
+            for k in 0..=90 {
+                let a = from + (to - from) * k as f64 / 90.0;
+                let out = Vector3::new(a.cos(), a.sin(), 0.0);
+                let on_arc = Point3::from(out * 40.0);
+                // Out through each wall across the arc, and up through the face over it.
+                for (from, dir, lo, hi) in [
+                    (on_arc, out, 1.0, 9.0),
+                    (on_arc, -out, 1.0, 9.0),
+                    (on_arc, Vector3::z(), 1.0, 9.0),
+                ] {
+                    let at = crossing(&truth, from, dir, lo, hi);
+                    off_cubic = off_cubic.max((crossing(&cubic, from, dir, lo, hi) - at).abs());
+                    off_chord = off_chord.max((crossing(&chord, from, dir, lo, hi) - at).abs());
+                }
+            }
+            assert!(off_chord > 0.1, "{what}: the legs alone stand {off_chord} off, which is the walk's to show");
+            // A section started flush takes its tilt against the walk's first leg, which on a
+            // walk this coarse leans five degrees off the curve's own start and moves its walls
+            // a tenth of a millimetre all the way along: the walk's, not the cubic's, and the
+            // same read from the legs.
+            let allowed = if matches!(held, Held::Flush { .. }) { 0.5 * off_chord } else { 0.01 };
+            assert!(off_cubic < allowed, "{what}: read from the cubic it stands {off_cubic} off (the legs {off_chord})");
+        }
+    }
+
+    /// **Its walls face the way the curve's would, through the walk's joints as along its legs.**
+    /// Read from the legs, a wall is flat along each and turns a joint's eleven degrees round
+    /// it, so it faces up to six degrees away from where a fine walk's faces, which on a mirror
+    /// finish is a stripe a leg. Read from the cubic, a section landed on the plane through the
+    /// point faces within a fifth of a degree of it. Two strays remain and are each a sixth of
+    /// the legs' or less, here where the joints are eleven degrees: the first landing slides a
+    /// point from a joint along the joint's tangent, so a plain sweep's wall is flat across the
+    /// joint's own wedge; and a flush section carries the tilt it met at the walk's first leg.
+    /// Away from the first and last legs, which take their direction from the leg and not from
+    /// the curve.
+    #[test]
+    fn a_sweeps_walls_face_the_way_the_curves_would_through_the_joints_of_its_walk() {
+        let arc = quarter_arc();
+        let coarse = Spine::of_curve(&arc, 0.5);
+        let fine = Spine::of_curve(&arc, 5e-5);
+        let inner: Vec<f64> = coarse.points().iter().map(|p| p.y.atan2(p.x)).collect();
+        let (from, to) = (inner[2], inner[inner.len() - 3]);
+        let normal = |field: &Swept, a: f64| {
+            let out = Vector3::new(a.cos(), a.sin(), 0.0);
+            let p = Point3::from(out * crossing(field, Point3::origin(), out, 41.0, 48.0));
+            let h = 1e-4;
+            let g = |d: Vector3<f64>| field.distance(p + d * h) - field.distance(p - d * h);
+            Vector3::new(g(Vector3::x()), g(Vector3::y()), g(Vector3::z()))
+        };
+        for (what, held, law) in holds() {
+            let build = |spine: &Spine| Swept::under_law(square(4.0), spine.clone(), Vector3::z(), held, law).unwrap();
+            let (cubic, legs, truth) = (build(&coarse), build(&Spine::new(coarse.points().to_vec())), build(&fine));
+            let (mut off_cubic, mut off_legs) = (0.0f64, 0.0f64);
+            for k in 0..=200 {
+                let a = from + (to - from) * k as f64 / 200.0;
+                let t = normal(&truth, a);
+                off_cubic = off_cubic.max(normal(&cubic, a).angle(&t).to_degrees());
+                off_legs = off_legs.max(normal(&legs, a).angle(&t).to_degrees());
+            }
+            assert!(off_legs > 3.0, "{what}: read from the legs the wall strays {off_legs} degrees");
+            let allowed = match (held, law.is_plain()) {
+                (Held::Square, true) | (Held::Flush { .. }, _) => off_legs / 6.0,
+                _ => 0.2,
+            };
+            assert!(off_cubic < allowed, "{what}: read from the cubic the wall strays {off_cubic} degrees (the legs {off_legs})");
+        }
+    }
+
+    /// **A curve's own corners stay corners.** Along a polyline every joint is one, so the cubic
+    /// is the legs themselves and the sweep is the one it was, to the last bit -- a cubic through
+    /// a hexagon's corners stood 38 mm off them.
+    #[test]
+    fn along_a_polyline_a_sweep_is_read_from_its_legs_exactly() {
+        let path = Curve::polyline(
+            CurveId::new(),
+            "bent",
+            // Starting along +y as the arc does, and turning toward -x, so the same holds apply.
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 40.0, 0.0), Point3::new(-20.0, 70.0, 0.0), Point3::new(-20.0, 100.0, 10.0)],
+            false,
+        )
+        .unwrap();
+        let walked = Spine::of_curve(&path, 0.1);
+        let legs = Spine::new(walked.points().to_vec());
+        for (what, held, law) in holds() {
+            let a = Swept::under_law(square(3.0), walked.clone(), Vector3::z(), held, law).unwrap();
+            let b = Swept::under_law(square(3.0), legs.clone(), Vector3::z(), held, law).unwrap();
+            for x in -8..=2 {
+                for y in -2..=20 {
+                    for z in -2..=4 {
+                        let p = Point3::new(x as f64 * 5.0, y as f64 * 5.0, z as f64 * 3.0);
+                        assert_eq!(a.distance(p).to_bits(), b.distance(p).to_bits(), "{what} at {p:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// **On a coarse walk of a curve a sweep still never claims more room than there is.** The
+    /// cubic stands off the legs by up to a third of a millimetre here, and every bound by the
+    /// distance from the legs -- the tube, a flush section's search and its hold on the path --
+    /// lengthens the reach by that much ([`walk_bulge`]); held to the bare reach they would
+    /// claim the cubic's bulge as room.
+    #[test]
+    fn on_a_coarse_walk_of_a_curve_a_sweep_never_overstates_the_room_before_its_surface() {
+        let arc = quarter_arc();
+        let coarse = Spine::of_curve(&arc, 0.5);
+        let mut points = Vec::new();
+        for k in 0..=24 {
+            let a = (-10.0 + 110.0 * k as f64 / 24.0).to_radians();
+            for r in [34.0, 35.5, 44.5, 46.0, 50.0] {
+                for z in [-5.0, -2.0, 0.0, 2.0, 5.0] {
+                    points.push(Point3::new(r * a.cos(), r * a.sin(), z));
+                }
+            }
+        }
+        for (what, held, law) in holds() {
+            let swept = Swept::under_law(square(4.0), coarse.clone(), Vector3::z(), held, law)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert!(swept.bulge > 0.1, "{what}: a walk this coarse bulges, {}", swept.bulge);
+            let over = crate::overstatement(&swept, &points, &crate::probe_directions(), 0.05, 1.2);
+            assert!(over < 1e-9, "{what}: claimed {over} mm more room than there was");
+            // And just outside the section's corners on the outside of the bend, walking back
+            // toward them: the corners are where the cubic carries the solid furthest from the
+            // legs, so they are where a bound by that distance less the bare reach would claim
+            // the bulge as room.
+            let mut worst = 0.0f64;
+            for k in 0..=400 {
+                let a = (5.0 + 80.0 * k as f64 / 400.0).to_radians();
+                let out = Vector3::new(a.cos(), a.sin(), 0.0);
+                for up in [-1.0, 1.0] {
+                    for past in [0.05, 0.2, 0.5] {
+                        let p = Point3::from(out * (44.0 + past) + Vector3::z() * up * (4.0 + past));
+                        let back = -(out + Vector3::z() * up).normalize();
+                        let claimed = swept.distance(p);
+                        let mut t = 0.0;
+                        while t < claimed * 1.2 {
+                            if swept.distance(p + back * t) <= 0.0 {
+                                worst = worst.max(claimed - t);
+                                break;
+                            }
+                            t += 0.002;
+                        }
+                    }
+                }
+            }
+            assert!(worst < 1e-9, "{what}: beside a corner it claimed {worst} mm more room than there was");
+        }
     }
 }

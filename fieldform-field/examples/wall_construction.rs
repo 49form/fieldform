@@ -2,7 +2,7 @@
 // Copyright (c) 2026 49form
 //! Two ways to give a curve a thickness, measured against the one contract both owe.
 //!
-//! `outline-wall-spec.md` §3 describes a wall in **tube coordinates**, the sweep's construction
+//! The outline wall spec §3 describes a wall in **tube coordinates**, the sweep's construction
 //! one dimension down: find the nearest point of the curve, read a lateral coordinate and an
 //! arc length there, treat the wall as a rectangle in those two, divide by the worst stretch
 //! `1 / (1 − κ·r)` and refuse past `κ·r = 1`. `fieldform_field::Wall` is built from **fibres**
@@ -36,7 +36,7 @@
 //! hypotenuse, the way `Swept` takes it. The curvature is read only on the side the wall lies.
 //! And at a joint the lateral coordinate is the distance from the joint, signed by side —
 //! rather than a projection onto the mean of the two normals, which is what a sweep's frame
-//! does and what leaves the seam `sweep-spec.md` §9 records. Pass `seam` to see that reading.
+//! does and what leaves the seam the sweep spec §9 records. Pass `seam` to see that reading.
 //!
 //! Run with:
 //! `cargo run -p fieldform-field --example wall_construction`

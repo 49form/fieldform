@@ -11,7 +11,7 @@
 //!
 //! # Two tiers, and what each spends its budget on
 //!
-//! `shading-spec.md` §9: while anything is moving — the camera, a slider, a cage — the frame is
+//! The shading spec §9: while anything is moving — the camera, a slider, a cage — the frame is
 //! traced at a reduced size with no occlusion or shadows, so it keeps up. Once the input has
 //! been quiet for [`SETTLE_AFTER`], the frame is traced at the viewport's own size with
 //! occlusion and shadows on, and then traced again a handful of times with the rays nudged by a
@@ -25,7 +25,7 @@
 //!
 //! **A still goes up in bands.** Each jittered frame is several submissions of a band of rows,
 //! sized so that none costs more than [`BAND_BUDGET_MS`] by the last measurement
-//! (`performance-stability-loop-spec.md` S2): a card that cannot preempt a compute dispatch
+//! (the performance stability loop spec S2): a card that cannot preempt a compute dispatch
 //! is reset by Windows when one packet runs past about two seconds, and a heavy still on a
 //! Quadro M4000 did exactly that. Bands also make input between them cancel the rest, and the
 //! draft's picture stays up until the still's first whole frame is in.
@@ -43,7 +43,7 @@ use eframe::egui;
 use eframe::egui_wgpu;
 use fieldform_field::{CageField, MeshField};
 use fieldform_gpu::{
-    halton_jitter, BakedLeaf, Camera, Draft, EnvironmentChoice, EnvironmentMaps, Look,
+    halton_jitter, BakedLeaf, Camera, EnvironmentChoice, EnvironmentMaps, Look,
     Occlusion, Reflections, Renderer, ShaderProgram, ShadingResources, SubmissionCost,
     SubmissionTicket,
 };
@@ -688,8 +688,11 @@ pub struct View<'a> {
     /// The room the part sits in. A view setting like the section: it changes what is seen and
     /// nothing about the part, and two views of one document may light it differently.
     pub environment: EnvironmentChoice,
-    /// A draft-angle read laid over the shading, or none. A view tool, like the section.
-    pub draft: Option<Draft>,
+    /// The bodies painted with a surface read in place of their light -- isophotes, highlight
+    /// lines, a curvature map -- or tinted over it by a draft read, by their place among the
+    /// bodies drawn. Document blocks, so a
+    /// saved image paints them too; the line width is the frame's to set.
+    pub paints: Vec<fieldform_gpu::BodyPaint>,
     /// Longest edge a settled frame is drawn at, in pixels — what `Display quality`
     /// asks for. Zero means the viewport's own size, up to `STILL_PIXELS`.
     ///
@@ -728,7 +731,7 @@ struct ViewKey {
     reflections: bool,
     exact_finish: bool,
     environment: EnvironmentChoice,
-    draft: Option<Draft>,
+    paints: Vec<fieldform_gpu::BodyPaint>,
     max_pixels: u32,
     interactive_pixels: u32,
     /// In the key so that choosing a quality restarts the still at the new count, rather than
@@ -765,7 +768,7 @@ impl ViewKey {
             reflections,
             exact_finish,
             environment,
-            draft,
+            ref paints,
             max_pixels,
             interactive_pixels,
             still_frames,
@@ -784,7 +787,7 @@ impl ViewKey {
             reflections,
             exact_finish,
             environment,
-            draft,
+            paints: paints.clone(),
             max_pixels,
             interactive_pixels,
             still_frames,
@@ -896,7 +899,7 @@ pub struct RebuildCost {
     ///
     /// **On the line beside the time, because the time alone cannot be acted on** (plan step 13).
     /// The driver's compile is a power of about 2 to 2.5 in the inlined size of one entry point
-    /// (`union-compile-8fa06b7.md`), so a slow rebuild is a question about the graph — and
+    /// (the union compile note), so a slow rebuild is a question about the graph — and
     /// `shader_size_cost` puts the limit at 200 bodies or 400 stacked ops on the A500. A person
     /// reading "pipeline 8148" learns nothing; reading it beside "273 KB, 200 bodies" they know
     /// which way to go.
@@ -1313,7 +1316,7 @@ const TILE_ROWS: u32 = 8;
 ///
 /// **So every band after the first starts on a tile row.** The march's workgroup is 8 × 8, and a
 /// band whose first row is not a multiple of 8 puts one workgroup across two tile rows, where the
-/// per-tile body mask has to take the conservative AND of both (`tile-mask-design-01941c5.md`
+/// per-tile body mask has to take the conservative AND of both (the tile mask design note
 /// Fault 1). That is still correct -- the renderer must be, for any band, since this is not its
 /// only caller -- but it culls less, and rounding here makes the AND a no-op in the application.
 /// At most seven rows over the budget, against a band of dozens.

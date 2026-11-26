@@ -31,6 +31,8 @@ pub(crate) struct CreaseIndex {
 /// Creases asked of edges the mesh does not have.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreaseError {
+    /// Every offending pair, in the order it was asked and as it was written: a pair that is not
+    /// an edge, a vertex the mesh does not have, or a vertex paired with itself.
     pub missing: Vec<(VertexId, VertexId)>,
 }
 

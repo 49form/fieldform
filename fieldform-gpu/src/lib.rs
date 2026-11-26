@@ -43,16 +43,18 @@ pub use codegen::{
 // receives is one it should be able to name, which only the root can promise once these modules
 // are private.
 pub use environment::{
-    BakeSettings, CubeLevel, Environment, EnvironmentChoice, EnvironmentMaps, Panel, Studio,
+    BakeSettings, CubeLevel, ElevationTable, Environment, EnvironmentChoice, EnvironmentMaps, Panel,
+    Studio,
 };
 pub use render::{
     BuildCost,
     bake_resolution_limit, compiled_source, required_limits, timing_features, Camera, Hit,
-    ImageTile, Occlusion, PipelineShelf, ReflectedLobe, Reflections, RenderError, Renderer,
+    ImageTile, Occlusion, PipelineShelf, ReflectedLobe, Reflections, RenderError, Renderer, RendererBytes,
     Sections, SkipGridReading,
     TileMaskReading, MAX_SECTIONS,
 };
 pub use shading::{
-    halton_jitter, DisplayImage, DisplayImageF32, Draft, Light, Look, PresentFormat,
+    halton_jitter, DisplayImage, DisplayImageF32, BodyPaint, CurvatureColour, Draft, Highlights, Isophotes, Light, Look, Paint,
+    PresentFormat,
     ShadingResources, SubmissionCost, SubmissionTicket,
 };

@@ -16,3 +16,6 @@ serde.workspace = true
 # file's own representation of something it cannot interpret, and the file is JSON.
 serde_json.workspace = true
 thiserror.workspace = true
+
+[lints]
+workspace = true

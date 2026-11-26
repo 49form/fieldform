@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! The `fieldform://` resources (`mcp-server-spec.md` §5.12): read-only text a model can pull in.
+//! The `fieldform://` resources (the MCP server spec §5.12): read-only text a model can pull in.
 //!
 //! **Three are fixed at build time and one is the document.** The guide and the examples are files
 //! in the source tree, so what a model reads is what the repository carries; the reference is the

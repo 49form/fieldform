@@ -9,7 +9,7 @@
 //! narrow band, not a buffer walked per reading -- so a fan of extrudes at the same counts
 //! answers it. They cost the same, so it is not the walk.
 //!
-//! **What it is, established elsewhere and not by this file:** `union-compile-8fa06b7.md` on the
+//! **What it is, established elsewhere and not by this file:** the union compile note on the
 //! compile-and-cull branch instruments the stages and finds the driver inlines the whole
 //! composition into `march` six times over -- `field` at five call sites plus `field_normal` --
 //! so sixteen pipes become 30 319 inlined lines and 564 loop headers in one function, and the

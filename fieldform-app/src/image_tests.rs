@@ -68,6 +68,9 @@ fn a_snap_with_no_quality_is_the_viewports_own_picture_as_it_always_was() {
     let dir = scratch("displayed");
     let said = snap(&mut app, &format!("snap file={}", path_arg(&dir, "ref.png")));
     assert!(wrote(&said), "{said:?}");
+    // The line answers for itself before the file lands, rather than with "view.snap ran".
+    assert!(said.iter().find(|(_, t)| !t.starts_with("> ")).is_some_and(|(ok, t)| *ok && t.starts_with("Drawing ref.png")), "{said:?}");
+    assert!(!said.iter().any(|(_, t)| t.ends_with(" ran")), "{said:?}");
     let img = load(&dir.join("ref.png"));
     assert_eq!((img.width(), img.height()), app.viewport_pixels(), "the window's size is its size");
     let refused = snap(&mut app, &format!("snap file={} size=100", path_arg(&dir, "x.png")));
@@ -75,6 +78,108 @@ fn a_snap_with_no_quality_is_the_viewports_own_picture_as_it_always_was() {
     assert!(!dir.join("x.png").exists());
     let unknown = snap(&mut app, &format!("snap file={} sharpness=9", path_arg(&dir, "y.png")));
     assert!(unknown.iter().any(|(ok, t)| !ok && t.contains("doesn't read")), "{unknown:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Tessellates `target` and runs frames until its mesh is on show.
+fn mesh_on_show(app: &mut App, target: &str) {
+    app.outputs.memory_override = Some(1 << 30);
+    app.run_command(&format!("tessellate target={target} detail=coarse"));
+    let started = std::time::Instant::now();
+    while app.outputs.showing.is_empty() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(120), "the mesh never came on show");
+        frame(app, Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// How much of a transparent picture is covered, and where the cover's middle is.
+fn coverage(img: &image::RgbaImage) -> (f64, f64, f64) {
+    let (mut sum, mut x, mut y) = (0.0, 0.0, 0.0);
+    for (px, py, p) in img.enumerate_pixels() {
+        let a = f64::from(p.0[3]) / 255.0;
+        sum += a;
+        x += a * f64::from(px);
+        y += a * f64::from(py);
+    }
+    (sum, x / sum.max(1e-9), y / sum.max(1e-9))
+}
+
+/// **A picture of a part wholly on show as triangles is a picture of the triangles**, at once:
+/// the trace has nothing to draw, so no still will settle, and the picture used to wait twenty
+/// seconds for one and fail. Now it is the triangles over the backdrop, framed as the field
+/// is -- the same cover, in the same place, as the picture of the sphere they mesh -- and the
+/// viewport says nothing is wrong, since nothing is: a warning there stopped the script.
+#[test]
+fn a_picture_of_a_part_wholly_on_show_as_triangles_is_the_triangles() {
+    let Some(mut app) = sphere_app() else { return };
+    let dir = scratch("wholly-triangles");
+    let traced = snap(&mut app, &format!("snap file={} quality=still width=300 height=200 bg=transparent", path_arg(&dir, "field.png")));
+    assert!(wrote(&traced), "{traced:?}");
+    let before = app.console.log.len();
+    mesh_on_show(&mut app, "ball");
+    for _ in 0..3 {
+        frame(&mut app, Vec::new());
+    }
+    assert!(app.traces_only_triangles());
+    let said: Vec<_> = app.console.log.iter().skip(before).filter(|l| !l.ok).map(|l| l.text.clone()).collect();
+    assert!(said.is_empty(), "nothing is wrong with a part shown as its triangles: {said:?}");
+
+    let asked = std::time::Instant::now();
+    let meshed = snap(&mut app, &format!("snap file={} quality=still width=300 height=200 bg=transparent", path_arg(&dir, "mesh.png")));
+    assert!(wrote(&meshed), "{meshed:?}");
+    assert!(asked.elapsed() < std::time::Duration::from_secs(10), "made at once, not after the wait");
+    let (field, mesh) = (coverage(&load(&dir.join("field.png"))), coverage(&load(&dir.join("mesh.png"))));
+    // A coarse mesh is a little inside the sphere it samples; a framing error moves the middle.
+    assert!((mesh.0 / field.0 - 1.0).abs() < 0.05, "cover {:.0} against the field's {:.0}", mesh.0, field.0);
+    assert!((mesh.1 - field.1).abs() < 1.0 && (mesh.2 - field.2).abs() < 1.0, "middle {mesh:?} against {field:?}");
+    let centre = *load(&dir.join("mesh.png")).get_pixel(150, 100);
+    assert_eq!(centre.0[3], 255, "the middle is covered: {centre:?}");
+    assert!(centre.0[2] >= centre.0[0], "the mesh's own blue-grey: {centre:?}");
+
+    // The viewport's own picture too, the size its still would be.
+    let shown = snap(&mut app, &format!("snap file={}", path_arg(&dir, "shown.png")));
+    assert!(wrote(&shown), "{shown:?}");
+    let img = load(&dir.join("shown.png"));
+    assert_eq!((img.width(), img.height()), app.viewport_pixels());
+    let fill = app.egui_ctx.global_style().visuals.panel_fill;
+    let (w, h) = (img.width(), img.height());
+    assert_ne!(img.get_pixel(w / 2, h / 2).0[..3], [fill.r(), fill.g(), fill.b()], "the triangles are in the middle");
+    assert_eq!(img.get_pixel(0, 0).0[..3], [fill.r(), fill.g(), fill.b()], "the viewport's backdrop at the corner");
+
+    // With the mesh's eye off the body is traced again and the picture is the field's.
+    let id = app.doc.tessellations[0].id;
+    app.outputs.hidden.insert(id);
+    while !app.outputs.showing.is_empty() {
+        frame(&mut app, Vec::new());
+    }
+    let again = snap(&mut app, &format!("snap file={}", path_arg(&dir, "again.png")));
+    assert!(wrote(&again), "{again:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **Beside a traced body, a mesh on show is laid over the trace**: the picture holds both, the
+/// field where it is traced and the triangles where they stand in for a body, and covers what
+/// the picture of both traced covers.
+#[test]
+fn a_picture_beside_a_mesh_on_show_holds_the_trace_and_the_triangles() {
+    let Some(mut app) = sphere_app() else { return };
+    app.run_command("cube size=12,12,12 centre=24,0,0 'box'");
+    app.run_command("frameall");
+    for _ in 0..3 {
+        frame(&mut app, Vec::new());
+    }
+    let dir = scratch("beside-a-mesh");
+    let line = |name: &str| format!("snap file={} quality=still width=360 height=200 bg=transparent", path_arg(&dir, name));
+    let both = snap(&mut app, &line("both.png"));
+    assert!(wrote(&both), "{both:?}");
+    mesh_on_show(&mut app, "ball");
+    assert!(!app.traces_only_triangles(), "the box is still traced");
+    let laid = snap(&mut app, &line("laid.png"));
+    assert!(wrote(&laid), "{laid:?}");
+    let (traced, mixed) = (coverage(&load(&dir.join("both.png"))), coverage(&load(&dir.join("laid.png"))));
+    assert!((mixed.0 / traced.0 - 1.0).abs() < 0.05, "cover {:.0} against {:.0}", mixed.0, traced.0);
+    assert!((mixed.1 - traced.1).abs() < 1.5 && (mixed.2 - traced.2).abs() < 1.5, "middle {mixed:?} against {traced:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

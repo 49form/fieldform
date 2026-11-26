@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) 2026 49form
 //! What published sources say a lattice's stiffness and strength are, against its relative
-//! density. Backlog item 94; `lattice-qualification-spec.md` §9, and the rulings in §9.1.
+//! density. Backlog item 94; the lattice qualification spec §9, and the rulings in §9.1.
 //!
 //! **A lookup, not analysis, and never material data.** Every number here is a literature fit,
 //! `E*/E_s` or `σ*/σ_s` against `ρ`, compiled in with its citation, the kind of data behind it, the
@@ -39,7 +39,9 @@ pub use rows::{EXCLUDED, ROWS};
 /// Stiffness or strength: the two questions a reading answers.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PropertyClass {
+    /// Stiffness, `E*/E_s`.
     Modulus,
+    /// Strength, `σ*/σ_s`, by whichever definition the source used.
     Strength,
 }
 
@@ -84,38 +86,77 @@ pub enum LoadDirection {
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Fit {
     /// `c·ρⁿ`.
-    Power { c: f64, n: f64 },
+    Power {
+        /// The coefficient.
+        c: f64,
+        /// The exponent.
+        n: f64,
+    },
     /// `c·ρⁿ + offset`. **The offset is part of the fit**: Lu 2020's Schwarz P reads 2.9× high
     /// without it.
-    PowerOffset { c: f64, n: f64, offset: f64 },
+    PowerOffset {
+        /// The coefficient.
+        c: f64,
+        /// The exponent.
+        n: f64,
+        /// The constant added, which may be negative: such a fit reaches nought above `ρ = 0`.
+        offset: f64,
+    },
     /// `c1·ρ^n1` up to the knee, then `c2·ρ^n2 + c3`: continuous at the knee and 1 at `ρ = 1`.
-    TwoBranch { c1: f64, n1: f64, knee: f64, c2: f64, n2: f64, c3: f64 },
+    TwoBranch {
+        /// The coefficient up to the knee.
+        c1: f64,
+        /// The exponent up to the knee.
+        n1: f64,
+        /// The relative density where the branches meet; the first branch holds at it.
+        knee: f64,
+        /// The coefficient past the knee.
+        c2: f64,
+        /// The exponent past the knee.
+        n2: f64,
+        /// The constant added past the knee.
+        c3: f64,
+    },
 }
 
 /// Where a row's exponent came from.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Exponent {
+    /// Fitted to the data along with `C`.
     Fitted,
+    /// Given by a theoretical model.
     Theory,
     /// Fixed by the authors (usually 2, or 3/2 for strength) and `C` calibrated to it.
     Assumed,
+    /// The source does not say.
     NotStated,
 }
 
 /// The low end of a row's density range.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Lower {
+    /// The lowest relative density the source states.
     At(f64),
     /// The source does not state its lowest density; its data surely reach down to this one.
-    NotStated { surely_from: f64 },
+    NotStated {
+        /// A relative density the data surely reach down to.
+        surely_from: f64,
+    },
 }
 
 /// The densities a row's fit was made over.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum DensityRange {
-    Span { lo: Lower, hi: f64 },
+    /// A range of relative densities.
+    Span {
+        /// The low end.
+        lo: Lower,
+        /// The high end, as a relative density.
+        hi: f64,
+    },
     /// One density: the exponent is assumed and the fit is a calibration through one point.
     Single(f64),
+    /// The source does not state the densities its fit was made over.
     NotStated,
 }
 
@@ -123,27 +164,40 @@ pub enum DensityRange {
 /// built, and the hover says so.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DensityBasis {
+    /// The density the cells were designed at.
     Design,
+    /// The density measured on the built specimens.
     Measured,
+    /// The source does not say which.
     NotStated,
 }
 
 /// What kind of data a fit was made to.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DataKind {
+    /// Tests on built specimens.
     Experiment,
+    /// The source's own finite-element models.
     Fe,
+    /// Finite-element results from earlier studies, which the source fitted but did not run.
     FitToFe,
+    /// A theoretical model.
     Analytic,
 }
 
 /// Whether we read the source that produced the numbers.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Provenance {
+    /// Read in the source that produced them.
     Primary,
     /// Read from another source quoting them. `primary_read` is true when the primary was opened
     /// as well and agrees -- only Alabort 2019.
-    Review { via: &'static str, primary_read: bool },
+    Review {
+        /// The quoting source and where in it, as "Distefano 2023, Table 4".
+        via: &'static str,
+        /// Whether the primary was opened as well and agrees.
+        primary_read: bool,
+    },
 }
 
 /// What a row's ratio was divided by. It decides what an absolute value could ever be: a ratio
@@ -169,6 +223,7 @@ pub enum SolidBasis {
 pub struct Source {
     /// What the line prints: "Lu 2020", "Wang 2022 via Distefano 2023".
     pub short: &'static str,
+    /// The full reference: authors, year, title and where it was published.
     pub citation: &'static str,
     /// The table, figure or equation within the source.
     pub locator: &'static str,
@@ -184,20 +239,33 @@ pub struct PropertyRow {
     /// The row's number in the lattice-property-ledger design note, which keeps the
     /// research's numbering 0–74.
     pub ledger_row: u16,
+    /// The cell the fit describes, in the kernel's own vocabulary.
     pub cell: CellKind,
+    /// The phase the fit describes: sheet, solid or strut.
     pub phase: Banding,
+    /// Whether the ratio is a modulus or a strength, and which strength.
     pub property: Property,
+    /// Which way the specimen or model was loaded, relative to its cell.
     pub direction: LoadDirection,
+    /// The fit itself, relative density to the ratio.
     pub fit: Fit,
+    /// Where the fit's exponent came from.
     pub exponent: Exponent,
+    /// The relative densities the fit was made over.
     pub range: DensityRange,
+    /// Whether the source's density axis is the design density or a measured one.
     pub density_basis: DensityBasis,
+    /// What kind of data the fit was made to.
     pub data: DataKind,
+    /// Whether the numbers were read from their source or from another quoting them.
     pub provenance: Provenance,
+    /// The solid the cells were made of, or modelled as, in the source's words.
     pub material: &'static str,
+    /// What the ratio was divided by.
     pub solid_basis: SolidBasis,
     /// The divisor where it is known or implied, in MPa: Naghavi 35 770, Alabort ≈114 100.
     pub solid_value_mpa: Option<f64>,
+    /// Where the numbers were read.
     pub source: Source,
     /// The corrections applied, a sentence each.
     pub notes: &'static str,
@@ -206,12 +274,17 @@ pub struct PropertyRow {
 /// A researched row that does not ship, and why.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ExcludedRow {
+    /// The row's number in the lattice-property-ledger design note, as [`PropertyRow::ledger_row`].
     pub ledger_row: u16,
+    /// The cell the row describes; `None` where it is not known.
     pub cell: Option<CellKind>,
     /// `None` where the phase is not known -- which is itself why the row does not ship.
     pub phase: Option<Banding>,
+    /// Whether the row was a stiffness or a strength.
     pub class: PropertyClass,
+    /// The source, as a short reference to where its numbers were read.
     pub source: &'static str,
+    /// Why the row does not ship, in a sentence or two.
     pub reason: &'static str,
 }
 
@@ -220,22 +293,36 @@ pub struct ExcludedRow {
 pub struct Reading {
     /// The ratio, never clamped; `None` exactly when the standing is [`Standing::Refused`].
     pub value: Option<f64>,
+    /// Where the density stands against the row's range, or why it was refused.
     pub standing: Standing,
 }
 
 /// Where a density stands against the row's own range, or why the row is not read there.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Standing {
+    /// Within the row's range, or within ±0.005 of a one-point row's density.
     Inside,
     /// Warn: the fit is extrapolated.
-    Outside { lo: Lower, hi: f64 },
+    Outside {
+        /// The low end of the row's range.
+        lo: Lower,
+        /// The high end of the row's range, as a relative density.
+        hi: f64,
+    },
     /// Warn: below the density the data surely reach, and the source does not say how far below
     /// they go (Nguyen-Xuan, below 0.15).
-    LowestNotStated { surely_from: f64 },
+    LowestNotStated {
+        /// The lowest relative density the source's data surely reach.
+        surely_from: f64,
+    },
     /// Warn away from the point -- inside within ±0.005 of it.
-    OnePoint { at: f64 },
+    OnePoint {
+        /// The one relative density the row was calibrated at.
+        at: f64,
+    },
     /// Warn: nothing else can say whether this is an extrapolation.
     RangeNotStated,
+    /// Not read at this density at all, and why; the reading carries no value.
     Refused(Refusal),
 }
 
@@ -346,6 +433,7 @@ impl LoadDirection {
 }
 
 impl DataKind {
+    /// The short label a readout gives the kind of data: "FE", "fit to FE", "test" or "theory".
     pub fn phrase(self) -> &'static str {
         match self {
             DataKind::Fe => "FE",
@@ -357,6 +445,7 @@ impl DataKind {
 }
 
 impl SolidBasis {
+    /// The words a readout says the ratio is over, as "over the model's own solid".
     pub fn phrase(self) -> &'static str {
         match self {
             SolidBasis::ModelInput => "over the model's own solid",
@@ -373,6 +462,7 @@ impl SolidBasis {
 struct Rank(u8, u8, u8, u8, f64, u8);
 
 impl PropertyRow {
+    /// Whether the row is a stiffness or a strength, whatever its strength's definition.
     pub fn class(&self) -> PropertyClass {
         self.property.class()
     }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! What one console line did, as data (`mcp-server-spec.md` §6.1).
+//! What one console line did, as data (the MCP server spec §6.1).
 //!
 //! **Built from the words the console reported, not beside them.** `App::report` hands each
 //! line it prints to a capture while a line runs, so `said` is the console's own sentence and an
@@ -11,7 +11,7 @@
 use crate::console_keys::{self, Keys};
 use fieldform_ops::Args;
 
-/// A refusal, in the vocabulary of `mcp-server-spec.md` §7.
+/// A refusal, in the vocabulary of the MCP server spec §7.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineError {
     pub code: &'static str,
@@ -24,7 +24,7 @@ pub struct LineError {
 }
 
 /// A block, named the way a result names one: by id, which is stable, and by name, which is a
-/// label and can change under the reader (`mcp-server-spec.md` P5).
+/// label and can change under the reader (the MCP server spec P5).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockRef {
     pub id: String,

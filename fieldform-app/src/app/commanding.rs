@@ -32,7 +32,6 @@ impl App {
             floating_panel: self.tools.floating_panel,
             idle_occlusion: self.view.idle_occlusion,
             idle_reflections: self.view.idle_reflections,
-            draft_on: self.view.draft.enabled,
             grid_on: self.view.show_grid,
             graph_shown: self.doc.graph_layout.shown,
             plane_selected: self.selected_plane().is_some(),
@@ -73,7 +72,7 @@ impl App {
     /// Runs a registry command from the interface: a menu row, the palette, the marking menu, the
     /// shelf or a key.
     ///
-    /// **One door, so every surface behaves alike** (`interaction-spec.md` §2.2). What a command
+    /// **One door, so every surface behaves alike** (the interaction spec §2.2). What a command
     /// does is `dispatch`'s; what the interface owes around it — that it was on offer, and later
     /// the pending session and the echo — is said once, here, rather than by each surface.
     pub(crate) fn invoke_command(&mut self, command: &'static commands::Command) {
@@ -137,12 +136,11 @@ impl App {
         // the document, so its line is the record of that too.
         // What Shift+R runs next (§8): the last command that did
         // something, other than opening a window, the palette or the console's own words.
-        if command.keeps_session() || command.op.starts_with("view.") {
-            if !command.op.starts_with("help.") && !command.op.starts_with("console.") && !command.op.starts_with("palette.") {
+        if (command.keeps_session() || command.op.starts_with("view."))
+            && !command.op.starts_with("help.") && !command.op.starts_with("console.") && !command.op.starts_with("palette.") {
                 self.tools.last_command = Some(command);
             }
-        }
-        let replaces = matches!(command.op, "file.new" | "file.open" | "file.import" | "file.import_obj" | "file.import_iges" | "file.import_step");
+        let replaces = matches!(command.op, "file.new" | "file.open" | "file.import");
         if replaces || self.document_moves == moves {
             self.echo_line(command.console_line());
             self.echo_rebase();

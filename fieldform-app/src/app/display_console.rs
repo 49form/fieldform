@@ -117,6 +117,7 @@ impl App {
     #[cfg(feature = "march-stats")]
     pub(crate) fn capture_march_stats(&mut self, sizes: &[u32]) {
         let stem = self
+            .saving
             .file
             .as_ref()
             .and_then(|(path, _)| path.file_stem())
@@ -135,7 +136,7 @@ impl App {
                     let total = capture.steps.len().max(1);
                     let body = format!(
                         "# {stem}, {px} px\n\n{}\n{}\n",
-                        self.adapter_line,
+                        self.perf.adapter_line,
                         capture.report()
                     );
                     let _ = std::fs::write(dir.join(format!("{stem}-{px}px.md")), body);

@@ -541,6 +541,8 @@ fn the_graph_and_the_notebook_agree_on_every_blocks_family() {
             // A surface node stands for a quad mesh whose id the node does not carry; its family
             // is asked the same way, so the row's answer is the one for any surface.
             Kind::Surface => Block::Surface(fieldform_scene::QuadMeshId::new()),
+            Kind::Read(r) => Block::Read(r),
+            Kind::Comb(c) => Block::Comb(c),
         };
         assert_eq!(n.family, row.family(&graph), "{} ({:?})", n.label, n.kind);
         checked.insert(format!("{:?}", n.family));

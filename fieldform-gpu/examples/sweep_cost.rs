@@ -28,7 +28,7 @@
 //! | tighter bend | 150 → 86 | 84.8 → **73.2** | 0.95 → 0.81 |
 //! | pipe round the tighter bend | 173 → 86 | 11.6 → **9.5** | 0.32 → 0.17 |
 //!
-//! **And with the section read in its tube** (loop spec P2, `sweep-spec.md` §4.1): a square
+//! **And with the section read in its tube** (loop spec P2, the sweep spec §4.1): a square
 //! section under the plain law reads its walls truly, so the stretch no longer shortens the
 //! steps that find them; it still sets the budget, which a sweep's caps read from inside need.
 //! `tube` is the tube the shader is told: `inf` for a straight spine, `-` where there is none.
@@ -47,7 +47,7 @@
 //! 11.7 → 11.4 ms, and the tenth-of-a-degree pipe 27.8 → 27.9. In the full run it follows the
 //! tight glyph, which kept the card four times busier just before it in the earlier binary.
 //!
-//! **And with the reading in the tube allowing for the polyline's frame** (`sweep-spec.md` §4.1,
+//! **And with the reading in the tube allowing for the polyline's frame** (the sweep spec §4.1,
 //! 4a–4c), which it must round a coarse cut. Medians of seven runs, 2026-10-13, interleaved with
 //! the binary before that correction: the tight glyph 18.5 → 19.4 ms at 1° and 15.7 → 15.3 at
 //! 2°, the gentle bend 13.7 → 13.9 and 10.7 → 11.6, the straight line 6.2 → 6.3 and 6.0 → 6.0,
@@ -138,7 +138,7 @@ fn main() {
                     let Some(Node::Sweep { rims: _, outline, spine, section, law }) = graph.node(node) else {
                         unreachable!("a frame belongs to a sweep");
                     };
-                    stretch = fieldform_field::sweep_stretch(&doc, outline, spine.source().expect("a block that names its curve"), law);
+                    stretch = fieldform_field::sweep_stretch(&doc, outline, spine.source().expect("a block that names its curve"), section, law);
                     tube = fieldform_field::sweep_tube(&doc, outline, spine.source().expect("a block that names its curve"), section, law)
                         .map(|(_, tube)| tube);
                     let points = spine_points(&spine.source().expect("a block that names its curve"));

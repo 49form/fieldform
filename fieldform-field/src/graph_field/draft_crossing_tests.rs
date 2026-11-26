@@ -55,10 +55,10 @@
         let leaning = Sweep::Toward { xyz: [lit(0.3), lit(0.0), lit(1.0)] };
         for corners in Corners::ALL {
             let closing = (room(corners) / 20.0).atan().to_degrees();
-            for sweep in [Sweep::Normal, leaning.clone()] {
-                let before = drafted(-(closing - 0.01), Sides::One, corners, sweep.clone());
+            for sweep in [Sweep::Normal, leaning] {
+                let before = drafted(-(closing - 0.01), Sides::One, corners, sweep);
                 assert!(before.is_ok(), "{corners:?} {sweep:?} refused a draft that fits: {:?}", before.err());
-                match drafted(-(closing + 0.01), Sides::One, corners, sweep.clone()) {
+                match drafted(-(closing + 0.01), Sides::One, corners, sweep) {
                     Err(CompileError::DraftCrossesTheSection { room: said, .. }) => assert!(
                         (said - room(corners)).abs() < 1e-6,
                         "{corners:?}: the L has {} mm, said {said}",

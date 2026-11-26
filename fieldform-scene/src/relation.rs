@@ -2,19 +2,19 @@
 // Copyright (c) 2026 49form
 //! Relations between curves: one curve follows another, one way, in closed form.
 //!
-//! `profile-group-spec.md` §5. A relation names a **master** and a **slave** and *claims*
+//! The profile group spec §5. A relation names a **master** and a **slave** and *claims*
 //! specific control points of the slave, which the re-derivation pass overwrites from the
 //! master's current geometry. Nothing is solved: each claimed point has one closed-form
 //! expression in terms of one upstream curve, evaluated once, masters first.
 //!
-//! **Derived points are stored, not computed on demand** (`sketcher-spec.md` §8.1). The slave's
+//! **Derived points are stored, not computed on demand** (the sketcher spec §8.1). The slave's
 //! control points are ordinary control points that happen to be overwritten, so the geometry is
 //! fully described by the points at all times, independently of the relation -- which is what
 //! makes breaking one free and lossless, and what lets an older build that never reads
 //! `relations.json` draw exactly the right shape.
 //!
 //! **Its own collection, not on `Curve`.** A relation names two curves; storing it on either would
-//! make a curve reference another curve, which `sketcher-spec.md` §6.3 refuses: the dependency
+//! make a curve reference another curve, which the sketcher spec §6.3 refuses: the dependency
 //! runs from nodes to curves and never back. Relations sit beside curves in the document, the way
 //! `node_meta` sits beside nodes.
 
@@ -29,22 +29,30 @@ use crate::{Curve, CurveId, Document, RelationId, JOINED_MM};
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum End {
+    /// Where the curve begins: its first control point.
     Start,
+    /// Where the curve stops: its last control point.
     End,
 }
 
 /// One end of a curve: whole-curve identity plus which of its two ends. The reference
-/// `sketcher-spec.md` §8 called defensible, because it names nothing derived.
+/// the sketcher spec §8 called defensible, because it names nothing derived.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CurveEnd {
+    /// The curve.
     pub curve: CurveId,
+    /// Which of its two ends.
     pub end: End,
 }
 
+/// How smoothly a joint relation carries the master into the slave. There is no G0 here: a G0
+/// join is both ends sitting on one point block.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JointContinuity {
+    /// Tangent-continuous: claims the slave's first interior control point.
     G1,
+    /// Curvature-continuous as well: claims the slave's first two interior control points.
     G2,
 }
 
@@ -53,36 +61,73 @@ pub enum JointContinuity {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Relation {
     /// The two ends must already meet (a joint, or within [`JOINED_MM`]).
-    Joint { master: CurveEnd, slave: CurveEnd, continuity: JointContinuity },
+    Joint {
+        /// The end that leads; its curve is not changed.
+        master: CurveEnd,
+        /// The end that follows: the interior control points next to it are claimed.
+        slave: CurveEnd,
+        /// How smoothly the slave leaves the joint.
+        continuity: JointContinuity,
+    },
     /// Lines only: the slave's direction becomes the master's.
-    Parallel { master: CurveId, slave: CurveId },
+    Parallel {
+        /// The line whose direction is followed.
+        master: CurveId,
+        /// The line turned to match.
+        slave: CurveId,
+    },
     /// Lines only, and planar: the slave's direction is the master's turned 90° in the plane
     /// both lie on. Refused when they are not on one plane.
-    Perpendicular { master: CurveId, slave: CurveId },
+    Perpendicular {
+        /// The line whose direction is followed.
+        master: CurveId,
+        /// The line turned square to it.
+        slave: CurveId,
+    },
     /// Lines only: the slave's length becomes the master's.
-    EqualLength { master: CurveId, slave: CurveId },
+    EqualLength {
+        /// The line whose length is followed.
+        master: CurveId,
+        /// The line made that long.
+        slave: CurveId,
+    },
     /// The slave moved as one piece so its centre is the master's: two circles, or two arcs,
     /// about one point. A curve's centre is the centre of the circle through three points of
     /// it a third of its run apart ([`centre_of`]) -- exactly the centre for a circle or an
     /// arc, and refused for a straight curve. Claims every control point of the slave.
-    Concentric { master: CurveId, slave: CurveId },
+    Concentric {
+        /// The curve whose centre is followed.
+        master: CurveId,
+        /// The curve moved onto that centre.
+        slave: CurveId,
+    },
     /// The slave is the master reflected across `axis`, a line, in the plane the master and
     /// the line lie on: point for point, so the two have the same degree, knots, weights and
     /// number of control points. Claims every control point of the slave, and follows the
     /// master and the axis both.
-    Mirror { master: CurveId, slave: CurveId, axis: CurveId },
+    Mirror {
+        /// The curve reflected.
+        master: CurveId,
+        /// The curve rebuilt as its reflection.
+        slave: CurveId,
+        /// The line it is reflected across.
+        axis: CurveId,
+    },
 }
 
 /// A relation as the document holds it: the relation, and why it does not currently hold, if
 /// it was found not to on open (§5.4). A broken relation is kept and reported, never applied.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RelationRecord {
+    /// The relation itself.
     pub relation: Relation,
+    /// Why it does not hold, said for a person, or `None` when it does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broken: Option<String>,
 }
 
 impl Relation {
+    /// The curve it follows. A mirror follows its axis as well; [`Self::masters`] names both.
     pub fn master(&self) -> CurveId {
         match self {
             Relation::Joint { master, .. } => master.curve,
@@ -94,6 +139,7 @@ impl Relation {
         }
     }
 
+    /// The curve it drives, whose claimed control points are overwritten from the master.
     pub fn slave(&self) -> CurveId {
         match self {
             Relation::Joint { slave, .. } => slave.curve,
@@ -172,6 +218,7 @@ impl Relation {
 }
 
 impl End {
+    /// The end as a message says it: `start` or `end`.
     pub fn word(self) -> &'static str {
         match self {
             End::Start => "start",
@@ -216,36 +263,107 @@ impl Document {
 /// Why a relation was refused, or cannot be derived.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum RelationError {
+    /// A curve the relation names is not in the document; it holds the id, written out.
     #[error("{0} is not in the document")]
     MissingCurve(String),
+    /// The slave is the master, or a mirror's slave is its own axis.
     #[error("a curve cannot follow itself")]
     SelfReference,
+    /// A joint's two ends are further apart than [`JOINED_MM`].
     #[error(
         "the ends do not meet: they are {gap:.3} mm apart. Snap them together with Ctrl held, \
          or join the loop, before aligning them"
     )]
-    EndsApart { gap: f64 },
+    EndsApart {
+        /// How far apart they are, in millimetres.
+        gap: f64,
+    },
+    /// The slave has too few interior control points for the joint to claim.
     #[error(
         "{kind} needs {needed} interior control point{} to claim, and {name} has {has}",
         plural(.needed)
     )]
-    TooFewPoints { kind: &'static str, name: String, needed: usize, has: usize },
+    TooFewPoints {
+        /// The joint's continuity, `G1` or `G2`.
+        kind: &'static str,
+        /// The slave's name.
+        name: String,
+        /// The interior points that continuity claims: one for G1, two for G2.
+        needed: usize,
+        /// The interior points the slave has.
+        has: usize,
+    },
+    /// A relation between lines given a curve that is not one: a line here is degree 1 with
+    /// exactly two control points.
     #[error("{kind} is between lines, and {name} is degree {degree}")]
-    NotALine { kind: &'static str, name: String, degree: usize },
+    NotALine {
+        /// The relation's kind, as [`Relation::kind`] says it.
+        kind: &'static str,
+        /// The curve's name.
+        name: String,
+        /// The curve's degree.
+        degree: usize,
+    },
+    /// A line whose two ends both sit on point blocks, leaving no end for the relation to move.
     #[error("{name} has both ends on points, so nothing is free to move \u{2014} ungroup one end")]
-    NothingFree { name: String },
+    NothingFree {
+        /// The line's name.
+        name: String,
+    },
+    /// A control point the relation would claim already belongs to something else.
     #[error("point {index} of {name} is already owned by {owner}")]
-    Owned { name: String, index: usize, owner: String },
+    Owned {
+        /// The slave's name.
+        name: String,
+        /// The control point, by index.
+        index: usize,
+        /// What owns it, said for a person: the point block it sits on, or another relation.
+        owner: String,
+    },
+    /// The new relation would close a loop of curves each following the next.
     #[error("{slave} cannot follow {master}: {closes} already makes {master} follow {slave}")]
-    Cycle { slave: String, master: String, closes: String },
+    Cycle {
+        /// The new relation's slave, by name.
+        slave: String,
+        /// The new relation's master, by name.
+        master: String,
+        /// The existing relation that closes the loop, as [`Relation::describe`] says it.
+        closes: String,
+    },
+    /// Two lines a perpendicular is asked between do not lie on one plane.
     #[error("{a} and {b} are not on one plane, so there is no plane to turn 90\u{b0} in")]
-    NotPlanar { a: String, b: String },
+    NotPlanar {
+        /// The master's name.
+        a: String,
+        /// The slave's name.
+        b: String,
+    },
+    /// A curve a concentric relation reads has no centre: the three points [`centre_of`] takes
+    /// lie on one line, as a straight curve's do.
     #[error("{name} has no centre: three points along it lie on one line")]
-    NoCentre { name: String },
+    NoCentre {
+        /// The curve's name.
+        name: String,
+    },
+    /// The slave cannot be the master reflected point for point: their degree, knots, weights
+    /// or control-point counts differ.
     #[error("{slave} cannot mirror {master} point for point: {why}")]
-    NotAMirrorPair { master: String, slave: String, why: String },
+    NotAMirrorPair {
+        /// The master's name.
+        master: String,
+        /// The slave's name.
+        slave: String,
+        /// Which of them differs, said for a person.
+        why: String,
+    },
+    /// The master and a mirror's axis do not lie on one plane.
     #[error("{master} and {axis} are not on one plane, so there is no line in it to mirror across")]
-    NoMirrorPlane { master: String, axis: String },
+    NoMirrorPlane {
+        /// The master's name.
+        master: String,
+        /// The axis's name.
+        axis: String,
+    },
 }
 
 /// "s" unless the count is one: a message that says "1 points" reads as a template.
@@ -476,7 +594,7 @@ pub fn owners_of(
 ///
 /// `None` when it cannot be derived: a curve is gone, or the geometry is degenerate -- a
 /// master of no length, a perpendicular with no plane. The joint mathematics is
-/// `sketcher-spec.md` §8.2 with the rational correction §15.4 asks for: the master's end
+/// the sketcher spec §8.2 with the rational correction §15.4 asks for: the master's end
 /// derivatives are its actual first and second derivatives, weights included, and the slave's
 /// second claimed point is solved from the same β-continuity equations in homogeneous
 /// coordinates, so a weighted curve on either side is exact.

@@ -4,9 +4,10 @@
 //!
 //! **Written to check a claim in backlog item 53 before it became a promise.** The item said two
 //! tessellations "split the cores and finish at about the time they would have one after the
-//! other", on the belief that the mesher parallelises. It mostly does not: `mesh_field_adaptive`
-//! is one recursion on one thread, and only `relax` — part of "Improve triangle shape", on by
-//! default — uses `rayon`. So the honest expectation was the opposite, and this measures which.
+//! other", on the belief that the mesher parallelises. When this was written it mostly did not:
+//! `mesh_field_adaptive` was one recursion on one thread, and only `relax` — part of "Improve
+//! triangle shape", on by default — used `rayon`. So the honest expectation was the opposite, and
+//! this measures which.
 //!
 //! A sphere filled with a gyroid, meshed alone and then twice at once on two threads, with and
 //! without the improve step. If two at once take about as long as one, they ran side by side.
@@ -20,6 +21,24 @@
 //! ```
 //!
 //! Side by side. The single mesh uses one core, which is also where the next speed-up is.
+//!
+//! **And that speed-up has since been taken, so the answer is now the other one.** The tree is
+//! built on every core, relaxation accepts its moves a turn at a time on every core and the
+//! flips are judged on every core (`examples/kernel_audit.rs` has each stage apart), so one
+//! tessellation no longer leaves fifteen cores for a second. Measured 2026-11-20 on the same
+//! machine and the same body, the first pair of rows by the code as it was and the second by the
+//! code as it is, run one after the other:
+//!
+//! ```text
+//!                                 one alone  two at once     ratio
+//!   mesh only                        15.83s       20.52s     1.30x     as it was
+//!   mesh + improve shape             52.88s       60.78s     1.15x
+//!   mesh only                         1.53s        3.08s     2.01x     as it is
+//!   mesh + improve shape              4.69s        8.22s     1.75x
+//! ```
+//!
+//! Two at once queue for the same cores now -- and both are finished in a sixth of the time one
+//! of them used to take.
 //!
 //! Run with: `cargo run --release -p fieldform-field --example concurrent_tessellation`
 

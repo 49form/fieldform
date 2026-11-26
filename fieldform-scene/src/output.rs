@@ -88,7 +88,10 @@ impl Default for MeshTolerance {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MeshDetail {
+    /// The lightest preset: a chord of a thousandth of the longest extent of what is meshed,
+    /// and thirty degrees of turn allowed within a cell.
     Coarse,
+    /// The middle of the range, and the detail the application starts with.
     Normal,
     /// Renamed from "Fine" at the owner's request, to match the Display quality ladder — Fast,
     /// Balanced, Full, Enchilada. A document saved before the rename still reads.
@@ -111,6 +114,7 @@ impl MeshDetail {
         MeshDetail::Enchilada,
     ];
 
+    /// What the panel calls this detail; `"Custom"` for tolerances set by hand.
     pub fn label(self) -> &'static str {
         match self {
             MeshDetail::Coarse => "Coarse",
@@ -149,6 +153,7 @@ impl MeshDetail {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tessellation {
+    /// The block's own id in the document; an export names its tessellation by it.
     pub id: TessellationId,
     /// A name given to it, or `None` for [`Tessellation::DEFAULT_NAME`].
     ///
@@ -166,12 +171,21 @@ pub struct Tessellation {
     /// than quietly meshing something else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<NodeId>,
+    /// How finely to mesh: a preset relative to the size of what is meshed, or tolerances set
+    /// by hand.
     pub detail: MeshDetail,
     /// Slide vertices along the surface until the triangles are better shaped. Same file, same
     /// worst deviation, roughly three times as long — on by default, since it takes nothing.
     pub improve: bool,
-    /// Collapse edges the surface does not need. A third fewer triangles for most of an order of
-    /// magnitude in time: a real trade, so off by default.
+    /// Collapse edges the surface does not need. Most of the triangles of a flat face and as many
+    /// of a curved one as its curve allows -- a bracket of 33 thousand came out in under three,
+    /// a lattice of 1.8 million in a quarter of a million -- for a few times as long as the
+    /// meshing took: still a trade, so off by default
+    /// (`fieldform-field/examples/kernel_audit.rs`, `export`).
+    ///
+    /// **With [`Self::improve`] on, it makes no needles.** Neither pass after it can mend a long
+    /// thin triangle on a flat face, so with the shape wanted none is made, which leaves about
+    /// twice the triangles on such a face that the tolerance alone would.
     pub reduce: bool,
     /// Whether it re-runs by itself when what it meshes changes.
     pub active: bool,
@@ -181,6 +195,7 @@ pub struct Tessellation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Export {
+    /// The block's own id in the document.
     pub id: ExportId,
     /// A name given to it, or `None` for [`Export::DEFAULT_NAME`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -197,6 +212,7 @@ impl Tessellation {
     /// What the block is called until somebody names it.
     pub const DEFAULT_NAME: &'static str = "Tessellate";
 
+    /// The name the block shows: the given one, or [`Self::DEFAULT_NAME`] when there is none.
     pub fn title(&self) -> &str {
         self.name.as_deref().unwrap_or(Self::DEFAULT_NAME)
     }
@@ -208,6 +224,7 @@ impl Export {
     /// that is the vocabulary the owner brought.
     pub const DEFAULT_NAME: &'static str = "Export Mesh";
 
+    /// The name the block shows: the given one, or [`Self::DEFAULT_NAME`] when there is none.
     pub fn title(&self) -> &str {
         self.name.as_deref().unwrap_or(Self::DEFAULT_NAME)
     }
@@ -240,7 +257,10 @@ pub enum ImageBackground {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageFormat {
+    /// Lossless, at eight or sixteen bits, and the one format that carries a transparent
+    /// background.
     Png,
+    /// Lossy, at eight bits, with no alpha; written as `.jpg`.
     Jpeg,
 }
 
@@ -268,6 +288,7 @@ impl ImageFormat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capture {
+    /// No automatic capture: the block writes only when told to.
     Off,
     /// Every so many seconds, no fewer than [`SaveImage::MIN_CAPTURE_SECONDS`].
     EverySeconds(u32),
@@ -286,6 +307,7 @@ pub enum Capture {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SaveImage {
+    /// The block's own id in the document.
     pub id: SaveImageId,
     /// A name given to it, or `None` for [`SaveImage::DEFAULT_NAME`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -298,12 +320,16 @@ pub struct SaveImage {
     pub view: Option<String>,
     /// Output pixels. Explicit, always: a preset in the panel writes numbers here.
     pub width: u32,
+    /// Output pixels down, as `width` is across.
     pub height: u32,
+    /// The picture on screen, or a fresh render at `width` by `height`.
     pub quality: ImageQuality,
     /// One, two or four: a Still renders that many times the samples per pixel, averaged in
     /// linear light before the tonemap.
     pub supersample: u8,
+    /// What lies behind the part. Transparent needs PNG, since a JPEG cannot carry alpha.
     pub background: ImageBackground,
+    /// The file format; the file's extension follows it.
     pub format: ImageFormat,
     /// Eight or sixteen; sixteen is PNG and Still only.
     pub bits: u8,
@@ -318,6 +344,7 @@ pub struct SaveImage {
     /// Whether a file already there is written over. Off: the counter advances until the name
     /// is free, and nothing is ever silently replaced.
     pub overwrite: bool,
+    /// When the block captures by itself; [`Capture::Off`] until somebody turns it on.
     pub capture: Capture,
     /// Automatic capture stops after this many files.
     ///
@@ -364,6 +391,7 @@ impl SaveImage {
         }
     }
 
+    /// The name the block shows: the given one, or [`Self::DEFAULT_NAME`] when there is none.
     pub fn title(&self) -> &str {
         self.name.as_deref().unwrap_or(Self::DEFAULT_NAME)
     }

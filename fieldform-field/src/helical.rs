@@ -95,9 +95,15 @@ fn about_the_core(r: f64, r_min: f64, hollow: bool, helical: impl FnOnce() -> f6
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WireSection {
     /// A round wire of this radius.
-    Circle { radius: f64 },
+    Circle {
+        /// The wire's radius, millimetres.
+        radius: f64,
+    },
     /// A square wire of this half-side.
-    Square { half: f64 },
+    Square {
+        /// Half the side, millimetres; the square's sides run radially and axially.
+        half: f64,
+    },
 }
 
 impl WireSection {
@@ -129,9 +135,11 @@ impl WireSection {
 pub struct Coil {
     /// To the section's centre.
     pub mean_radius: f64,
+    /// Axial rise per turn, millimetres.
     pub pitch: f64,
     /// Need not be whole.
     pub turns: f64,
+    /// The wire's section, drawn in the axial half-plane rather than square to the wire.
     pub section: WireSection,
     /// `+1` right-handed, `−1` left.
     pub hand: f64,
@@ -250,7 +258,9 @@ impl ScalarField for Coil {
 /// `P/8 + P/4 + 2·5P/16 = P`. The crest is centred on `ζ = 0`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThreadProfile {
+    /// Half the major diameter `d`, where the crest sits, millimetres.
     pub major_radius: f64,
+    /// Axial advance per turn, millimetres; the profile repeats over it.
     pub pitch: f64,
 }
 
@@ -329,8 +339,11 @@ fn segment_distance(x: f64, y: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
 /// minor radius. Positive opens the rod out (an internal cutter), negative shrinks it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Thread {
+    /// The basic profile, before the clearance offsets it.
     pub profile: ThreadProfile,
+    /// How far the rod runs up `+Z` from `z = 0`, millimetres.
     pub length: f64,
+    /// Offset of the profile in the axial plane, millimetres: positive grows the material.
     pub clearance: f64,
     /// `+1` right-handed, `−1` left.
     pub hand: f64,

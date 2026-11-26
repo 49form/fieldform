@@ -14,7 +14,7 @@ env:
 
 jobs:
   checks:
-    name: build and test (eight crates, no OpenCASCADE)
+    name: build and test (nine crates, no OpenCASCADE)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     # Named explicitly rather than `--workspace`: cargo unifies features across one invocation, so
@@ -22,7 +22,7 @@ jobs:
     env:
       CRATES: >-
         -p fieldform-cage -p fieldform-subd -p fieldform-field -p fieldform-scene
-        -p fieldform-ops -p fieldform-io -p fieldform-gpu -p fieldform-app
+        -p fieldform-ops -p fieldform-io -p fieldform-gpu -p fieldform-app -p fieldform-mcp
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
@@ -36,6 +36,12 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo test --lib --bins --tests $CRATES
+      - name: the march-stats capture still builds
+        # Compiled only with the feature, so nothing else builds it: it went a week not
+        # compiling after two of the fields it reads moved, with nothing to say so.
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo check --all-targets -p fieldform-app --features march-stats
       - name: SPDX headers present
         run: python3 tools/release/add_spdx_headers.py --check
       - name: the block-family colours stay apart under colour-vision deficiency
@@ -59,19 +65,21 @@ jobs:
           done
 
   clippy:
-    name: clippy, correctness lints denied
+    name: clippy, every warning denied
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       CRATES: >-
         -p fieldform-cage -p fieldform-subd -p fieldform-field -p fieldform-scene
-        -p fieldform-ops -p fieldform-io -p fieldform-gpu -p fieldform-app
+        -p fieldform-ops -p fieldform-io -p fieldform-gpu -p fieldform-app -p fieldform-mcp
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: clippy
-      - run: cargo clippy --all-targets $CRATES
+      # Every warning denied: the lints this codebase allows, each with why, are in the root
+      # Cargo.toml's [workspace.lints.clippy], which the workspace's own crates opt into.
+      - run: cargo clippy --all-targets $CRATES -- -D warnings
 
   deny:
     name: cargo deny check

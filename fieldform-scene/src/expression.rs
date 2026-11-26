@@ -82,6 +82,7 @@ pub struct Expression {
 /// The point's coordinates are named by the one `Axis` the document has (D9: a pattern's axis
 /// and a coordinate are the same three letters), read here in lower case.
 impl Axis {
+    /// The axis as a lower-case letter, which is what a field expression calls the coordinate.
     pub fn letter(self) -> &'static str {
         match self {
             Axis::X => "x",
@@ -103,47 +104,71 @@ impl Axis {
 /// What a name resolves to: a parameter in either scope, a coordinate in the field scope only.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Name {
+    /// A parameter, by id.
     Param(ParamId),
+    /// One of the point's coordinates in the block's own frame.
     Coord(Axis),
 }
 
 /// The parsed tree. References are ids — see the module notes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Expr {
+    /// A number as typed, with no unit: millimetres wherever the same digits in a plain field
+    /// would be.
     Number(f64),
+    /// A parameter's value, by id.
     Param(ParamId),
     /// The point's coordinate: only a field expression ever holds one.
     Coord(Axis),
+    /// A unary minus: the negation of what it holds.
     Neg(Box<Expr>),
+    /// An operator between its left operand and its right.
     Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// A function applied to its arguments, in the order written.
     Call(Function, Vec<Expr>),
 }
 
+/// An arithmetic operator between two operands.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum BinOp {
+    /// `+`.
     Add,
+    /// `-`: the left less the right.
     Sub,
+    /// `*`.
     Mul,
+    /// `/`: the left over the right; by nought, the expression fails.
     Div,
+    /// `^`: the left raised to the right, right associative.
     Pow,
 }
 
 /// The functions known. See the module notes for what is deliberately not here.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Function {
+    /// The size of a number.
     Abs,
+    /// The least of two or more.
     Min,
+    /// The greatest of two or more.
     Max,
+    /// The square root; of a negative it is not a number, and the expression fails.
     Sqrt,
+    /// Down to a whole number.
     Floor,
+    /// Up to a whole number.
     Ceil,
+    /// To the nearest whole number, halves away from nought.
     Round,
     /// Degrees in, as every angle here is.
     Sin,
+    /// Degrees in.
     Cos,
+    /// Degrees in.
     Tan,
     /// Degrees out: `atan2(y, x)`.
     Atan2,
+    /// e to the power.
     Exp,
     /// Natural.
     Log,
@@ -207,7 +232,9 @@ impl Function {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{message} at column {}", .offset + 1)]
 pub struct ParseError {
+    /// Where it stopped being an expression, in characters from nought.
     pub offset: usize,
+    /// What was wrong there, said for a person.
     pub message: String,
 }
 
@@ -472,6 +499,7 @@ impl Function {
         Function::ALL.into_iter().find(|f| f.name() == name)
     }
 
+    /// What an expression calls it: `abs`, `atan2` and so on, always lower case.
     pub fn name(self) -> &'static str {
         match self {
             Function::Abs => "abs",

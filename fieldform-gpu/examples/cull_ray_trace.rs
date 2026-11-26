@@ -395,8 +395,8 @@ fn march(
             record.event.push_str("vouched ");
             if o.fixed {
                 reach = 0.0;
-                if o.grid {
-                    if let Some(g) = grid {
+                if o.grid
+                    && let Some(g) = grid {
                         let hopped = g.ahead(origin, dir, t, far, epsilon);
                         if hopped > t {
                             record.event.push_str(&format!(
@@ -410,7 +410,6 @@ fn march(
                             continue;
                         }
                     }
-                }
             }
         }
         if d < 0.0 && refused_at >= 0.0 {
@@ -566,7 +565,7 @@ fn main() {
             .map(|n| {
                 let node = sub.node(*n).unwrap();
                 let name = format!("{node:?}");
-                name.split(|c: char| c == ' ' || c == '{' || c == '(').next().unwrap_or("?").to_string()
+                name.split([' ', '{', '(']).next().unwrap_or("?").to_string()
             })
             .collect();
         let ext = match graph_extent(&doc, &graph, *id) {
@@ -1086,7 +1085,7 @@ fn gpu(
         renderer.build_skip_grid(centre - Vector3::repeat(r), r * 2.0, 64, true);
         renderer.device().poll(wgpu::PollType::wait_indefinitely()).expect("fills");
         for cull in [false, true] {
-            let mut cam = camera.clone();
+            let mut cam = *camera;
             cam.cull = cull;
             let hits = renderer.render(&cam, WIDTH, HEIGHT, 512).expect("renders");
             let h = hits[index];

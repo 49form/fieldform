@@ -85,7 +85,7 @@
             });
             // Along (1, 0, 1): the start is ten millimetres along that line.
             let lean = Sweep::Toward { xyz: [lit(1.0), lit(0.0), lit(1.0)] };
-            let leaning = extruded(lean.clone(), 0.0, 20.0, draft, Sides::One);
+            let leaning = extruded(lean, 0.0, 20.0, draft, Sides::One);
             let begun = extruded(lean, 10.0, 20.0, draft, Sides::One);
             let along = Vector3::new(1.0, 0.0, 1.0).normalize() * 10.0;
             agree(&format!("draft {draft}, leaning"), &begun, &|p| leaning.distance(p - along));

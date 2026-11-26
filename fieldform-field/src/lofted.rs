@@ -13,7 +13,7 @@
 //!
 //! **Why not mix the two sections' distance values**, which is what this leaf did first:
 //! mixing two distance fields does not carry a shape from one to the other, it shrinks it where
-//! the two do not overlap (`morph-spec.md` §2); the creases left by two sections' corners run
+//! the two do not overlap (the morph spec §2); the creases left by two sections' corners run
 //! across the surface without meeting each other, which is the first thing anyone lofting a
 //! drawn profile sees; and a smooth mix bulges past the sections it passes through. A polygon
 //! whose vertices travel does none of those: a corner runs to the corner it was matched with,
@@ -32,6 +32,18 @@
 //!
 //! Everything but the section: the spine, the rotation-minimising [`crate::SpineFrame`], the
 //! slab at the ends, and the bend's own stretch.
+//!
+//! # A thin loft is the same interpolation, read as a band
+//!
+//! A loft whose sections are walls ([`LoftWallKind`]) interpolates the very same polygon and
+//! asks it a different question. Round a closed loop the band is the loop's own signed distance
+//! moved and folded, `|d − m| − r`, which is exactly what a thin extrude reads (`Wall::closed`),
+//! so the tube between two rings is the rings' walls carried along. Along an open chain there is
+//! no inside to fold, and the band is the union of its pieces: a rectangle along each segment and
+//! a disc at each joint -- at the two ends too where the ends are round -- which is the centred
+//! wall `Wall::open` builds, made here from vertices that travel. Each section's band is its own,
+//! two offsets across its curve, and runs straight from one section to the next, so a wall can
+//! thicken along the loft; what it adds to the reading's rate along the path is in the stretch.
 
 use crate::{Normalization, ScalarField, Spine, SpineFrame};
 use nalgebra::{Point2, Point3, Vector2, Vector3};
@@ -91,12 +103,24 @@ pub enum LoftError {
     /// a section dragged past its neighbour — or a spine reshaped under them — reports itself.
     /// Named by index rather than refused silently, because which two crossed is the whole of
     /// what the person needs to know.
-    SectionsOutOfOrder { earlier: usize, later: usize },
+    SectionsOutOfOrder {
+        /// The index, in the block's order, of the section listed first of the two.
+        earlier: usize,
+        /// The index of the section listed next, which stations at or before it.
+        later: usize,
+    },
     /// A spine with fewer than two distinct points has nothing to station along.
     SpineHasNoLength,
     /// The sections reach further from the spine than its tightest bend is wide, so the solid
     /// would fold through itself. The sweep's own refusal, for the same reason.
-    FoldsThroughItself { curvature: f64, reach: f64 },
+    FoldsThroughItself {
+        /// The spine's tightest curvature, per millimetre.
+        curvature: f64,
+        /// The furthest the sections, or a smooth loft's rails between them, reach from the
+        /// spine, in millimetres. A thin loft's band is not in this figure, though the refusal
+        /// counts it.
+        reach: f64,
+    },
 }
 
 impl std::fmt::Display for LoftError {
@@ -140,19 +164,36 @@ struct Station {
     /// Each vertex's rail slope here, per millimetre of arc: central over the neighbouring
     /// stations, one-sided at the ends. Empty for a linear loft, which has no rails.
     slopes: Vec<Vector2<f64>>,
+    /// Where a thin loft's material lies across the section here, as two offsets -- outward
+    /// positive round a loop, as its distance is signed; about the curve along an open chain.
+    /// Nought and nought for a solid loft, which reads none.
+    band: (f64, f64),
+}
+
+/// What kind of band a thin loft's sections are, which every section of one loft agrees on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoftWallKind {
+    /// Round closed loops: each loop's distance moved and folded about its band.
+    Loop,
+    /// Along open chains, centred on the curve, its two ends cut square or rounded.
+    Open {
+        /// Whether the ends are rounded rather than cut square.
+        round: bool,
+    },
 }
 
 /// Sections passed through in turn along a centerline.
 #[derive(Clone, Debug)]
 pub struct Lofted {
     stations: Vec<Station>,
+    /// The centerline the sections are stationed along, as a polyline in millimetres.
     pub spine: Spine,
     frame: SpineFrame,
     smooth: Smooth,
     /// `√(1 + along²) / (1 − κ·ρ)`: see [`Lofted::stretch`].
     stretch: f64,
     /// How far each section's own plane is from square to the spine at its station, in
-    /// degrees -- the **tilt reading** of `loft-spec.md` §3, one per section.
+    /// degrees -- the **tilt reading** of the loft spec §3, one per section.
     tilts: Vec<f64>,
     /// How far past the furthest vertex of any listed section a smooth rail can bulge between
     /// two stations. See [`Lofted::overshoot`].
@@ -164,6 +205,8 @@ pub struct Lofted {
     /// [`Lofted::with_rims`] says otherwise; kept apart from the build, which is shared by every
     /// reader of the same sections and does not depend on it.
     rims: crate::graph_field::Rim,
+    /// What a thin loft's sections are, or `None` for a solid one.
+    wall: Option<LoftWallKind>,
 }
 
 /// The centerline a loft builds for itself when it is given none: a cubic from the first
@@ -180,7 +223,7 @@ pub struct Lofted {
 /// and the chord is used instead.
 ///
 /// **It is a guess, and the panel says so** by drawing it dashed and offering to make it a
-/// real curve. `loft-spec.md` §3 carries the ruling and the trade-off.
+/// real curve. The loft spec §3 carries the ruling and the trade-off.
 pub(crate) fn derived_centerline(sections: &[Vec<Point3<f64>>], samples: usize) -> Option<Vec<Point3<f64>>> {
     let [a, c0, c1, b] = derived_centerline_cubic(sections)?;
     let n = samples.max(2);
@@ -623,17 +666,207 @@ fn by_arc(loops: &[Loop], corners: &[Vec<usize>], samples: usize) -> Vec<Vec<Poi
     out
 }
 
+/// An open polyline, read by arc length from its first point.
+struct Strand {
+    points: Vec<Point2<f64>>,
+    /// Arc length from the first point to each point.
+    arc: Vec<f64>,
+    /// The absolute turn at each point, in radians; nought at the two ends, which have none.
+    turns: Vec<f64>,
+}
+
+impl Strand {
+    fn new(points: &[Point2<f64>]) -> Self {
+        let mut kept: Vec<Point2<f64>> = Vec::with_capacity(points.len());
+        for p in points {
+            if kept.last().is_none_or(|q| (p - q).norm() > 1e-12) {
+                kept.push(*p);
+            }
+        }
+        let n = kept.len();
+        let mut arc = Vec::with_capacity(n);
+        let mut total = 0.0;
+        for i in 0..n {
+            if i > 0 {
+                total += (kept[i] - kept[i - 1]).norm();
+            }
+            arc.push(total);
+        }
+        let turns = (0..n)
+            .map(|i| {
+                if i == 0 || i + 1 == n {
+                    return 0.0;
+                }
+                let (before, after) = (kept[i] - kept[i - 1], kept[i + 1] - kept[i]);
+                (before.x * after.y - before.y * after.x).atan2(before.dot(&after)).abs()
+            })
+            .collect();
+        Self { points: kept, arc, turns }
+    }
+
+    fn length(&self) -> f64 {
+        self.arc.last().copied().unwrap_or(0.0)
+    }
+
+    fn reversed(&self) -> Self {
+        let mut points = self.points.clone();
+        points.reverse();
+        Self::new(&points)
+    }
+
+    /// The interior points the correspondence keeps exactly, by [`Loop::corners`]' rule: a
+    /// turn past [`CORNER_DEGREES`], and the ends of a long straight run. The two ends are kept
+    /// whatever, and are not listed.
+    fn corners(&self) -> Vec<usize> {
+        let n = self.points.len();
+        if n < 3 {
+            return Vec::new();
+        }
+        let limit = CORNER_DEGREES.to_radians();
+        let mut kept: Vec<bool> = self.turns.iter().map(|t| *t > limit).collect();
+        let mut bounds: Vec<usize> = vec![0];
+        bounds.extend((1..n - 1).filter(|&i| self.turns[i] > FLAT_TURN));
+        bounds.push(n - 1);
+        let long = STRAIGHT_RUN_SPACINGS * self.length() / LOFT_SAMPLES as f64;
+        for w in bounds.windows(2) {
+            if self.arc[w[1]] - self.arc[w[0]] > long {
+                kept[w[0]] = true;
+                kept[w[1]] = true;
+            }
+        }
+        (1..n - 1).filter(|&i| kept[i]).collect()
+    }
+
+    /// The point `s` millimetres along, held to the ends.
+    fn at(&self, s: f64) -> Point2<f64> {
+        let n = self.points.len();
+        if n < 2 {
+            return self.points.first().copied().unwrap_or_else(Point2::origin);
+        }
+        let s = s.clamp(0.0, self.length());
+        let i = match self.arc.binary_search_by(|a| a.total_cmp(&s)) {
+            Ok(i) => i.min(n - 2),
+            Err(i) => i.saturating_sub(1).min(n - 2),
+        };
+        let run = self.arc[i + 1] - self.arc[i];
+        let t = if run > 0.0 { (s - self.arc[i]) / run } else { 0.0 };
+        self.points[i] + (self.points[i + 1] - self.points[i]) * t
+    }
+}
+
+/// [`correspond`] for open chains: each turned to run the way the one before it runs, then
+/// matched end to end -- **corner to corner where every chain has as many**, each run between
+/// two of them given vertices by how much it turns as [`run_counts`] gives a loop's, and at the
+/// same shares of its own length in every chain; otherwise each keeps its own corners and spreads
+/// the rest evenly along itself. An open chain has a first point, so there is no start to search
+/// for, only a direction.
+fn correspond_open(sections: &[Vec<Point2<f64>>]) -> Vec<Vec<Point2<f64>>> {
+    let mut strands: Vec<Strand> = Vec::with_capacity(sections.len());
+    for s in sections {
+        let strand = Strand::new(s);
+        let flipped = strands.last().is_some_and(|before: &Strand| {
+            let (b0, b1) = (before.points[0], *before.points.last().expect("two points"));
+            let (a0, a1) = (strand.points[0], *strand.points.last().expect("two points"));
+            (a1 - b0).norm_squared() + (a0 - b1).norm_squared()
+                < (a0 - b0).norm_squared() + (a1 - b1).norm_squared()
+        });
+        strands.push(if flipped { strand.reversed() } else { strand });
+    }
+    let corners: Vec<Vec<usize>> = strands.iter().map(Strand::corners).collect();
+    let most = corners.iter().map(Vec::len).max().unwrap_or(0);
+    let drawn = strands.iter().map(|s| s.points.len()).max().unwrap_or(0);
+    let samples = LOFT_SAMPLES.min(drawn).max(2 * most + 2).max(2);
+    let c = corners[0].len();
+    if corners.iter().all(|k| k.len() == c) {
+        // The runs between the ends and the corners, `c + 1` of them in every chain.
+        let breaks = |k: usize| -> Vec<usize> {
+            let mut b = vec![0];
+            b.extend(corners[k].iter().copied());
+            b.push(strands[k].points.len() - 1);
+            b
+        };
+        let all: Vec<Vec<usize>> = (0..strands.len()).map(breaks).collect();
+        let mut counts: Vec<usize> = (0..=c)
+            .map(|j| {
+                (0..strands.len())
+                    .map(|k| {
+                        let (a, b) = (all[k][j], all[k][j + 1]);
+                        let turn: f64 = strands[k].turns[a + 1..b].iter().sum();
+                        let length = strands[k].arc[b] - strands[k].arc[a];
+                        (turn * length / (8.0 * LOFT_SAG_MM)).sqrt().ceil() as usize
+                    })
+                    .max()
+                    .unwrap_or(0)
+                    .max(1)
+            })
+            .collect();
+        let budget = samples.saturating_sub(1).max(c + 1);
+        while counts.iter().sum::<usize>() > budget {
+            let j = (0..counts.len()).max_by_key(|&j| counts[j]).unwrap_or(0);
+            if counts[j] <= 1 {
+                break;
+            }
+            counts[j] -= 1;
+        }
+        return (0..strands.len())
+            .map(|k| {
+                let mut out = Vec::with_capacity(counts.iter().sum::<usize>() + 1);
+                for j in 0..=c {
+                    let (from, to) = (strands[k].arc[all[k][j]], strands[k].arc[all[k][j + 1]]);
+                    for i in 0..counts[j] {
+                        out.push(strands[k].at(from + (to - from) * i as f64 / counts[j] as f64));
+                    }
+                }
+                out.push(*strands[k].points.last().expect("two points"));
+                out
+            })
+            .collect();
+    }
+    strands
+        .iter()
+        .zip(&corners)
+        .map(|(strand, kept)| {
+            let total = strand.length();
+            let even = samples - 2 - kept.len();
+            let mut at: Vec<f64> = kept
+                .iter()
+                .map(|&i| strand.arc[i])
+                .chain((0..even).map(|i| total * (i as f64 + 1.0) / (even as f64 + 1.0)))
+                .collect();
+            at.sort_by(|a, b| a.total_cmp(b));
+            std::iter::once(strand.points[0])
+                .chain(at.into_iter().map(|s| strand.at(s)))
+                .chain(std::iter::once(*strand.points.last().expect("two points")))
+                .collect()
+        })
+        .collect()
+}
+
 impl Lofted {
     /// A loft, or the reason there cannot be one.
     ///
     /// `sections` are the world-space polylines in the order the block lists them; `seed` is
     /// the direction the first section's own `+u` axis should point, as the sweep's is.
+    #[cfg(test)]
     pub(crate) fn new(
         sections: &[Vec<Point3<f64>>],
         spine: Spine,
         seed: Vector3<f64>,
         smooth: Smooth,
     ) -> Result<Self, LoftError> {
+        Self::walled(sections, spine, seed, smooth, None)
+    }
+
+    /// A loft whose sections are walls, each with its band, or a solid one for `None`. Open
+    /// chains are read as chains: oriented to run the same way, and matched end to end.
+    pub(crate) fn walled(
+        sections: &[Vec<Point3<f64>>],
+        spine: Spine,
+        seed: Vector3<f64>,
+        smooth: Smooth,
+        wall: Option<(&[(f64, f64)], LoftWallKind)>,
+    ) -> Result<Self, LoftError> {
+        let open = matches!(wall, Some((_, LoftWallKind::Open { .. })));
         if sections.len() < 2 {
             return Err(LoftError::TooFewSections(sections.len()));
         }
@@ -650,8 +883,8 @@ impl Lofted {
         let mut flats: Vec<Vec<Point2<f64>>> = Vec::with_capacity(sections.len());
         let mut tilts: Vec<f64> = Vec::with_capacity(sections.len());
         for points in sections {
-            let points = without_seam(points);
-            if points.len() < 3 {
+            let points = if open { points.as_slice() } else { without_seam(points) };
+            if points.len() < if open { 2 } else { 3 } {
                 return Err(LoftError::TooFewSections(0));
             }
             let near = spine.nearest(centroid_of(points)).ok_or(LoftError::SpineHasNoLength)?;
@@ -687,11 +920,17 @@ impl Lofted {
             }
         }
 
-        let resampled = correspond(&flats);
+        let resampled = if open { correspond_open(&flats) } else { correspond(&flats) };
         let mut stations: Vec<Station> = ats
             .iter()
             .zip(resampled)
-            .map(|(at, vertices)| Station { at: *at, vertices, slopes: Vec::new() })
+            .enumerate()
+            .map(|(k, (at, vertices))| Station {
+                at: *at,
+                vertices,
+                slopes: Vec::new(),
+                band: wall.and_then(|(bands, _)| bands.get(k).copied()).unwrap_or((0.0, 0.0)),
+            })
             .collect();
         if smooth == Smooth::Hermite {
             let last = stations.len() - 1;
@@ -740,27 +979,76 @@ impl Lofted {
             }
         }
         let overshoot = (hull - reach).max(0.0);
+        // **A band reaches past its curve, and moves along the path at a rate of its own.** Round
+        // a loop only the outward offset puts material further out; along an open chain either
+        // side does. Each offset runs straight between two stations, and a reading of
+        // `|d − m| − r` changes with them at most as fast as the faster of the two moves, which
+        // adds to what the vertices' travel already costs.
+        let outer = stations
+            .iter()
+            .map(|s| if open { s.band.0.abs().max(s.band.1.abs()) } else { s.band.1.max(0.0) })
+            .fold(0.0f64, f64::max);
+        let mut band_rate: f64 = 0.0;
+        for w in stations.windows(2) {
+            let h = w[1].at - w[0].at;
+            let moved = (w[1].band.0 - w[0].band.0).abs().max((w[1].band.1 - w[0].band.1).abs());
+            if h > 0.0 {
+                band_rate = band_rate.max(moved / h);
+            }
+        }
+        let along = along + band_rate;
         let curvature = crate::max_curvature(spine.points());
-        let product = curvature * hull;
+        let product = curvature * (hull + outer);
         if product >= 1.0 {
             return Err(LoftError::FoldsThroughItself { curvature, reach: hull });
         }
+        // **The sweep's bound, for the landing a sweep under a law makes.** In the plane the
+        // reading is a true distance to the section, rate one; along the path the section's
+        // vertices move at most `along` millimetres per millimetre of arc, and a distance to a
+        // thing whose every point moves that fast changes that fast. Landed on its own plane,
+        // the reading owes the polyline what [`crate::swept::LandingBend`] reads within each
+        // leg -- the planes' turn, the frame's lean off the leg and its twist -- where the
+        // first landing owed the bend at the joints. No grid is sampled and nothing is
+        // estimated.
+        //
+        // **Where a leg's own bend is tighter than the section reaches, the divisor it always
+        // had stands**, for the reason a sweep's does: inside such a corner the short leg's
+        // planes cross within the section, and no divisor bounds a reading there.
+        let stretch = crate::swept::LandingBend::of(spine.points(), &frame)
+            .stretch(along, hull + outer)
+            .unwrap_or((1.0 + along * along).sqrt() / (1.0 - product));
         Ok(Self {
             stations,
             spine,
             frame,
             smooth,
-            // **The sweep's bound.** In the plane the reading is a true distance to the
-            // section, rate one; along the path the section's vertices move at most `along`
-            // millimetres per millimetre of arc, and a distance to a thing whose every point
-            // moves that fast changes that fast; and the bend stretches the station planes as
-            // it stretches a sweep's. No grid is sampled and nothing is estimated.
-            stretch: (1.0 + along * along).sqrt() / (1.0 - product),
+            stretch,
             tilts,
             overshoot,
             bend: product,
             rims: crate::graph_field::Rim::default(),
+            wall: wall.map(|(_, kind)| kind),
         })
+    }
+
+    /// What a thin loft's sections are, or `None` for a solid loft.
+    pub fn wall(&self) -> Option<LoftWallKind> {
+        self.wall
+    }
+
+    /// Section `k`'s band: the two offsets across its curve its material lies between. Nought
+    /// and nought for a solid loft.
+    pub fn band(&self, k: usize) -> (f64, f64) {
+        self.stations[k].band
+    }
+
+    /// The band at `t` through span `i`, as its middle and its half-width: straight between the
+    /// two listed ones whatever the smoothness, which is what the stretch is bounded for.
+    fn band_at(&self, i: usize, t: f64) -> (f64, f64) {
+        let (a, b) = (self.stations[i].band, self.stations[i + 1].band);
+        let lo = a.0 + (b.0 - a.0) * t;
+        let hi = a.1 + (b.1 - a.1) * t;
+        (0.5 * (lo + hi), 0.5 * (hi - lo))
     }
 
     /// The same loft with its rims cut as told. A copy, because the build it starts from is the
@@ -770,9 +1058,14 @@ impl Lofted {
     }
 
     /// How deep the material goes in the first and the last section, the shallower of the two --
-    /// what a rim at either end is held to (`round-chamfer-spec.md` §4). `Footprint::depth`, the
+    /// what a rim at either end is held to (the round chamfer spec §4). `Footprint::depth`, the
     /// sampled inradius, of each end's own polygon.
     pub fn end_depth(&self) -> f64 {
+        // A wall's depth is half its own thickness, at either end, whatever its curve encloses.
+        if self.wall.is_some() {
+            let half = |k: usize| 0.5 * (self.stations[k].band.1 - self.stations[k].band.0);
+            return half(0).min(half(self.stations.len() - 1));
+        }
         let depth = |k: usize| {
             crate::Profile::new(self.stations[k].vertices.clone())
                 .map(|p| crate::Footprint::Closed(p).depth())
@@ -850,7 +1143,7 @@ impl Lofted {
     }
 
     /// The least area the section has between two listed ones, as a share of the smaller of
-    /// the two — the **neck reading** of `loft-spec.md` §6, as §13 reads it.
+    /// the two — the **neck reading** of the loft spec §6, as §13 reads it.
     ///
     /// **A reading, not a refusal and not a knob.** A section whose vertices travel keeps its
     /// area where a mix of distances lost it, so this no longer fires for two sections apart;
@@ -858,6 +1151,10 @@ impl Lofted {
     /// twisted against its neighbour further than its corners can be matched -- whose polygon
     /// pinches to a bow tie between them. Under a half the panel says so in a sentence.
     pub fn neck(&self) -> Option<(usize, f64)> {
+        // An open chain encloses nothing, so it has no area to pinch.
+        if matches!(self.wall, Some(LoftWallKind::Open { .. })) {
+            return None;
+        }
         let mut worst: Option<(usize, f64)> = None;
         for i in 0..self.stations.len().saturating_sub(1) {
             let ends = self.area(i, 0.0).min(self.area(i, 1.0));
@@ -954,6 +1251,35 @@ impl Lofted {
         }
         if inside { -nearest } else { nearest }
     }
+
+    /// The distance from `q` to a centred band of half-width `r` along the open chain at `t`
+    /// through span `i`: the union of a rectangle along each segment and a disc at each joint,
+    /// and at the two ends when they are round. The shader's `loft_open_distance` is this.
+    ///
+    /// **Exact outside, a bound inside**: the least of the pieces' own distances is the distance
+    /// to their union out of it, and within it says no more than how deep the deepest piece is.
+    fn open_distance(&self, i: usize, t: f64, q: Point2<f64>, r: f64, round: bool) -> f64 {
+        let n = self.stations[i].vertices.len();
+        let mut a = self.vertex(i, t, 0);
+        let mut best = if round { (q - a).norm() - r } else { f64::INFINITY };
+        for j in 1..n {
+            let b = self.vertex(i, t, j);
+            let ab = b - a;
+            let length = ab.norm();
+            if length > 0.0 {
+                let dir = ab / length;
+                let d = q - a;
+                let u = (d.dot(&dir) - 0.5 * length).abs() - 0.5 * length;
+                let v = (dir.x * d.y - dir.y * d.x).abs() - r;
+                best = best.min(Vector2::new(u.max(0.0), v.max(0.0)).norm() + u.max(v).min(0.0));
+            }
+            if j + 1 < n || round {
+                best = best.min((q - b).norm() - r);
+            }
+            a = b;
+        }
+        best
+    }
 }
 
 impl ScalarField for Lofted {
@@ -961,19 +1287,29 @@ impl ScalarField for Lofted {
         let Some(near) = self.spine.nearest(p) else {
             return f64::INFINITY;
         };
-        let (tangent, normal) = self.frame.at(&self.spine, near.arc);
-        let binormal = tangent.cross(&normal);
-        let d = p - near.point;
-        let q = Point2::new(d.dot(&normal), d.dot(&binormal));
-        // **The arc, unclamped.** `Spine::nearest` clamps to the ends, so past either one it
-        // reports that end's own arc and leaves the overshoot in the tangential part of `d`.
-        // Adding it back is what gives a cap its distance — without it the slab read nought
-        // everywhere beyond the solid, and a point ten millimetres under the base measured
-        // only its distance across the section. The sweep carries the same overshoot in its
-        // slide, for the same reason.
-        let w = near.arc + d.dot(&tangent);
+        // **Read in the section that contains the point**, as a sweep held square under a law is
+        // (`land_square_on`): the plane through it among the frame's own, found in closed form on
+        // the leg the nearest place is on or the one beside it. The first landing slid along the
+        // nearest place's tangent and read about a place beside the path on a bend, and a section
+        // that changes along the path -- which a loft's does by definition -- stepped where two
+        // nearest places met at a joint: 0.271 mm at worst on a section lofted to a third its size.
+        //
+        // **The arc, unclamped**, past either end: the landing slides along the end leg, which is
+        // what gives a cap its distance. Without it the slab read nought everywhere beyond the
+        // solid, and a point ten millimetres under the base measured only its distance across the
+        // section.
+        let landed = crate::swept::land_square_on(&self.spine, &self.frame, p, &near);
+        let q = Point2::new(landed.from.dot(&landed.u), landed.from.dot(&landed.v));
+        let w = landed.w;
         let (i, t) = self.span_at(w);
-        let section = self.section_distance(i, t, q);
+        let section = match self.wall {
+            None => self.section_distance(i, t, q),
+            Some(LoftWallKind::Loop) => {
+                let (m, r) = self.band_at(i, t);
+                (self.section_distance(i, t, q) - m).abs() - r
+            }
+            Some(LoftWallKind::Open { round }) => self.open_distance(i, t, q, self.band_at(i, t).1, round),
+        };
 
         // The slab over the stretch the sections occupy, as a sweep's is over its window.
         let (first, last) = (
@@ -1162,16 +1498,16 @@ mod tests {
             let half = 30.0f64.to_radians();
             let mut out = Vec::new();
             let centre = (gentle - tight) * half.cos();
-            for (sign, base) in [(1.0, 0.0), (-1.0, 180.0)] {
+            for (sign, base) in [(1.0, 0.0_f64), (-1.0, 180.0)] {
                 for step in 0..60 {
-                    let a = (-30.0 + step as f64).to_radians() + f64::from(base).to_radians();
+                    let a = (-30.0 + step as f64).to_radians() + base.to_radians();
                     out.push(Point2::new(
                         gentle * a.cos() - sign * centre,
                         gentle * a.sin(),
                     ));
                 }
                 for step in 0..120 {
-                    let a = (30.0 + step as f64).to_radians() + f64::from(base).to_radians();
+                    let a = (30.0 + step as f64).to_radians() + base.to_radians();
                     out.push(Point2::new(
                         tight * a.cos(),
                         tight * a.sin() + sign * (gentle - tight) * half.sin(),
@@ -1467,7 +1803,7 @@ mod tests {
     }
 
     /// **A section carried across the spine keeps its area**, which mixing two distance
-    /// fields could not do (`morph-spec.md` §2) and vertex correspondence does by
+    /// fields could not do (the morph spec §2) and vertex correspondence does by
     /// construction: the circle travels. The neck reading, which fired for this under the
     /// first design, is quiet -- and the surface really is there in the middle.
     #[test]
@@ -1592,9 +1928,109 @@ mod tests {
         }
     }
 
+    /// A ring lofted to one a third its size along a bend in two planes, and the spine it is on.
+    fn shrinking_along_a_bend() -> (Lofted, Spine) {
+        let bend: Vec<Point3<f64>> = (0..=60)
+            .map(|i| {
+                let a = 0.9 * std::f64::consts::PI * i as f64 / 60.0;
+                Point3::new(40.0 * a.sin(), 6.0 * a.sin() * a.sin(), 40.0 * (1.0 - a.cos()))
+            })
+            .collect();
+        let spine = Spine::new(bend);
+        let n = spine.points().len();
+        let square_ring = |k: usize, r: f64| -> Vec<Point3<f64>> {
+            // Drawn square to the spine at its own sample, so the section is one shape all the
+            // way and only its size changes.
+            let c = spine.points()[k];
+            let t = (spine.points()[(k + 1).min(n - 1)] - spine.points()[k.saturating_sub(1)]).normalize();
+            let u = t.cross(&Vector3::y()).normalize();
+            let v = t.cross(&u);
+            (0..48)
+                .map(|i| {
+                    let a = TAU * i as f64 / 48.0;
+                    c + (u * a.cos() + v * a.sin()) * r
+                })
+                .collect()
+        };
+        let sections = [square_ring(6, 9.0), square_ring(n - 7, 3.0)];
+        let lofted = Lofted::new(&sections, spine.clone(), Vector3::y(), Smooth::Linear).expect("the two rings loft");
+        (lofted, spine)
+    }
+
+    /// **A loft reads one section either side of every joint of its path.** Its section changes
+    /// along the path by definition, so a point read in the section beside the path -- the first
+    /// landing, which slid along the nearest place's tangent -- stepped where two nearest places
+    /// met at a joint: 18 of 61 joints, 0.271 mm at worst, on a 120 mm ring lofted to a third its
+    /// size (`examples/sweep_joint_steps.rs -- loft`). Landed in the plane that contains it, a
+    /// point a hair either side of a joint's bisector reads what the other side does.
+    #[test]
+    fn a_loft_reads_one_section_either_side_of_each_joint() {
+        let (lofted, spine) = shrinking_along_a_bend();
+        let pts = spine.points();
+        let mut checked = 0;
+        for j in 8..pts.len() - 8 {
+            let (before, after) = ((pts[j] - pts[j - 1]).normalize(), (pts[j + 1] - pts[j]).normalize());
+            let n = (before + after).normalize();
+            let e1 = n.cross(&Vector3::y()).normalize();
+            let e2 = n.cross(&e1);
+            for k in 0..24 {
+                let phi = TAU * k as f64 / 24.0;
+                for step in 1..=24 {
+                    let p = pts[j] + (e1 * phi.cos() + e2 * phi.sin()) * (0.5 * step as f64);
+                    let (front, back) = (p + n * 1e-6, p - n * 1e-6);
+                    let gap = (lofted.distance(front) - lofted.distance(back)).abs();
+                    assert!(gap < 1e-5, "joint {j}, {:.1} mm out at {phi:.2}: the two sides read {gap} apart", 0.5 * step as f64);
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 10_000, "{checked}");
+    }
+
+    /// **And it never overstates on the same loft**: from every probe that reads outside, the
+    /// ball the reading claims is empty along twenty-six directions -- the faces, edges and
+    /// corners of a cube -- inside the bend, outside it and past both caps.
+    #[test]
+    fn a_loft_landed_on_its_own_planes_never_overstates() {
+        let (lofted, _) = shrinking_along_a_bend();
+        let mut dirs = Vec::new();
+        for x in -1..=1 {
+            for y in -1..=1 {
+                for z in -1..=1 {
+                    if (x, y, z) != (0, 0, 0) {
+                        dirs.push(Vector3::new(x as f64, y as f64, z as f64).normalize());
+                    }
+                }
+            }
+        }
+        let mut walked = 0;
+        for x in -6..=12 {
+            for y in -4..=4 {
+                for z in -3..=12 {
+                    let from = Point3::new(x as f64 * 5.0, y as f64 * 4.0, z as f64 * 6.0);
+                    let claimed = lofted.distance(from);
+                    if claimed <= 0.0 {
+                        continue;
+                    }
+                    walked += 1;
+                    for d in &dirs {
+                        for step in 1..=16 {
+                            let at = from + d * (claimed * step as f64 / 16.0);
+                            assert!(
+                                lofted.distance(at) > -1e-9,
+                                "from {from:?} along {d:?}: crossed the surface inside a claimed {claimed}",
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(walked > 1000, "{walked}");
+    }
+
     /// **The derived centerline sets off along each end section's own normal**, which is what
     /// makes two parallel circles offset sideways produce an S rather than a straight line
-    /// through them. `loft-spec.md` §3's acceptance.
+    /// through them. The loft spec §3's acceptance.
     #[test]
     fn a_derived_centerline_leaves_each_section_along_its_own_normal() {
         // Two circles in parallel planes (both normal to +z), offset in x: the path has to
@@ -1639,7 +2075,7 @@ mod tests {
             "and inside the last"
         );
         // And the neck reading is healthy: a derived centerline keeps the sections overlapping,
-        // which is the whole argument for having one (`morph-spec.md` section 2).
+        // which is the whole argument for having one (the morph spec section 2).
         let (_, share) = lofted.neck().expect("a span");
         assert!(share > 0.5, "its own centerline should not neck: {share}");
     }
@@ -1665,6 +2101,124 @@ mod tests {
             "refused as {err:?} rather than for folding"
         );
         assert!(err.to_string().contains("fold"), "{err}");
+    }
+
+    fn line(half: f64, at: f64) -> Vec<Point3<f64>> {
+        (0..=4).map(|i| Point3::new(-half + half * 0.5 * i as f64, 0.0, at)).collect()
+    }
+
+    /// **A thin loft between two equal rings is the tube a thin extrude makes**: the wall
+    /// centred on the ring, a thickness across, open at both ends, and read as a distance.
+    #[test]
+    fn a_thin_loft_between_equal_rings_is_a_tube_open_at_both_ends() {
+        let lofted = Lofted::walled(
+            &[circle(20.0, 0.0, 720), circle(20.0, 50.0, 720)],
+            straight(50.0),
+            Vector3::x(),
+            Smooth::Linear,
+            Some((&[(-1.0, 1.0), (-1.0, 1.0)], LoftWallKind::Loop)),
+        )
+        .expect("two rings loft thin");
+        assert!((lofted.stretch() - 1.0).abs() < 1e-9, "nothing moves, so nothing is divided");
+        let at = |x: f64, z: f64| lofted.distance(Point3::new(x, 0.0, z));
+        assert!((at(20.0, 25.0) + 1.0).abs() < 0.05, "the middle of the wall is a half-thickness deep");
+        assert!((at(23.0, 25.0) - 2.0).abs() < 0.05, "outside the wall: {}", at(23.0, 25.0));
+        assert!((at(15.0, 25.0) - 4.0).abs() < 0.05, "inside the tube is outside the wall: {}", at(15.0, 25.0));
+        assert!(at(0.0, 25.0) > 18.0, "the bore is empty");
+        assert!((at(20.0, -3.0) - 3.0).abs() < 0.05, "the ends are open and cut square: {}", at(20.0, -3.0));
+        assert_eq!(lofted.end_depth(), 1.0, "a wall's depth is half its thickness");
+        assert!(lofted.neck().is_some(), "a ring still encloses an area");
+
+        let points: Vec<Point3<f64>> = (0..60)
+            .map(|i| {
+                let r = [13.0, 17.0, 23.0, 27.0][i % 4];
+                let a = TAU * (i % 7) as f64 / 7.0;
+                Point3::new(r * a.cos(), r * a.sin(), 10.0 + (i % 5) as f64 * 7.0)
+            })
+            .collect();
+        let deviation = crate::gradient_deviation(&lofted, &points, 1e-4);
+        assert!(deviation < 1e-3, "a thin loft between equal rings is a distance: {deviation}");
+    }
+
+    /// **The band runs straight from one section's to the next's**, and the rate it changes at
+    /// is in the bound: a wall 2 mm thick at one ring and 6 mm at the other is 4 mm half way.
+    #[test]
+    fn a_thin_loft_thickens_straight_between_its_sections_and_divides_by_it() {
+        let lofted = Lofted::walled(
+            &[circle(20.0, 0.0, 720), circle(20.0, 50.0, 720)],
+            straight(50.0),
+            Vector3::x(),
+            Smooth::Linear,
+            Some((&[(-1.0, 1.0), (-3.0, 3.0)], LoftWallKind::Loop)),
+        )
+        .expect("two rings loft thin");
+        let raw = |x: f64, z: f64| lofted.distance(Point3::new(x, 0.0, z)) * lofted.stretch();
+        assert!(raw(22.0, 25.0).abs() < 0.05, "half way the outer face is 2 mm out: {}", raw(22.0, 25.0));
+        assert!(raw(18.0, 25.0).abs() < 0.05, "and the inner 2 mm in: {}", raw(18.0, 25.0));
+        let rate: f64 = 2.0 / 50.0;
+        assert!((lofted.stretch() - (1.0 + rate * rate).sqrt()).abs() < 1e-9, "{}", lofted.stretch());
+        let points: Vec<Point3<f64>> =
+            (0..40).map(|i| Point3::new(26.0 + (i % 5) as f64, (i % 3) as f64 - 1.0, 4.0 + i as f64)).collect();
+        let over = crate::overstatement(&lofted, &points, &crate::probe_directions(), 0.02, 1.5);
+        assert!(over < 1e-6, "a thickening wall never claims room it lacks: {over}");
+    }
+
+    /// **Two open lines are a sheet between them**: a rectangle across each segment, square at
+    /// the ends unless they are round, and a chain drawn the other way round is turned to run
+    /// the way the one before it does rather than twisting the sheet through itself.
+    #[test]
+    fn a_thin_loft_between_two_lines_is_a_sheet_whichever_way_each_was_drawn() {
+        let mut reversed = line(10.0, 50.0);
+        reversed.reverse();
+        for second in [line(10.0, 50.0), reversed] {
+            for round in [false, true] {
+                let lofted = Lofted::walled(
+                    &[line(10.0, 0.0), second.clone()],
+                    straight(50.0),
+                    Vector3::x(),
+                    Smooth::Linear,
+                    Some((&[(-1.0, 1.0), (-1.0, 1.0)], LoftWallKind::Open { round })),
+                )
+                .expect("two lines loft thin");
+                assert!((lofted.stretch() - 1.0).abs() < 1e-9, "the sheet does not twist: {}", lofted.stretch());
+                let at = |p: Point3<f64>| lofted.distance(p);
+                // Across the sheet, whichever way the frame laid it.
+                let across = at(Point3::new(0.0, 3.0, 25.0)).min(at(Point3::new(3.0, 0.0, 25.0)));
+                assert!(at(Point3::new(0.0, 0.0, 25.0)) < -0.99, "the middle of the sheet is inside");
+                assert!((across - 2.0).abs() < 0.01 || (at(Point3::new(0.0, 3.0, 25.0)) - 2.0).abs() < 0.01,
+                    "3 mm off the sheet's middle is 2 mm off its face");
+                assert!(lofted.neck().is_none(), "an open chain encloses nothing to neck");
+                let past = at(Point3::new(12.0, 0.0, 25.0)).min(at(Point3::new(0.0, 12.0, 25.0)));
+                let want = if round { 1.0 } else { 2.0 };
+                assert!((past - want).abs() < 0.01, "2 mm past an end reads {past}, round {round}");
+            }
+        }
+    }
+
+    /// **An open sheet is a distance where it is not folded**, and claims no room it lacks.
+    #[test]
+    fn a_thin_loft_along_open_curves_reads_a_distance() {
+        let bent = |at: f64, lift: f64| -> Vec<Point3<f64>> {
+            (0..=24)
+                .map(|i| {
+                    let a = std::f64::consts::PI * i as f64 / 24.0;
+                    Point3::new(15.0 * a.cos(), 15.0 * a.sin() * lift - 5.0, at)
+                })
+                .collect()
+        };
+        let lofted = Lofted::walled(
+            &[bent(0.0, 1.0), bent(40.0, 0.6)],
+            straight(40.0),
+            Vector3::x(),
+            Smooth::Hermite,
+            Some((&[(-1.5, 1.5), (-1.5, 1.5)], LoftWallKind::Open { round: true })),
+        )
+        .expect("two arcs loft thin");
+        let points: Vec<Point3<f64>> = (0..80)
+            .map(|i| Point3::new(-25.0 + (i % 11) as f64 * 5.0, -20.0 + (i % 7) as f64 * 6.0, -5.0 + (i % 13) as f64 * 4.0))
+            .collect();
+        let over = crate::overstatement(&lofted, &points, &crate::probe_directions(), 0.02, 1.5);
+        assert!(over < 1e-6, "an open thin loft never claims room it lacks: {over}");
     }
 }
 

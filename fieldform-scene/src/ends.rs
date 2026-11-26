@@ -66,7 +66,10 @@ pub enum Ends {
     /// direction. That is not refused here: it is a state you pass through while dragging a
     /// point, and a modelling operation that becomes an error mid-gesture is worse than one
     /// that briefly has nothing to draw.
-    From { curve: CurveId },
+    From {
+        /// The curve whose ends these are.
+        curve: CurveId,
+    },
     /// Standing on a block that has a facing: from its origin, along its normal, this long.
     ///
     /// **Because a plane is the other obvious way to say which way something points.** Asked for
@@ -78,7 +81,13 @@ pub enum Ends {
     ///
     /// The length stays the block's own, because a plane has none to give. So moving or turning
     /// the plane moves and re-aims the block, and how long it is remains a number in its panel.
-    On { node: NodeId, length: ParamRef },
+    On {
+        /// The block stood on: a plane, or any block with an origin and a facing.
+        node: NodeId,
+        /// How far along that block's normal the far end is, in millimetres; the panel holds
+        /// it positive.
+        length: ParamRef,
+    },
 }
 
 impl Default for Ends {

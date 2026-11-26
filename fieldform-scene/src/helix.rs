@@ -21,8 +21,10 @@ use crate::graph::ParamRef;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Hand {
+    /// Anticlockwise about `+Z` as it climbs, as an ordinary screw winds; the default.
     #[default]
     Right,
+    /// The mirror image of a right hand: clockwise about `+Z` as it climbs.
     Left,
 }
 
@@ -64,11 +66,26 @@ impl Hand {
 #[serde(rename_all = "snake_case")]
 pub enum CoilSize {
     /// So many turns, this far apart.
-    TurnsPitch { turns: ParamRef, pitch: ParamRef },
+    TurnsPitch {
+        /// How many times the wire goes round; positive, and need not be whole.
+        turns: ParamRef,
+        /// How far the coil climbs along its axis in one turn, in millimetres; positive.
+        pitch: ParamRef,
+    },
     /// This tall, with the turns this far apart.
-    HeightPitch { height: ParamRef, pitch: ParamRef },
+    HeightPitch {
+        /// How far the coil climbs along its axis altogether, in millimetres.
+        height: ParamRef,
+        /// How far the coil climbs along its axis in one turn, in millimetres; positive.
+        pitch: ParamRef,
+    },
     /// So many turns, this tall altogether.
-    TurnsHeight { turns: ParamRef, height: ParamRef },
+    TurnsHeight {
+        /// How many times the wire goes round; positive, and need not be whole.
+        turns: ParamRef,
+        /// How far the coil climbs along its axis altogether, in millimetres.
+        height: ParamRef,
+    },
 }
 
 impl Default for CoilSize {
@@ -144,8 +161,16 @@ impl CoilSize {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CoilSection {
-    Circle { wire: ParamRef },
-    Square { wire: ParamRef },
+    /// A round wire.
+    Circle {
+        /// The wire's diameter, in millimetres.
+        wire: ParamRef,
+    },
+    /// A square wire, its sides along the axis and along the radius in the axial half-plane.
+    Square {
+        /// The length of the square's side, in millimetres.
+        wire: ParamRef,
+    },
 }
 
 impl Default for CoilSection {
@@ -155,6 +180,7 @@ impl Default for CoilSection {
 }
 
 impl CoilSection {
+    /// The word a file and the console use for the shape.
     pub fn name(&self) -> &'static str {
         match self {
             CoilSection::Circle { .. } => "circle",
@@ -164,7 +190,7 @@ impl CoilSection {
 
     /// The same shape with the word changed and the number kept.
     pub fn with_name(&self, name: &str) -> Option<Self> {
-        let wire = self.wire().clone();
+        let wire = *self.wire();
         match name {
             "circle" | "round" => Some(CoilSection::Circle { wire }),
             "square" => Some(CoilSection::Square { wire }),
@@ -179,6 +205,7 @@ impl CoilSection {
         }
     }
 
+    /// The one number, to change it.
     pub fn wire_mut(&mut self) -> &mut ParamRef {
         match self {
             CoilSection::Circle { wire } | CoilSection::Square { wire } => wire,

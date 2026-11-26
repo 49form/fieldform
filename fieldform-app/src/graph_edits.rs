@@ -12,7 +12,7 @@ use crate::*;
 /// values, which is precisely the line between "still the same gesture" and "a new one".
 ///
 /// **The curves a node reads are left out on purpose**, though they are edges to who owns what
-/// (`block-ownership-spec.md` I2). A console line builds its block on defaults and then gives it
+/// (the block ownership spec I2). A console line builds its block on defaults and then gives it
 /// the keys it was told, and it is one undo step because those keys continue the line's gesture:
 /// `revolve profile= axis=` points the frame at a curve after the revolve is made. Comparing curves
 /// would split such a line in two, and its first entry would settle the default for good. A curve
@@ -102,12 +102,12 @@ pub(crate) fn step_history(
     if back { stack.undo(doc) } else { stack.redo(doc) }
 }
 
-/// What a person is told of the moves settling made (`block-ownership-spec.md` §6.3): one line,
+/// What a person is told of the moves settling made (the block ownership spec §6.3): one line,
 /// for a block nothing reads any more.
 ///
 /// **It used to say two things, and item 112 took one away.** The other line was "is now a
 /// variable", for the promotion a second reader caused; settling never declares now
-/// (`notebook-spec.md` §12, R5), so a second reader makes a shared instance and there is nothing
+/// (the notebook spec §12, R5), so a second reader makes a shared instance and there is nothing
 /// to announce. Adoption is still not said, for the reason it never was: adopting is what every
 /// consume does, so it would be a line under every boolean. What is left is the one move nobody
 /// asked for in so many words — the block that held one deleted.
@@ -170,7 +170,7 @@ pub(crate) fn ownership_news(
         .collect()
 }
 
-/// The blocks a drain names, in the order it names them (`block-ownership-spec.md` §4.2, §9.2).
+/// The blocks a drain names, in the order it names them (the block ownership spec §4.2, §9.2).
 ///
 /// **One rule for both now, 2026-10-24** (R1 inverted): the unnamed variables two or more blocks
 /// read. In a frame they are the blocks the settle just declared, and a variable a *person* made
@@ -243,7 +243,7 @@ pub(crate) fn name_value(doc: &mut Document, edits: &mut ParameterEdits, name: S
 /// once the graph has stopped reading it.
 ///
 /// **`then` is the rest of an act the graph edit is only half of**, as the eye Pattern and Mirror
-/// turn on for the body they consume is (`block-ownership-spec.md` §7.3). It goes after the graph
+/// turn on for the body they consume is (the block ownership spec §7.3). It goes after the graph
 /// edit, which settles who owns what inside its own execute, so `then` acts on the settled state, a
 /// redo replays the two in that order, and an undo takes both back. As two entries, taking a
 /// pattern back took two presses of Ctrl+Z, and the one Ctrl+Y after them brought the pattern back
@@ -336,7 +336,7 @@ pub(crate) fn record_graph_edit_with(
 /// flag says.
 ///
 /// Only `shown`: `hidden` is what a body's eye means, and every consume clears it on purpose so a
-/// block hidden and then consumed comes back when let go of (`block-ownership-spec.md` §7.2).
+/// block hidden and then consumed comes back when let go of (the block ownership spec §7.2).
 ///
 /// The flag is asked first, and few blocks hold it, so a drag's every frame walks the graph only
 /// for those.
@@ -405,32 +405,3 @@ pub(crate) fn remove_unread_parameter(
     Ok(true)
 }
 
-/// The numbers a typed direction's X, Y and Z read now, held across a step through the history for
-/// [`keep_typed_direction`]; `None` for a direction with nothing typed.
-pub(crate) fn typed_direction(doc: &Document, sweep: &fieldform_scene::Sweep) -> Option<[f64; 3]> {
-    match sweep {
-        fieldform_scene::Sweep::Toward { xyz } => Some(xyz.map(|r| doc.resolve(&r).unwrap_or(0.0))),
-        _ => None,
-    }
-}
-
-/// Puts each of a typed direction's X, Y and Z that names a parameter the document no longer holds
-/// back to the number it read before the step, `was`.
-///
-/// **For the draft pull, the one reader of a parameter the history cannot see.** The pull is the
-/// analysis panel's own state, so it is not on the history, and its "or use" can point it at a
-/// parameter a naming made. Undoing that naming takes the parameter out once nothing in the
-/// document reads it, and the pull read `missing` and resolved to nought. It goes back to the
-/// number instead, which is what the × beside a named value does.
-pub(crate) fn keep_typed_direction(doc: &Document, sweep: &mut fieldform_scene::Sweep, was: Option<[f64; 3]>) {
-    let (fieldform_scene::Sweep::Toward { xyz }, Some(was)) = (sweep, was) else {
-        return;
-    };
-    for (r, number) in xyz.iter_mut().zip(was) {
-        if let ParamRef::Named(id) = *r
-            && !doc.parameters.contains_key(&id)
-        {
-            *r = ParamRef::Literal(number);
-        }
-    }
-}

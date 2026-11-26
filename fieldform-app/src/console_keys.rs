@@ -17,7 +17,7 @@
 //! the other half of that test: an exhaustive match over `Node`, so a kind added without a
 //! console verb does not compile until someone says which verb, or why none.
 //!
-//! **A value is a number, a parameter's name, or a block's name** (`benchmark-suite-instructions.md`
+//! **A value is a number, a parameter's name, or a block's name** (the benchmark suite instructions
 //! §2 A9). Inline expressions are not accepted -- `param name=h expr="s/2"` then `h` -- so there
 //! is one expression mechanism and one cycle check. A block's name is accepted only where the
 //! kernel accepts a driver (`driven_refusal`): an offset's distance, a morph's amount, a pipe's
@@ -26,7 +26,7 @@
 //!
 //! **And `none` wherever a value names an operand**, which is the one word that empties a slot:
 //! `target=none`, `in=none`, `input=none`, read by [`operand_named`] and [`operands_named`]. An
-//! empty slot is a legal, savable state (`notebook-spec.md` §7.2), so a line can make a block
+//! empty slot is a legal, savable state (the notebook spec §7.2), so a line can make a block
 //! before it has anything to put in it and a script can build a part top-down -- which was the
 //! one thing a click could do and a line could not. The word wins over a block called *none*: the
 //! way to name that one is to rename it, as a word that is both a parameter and a block is
@@ -86,11 +86,15 @@ pub enum Keys {
         /// is a recorded gap, not an oversight; the drift test fails on an unrecorded one.
         not_read: &'static [(&'static str, &'static str)],
     },
-    /// The verb reads its own keys in its own code and has not declared them yet. Unknown keys
-    /// pass it unchecked. The reason says which item closes the gap. No verb is here since A6
-    /// declared the curve verbs; kept for a verb added before its keys are written down, which
-    /// is better said in the table than left as a hole in it.
-    #[allow(dead_code)]
+    /// The verb reads its own keys in its own code, and this table cannot list them. Unknown
+    /// keys pass *this* check, and the reason says who refuses them instead. One verb is here:
+    /// `set`, whose keys are `block.field` and `curve.p1` -- another block's words, read against
+    /// that block's own row, so `set ball.bogus=1` is refused there by name.
+    ///
+    /// **Every other verb is `Declared`, and has to be**: a verb with no row at all used to pass
+    /// every key unchecked, which is how `refine bogus=1` refined the cage and `tessellate
+    /// target=ball` tessellated something else. `every_registered_verb_declares_its_keys` holds
+    /// the table to the registry, so a verb added without a row does not pass the suite.
     Undeclared(&'static str),
 }
 
@@ -125,6 +129,17 @@ pub const NOT_A_NODE: &[(&str, &str)] = &[
     ("image.block", "image_tests::every_field_of_the_block_is_a_key_saveimage_reads_or_a_recorded_gap"),
     ("view.section_new", "app_tests::every_field_of_a_section_is_a_key_addsection_reads_or_a_recorded_gap"),
     ("evaluate.comb", "app_tests::every_field_of_a_comb_is_a_key_comb_reads_or_a_recorded_gap"),
+    ("evaluate.isophotes", "app_tests::every_field_of_a_read_is_a_key_its_verb_reads_or_a_recorded_gap"),
+    ("evaluate.highlights", "app_tests::every_field_of_a_read_is_a_key_its_verb_reads_or_a_recorded_gap"),
+    ("evaluate.curvature", "app_tests::every_field_of_a_read_is_a_key_its_verb_reads_or_a_recorded_gap"),
+    ("evaluate.draft", "app_tests::every_field_of_a_read_is_a_key_its_verb_reads_or_a_recorded_gap"),
+];
+
+/// What a surface read's verbs leave unread, each with why.
+const READ_NOT_READ: &[(&str, &str)] = &[
+    ("id", "drawn fresh"),
+    ("part", "the part being edited"),
+    ("kind.read", "the verb is the kind"),
 ];
 
 /// The table. Keys are the block's serialized field names wherever one exists; where the
@@ -179,6 +194,9 @@ pub const VERBS: &[Verb] = &[
                 key("curve", &["curve"]),
                 // A whole profile, closed or open: its key curve, read as one.
                 key("profile", &["curve", "whole_loop"]),
+                // The outline a section cuts from a body: the section, and the body it cuts.
+                key("section", &["section"]),
+                key("body", &["section"]),
                 key("scale", &["scale"]),
                 key("teeth", &["teeth"]),
                 key("flip", &["flip"]),
@@ -365,12 +383,16 @@ pub const VERBS: &[Verb] = &[
     // A hole is cut from `target` (else the body clicked, or the selection); placed by `at=` and
     // `dir=` -- the entry and the way in -- or by `from=` and `to=`, its two points. With neither,
     // the viewport waits for the click. `depth=through` or a number; `designation=` makes it
-    // tapped.
+    // tapped. **The line's name is the hole's**, as every other verb's is the block it makes, and
+    // `into=` names the difference the line wraps a body in, where it makes one: a line makes two
+    // blocks and can name both, so a script never has to guess what the second is called.
     Verb {
         op: "create.hole",
         keys: Keys::Declared {
             reads: &[
                 switch("target"),
+                switch("name"),
+                switch("into"),
                 key("at", &["from"]),
                 key("dir", &["to"]),
                 key("from", &["from"]),
@@ -416,13 +438,13 @@ pub const VERBS: &[Verb] = &[
                 key("axis", &["axis"]),
                 key("jitter", &["jitter"]),
                 key("seed", &["seed"]),
+                // A conformal map: the surface it follows, by its name, and its own numbers.
+                key("surface", &["surface"]),
+                key("cells_per_face", &["cells_per_face"]),
+                key("cell_depth", &["cell_depth"]),
+                key("shell", &["shell"]),
             ],
-            not_read: &[
-                ("surface", "a conformal map follows a quad mesh, which is picked in the panel"),
-                ("cells_per_face", "a conformal map's cells are set in the panel with its mesh"),
-                ("cell_depth", "a conformal map's depth is set in the panel with its mesh"),
-                ("shell", "a conformal map's shell is set in the panel with its mesh"),
-            ],
+            not_read: &[],
         },
     },
     Verb {
@@ -595,7 +617,7 @@ pub const VERBS: &[Verb] = &[
         op: "create.cage",
         keys: Keys::Declared {
             reads: &[],
-            not_read: &[("cage", "the cage is the block: its points are edited by hand, not typed")],
+            not_read: &[("cage", "the cage is the block: a line brings one in with `import file=… as=cage` and moves its points with `setpositions`")],
         },
     },
     // `delete target=Sphere_0`: what goes, by name -- the echo's spelling of a delete, which must not
@@ -644,14 +666,94 @@ pub const VERBS: &[Verb] = &[
     Verb { op: "view.panel", keys: Keys::Declared { reads: &[switch("show"), switch("map")], not_read: &[] } },
     Verb { op: "view.find", keys: Keys::Declared { reads: &[switch("name")], not_read: &[] } },
     Verb { op: "view.environment", keys: Keys::Declared { reads: &[switch("name")], not_read: &[] } },
-    // The V typed (`block-ownership-spec.md` §5.1, §5.2, §11): `variable 'Sphere'` and
+    // The surface reads (`read_block.rs`): a body painted with a diagnostic. `body=` names it,
+    // `block=` names a read that exists to change it, the quoted word is its name; the rest are
+    // the numbers of its kind, each a number or a parameter.
+    Verb {
+        op: "evaluate.isophotes",
+        keys: Keys::Declared {
+            reads: &[
+                switch("name"),
+                switch("block"),
+                key("body", &["body"]),
+                key("hidden", &["hidden"]),
+                key("lines", &["kind.lines"]),
+                key("x", &["kind.direction"]),
+                key("y", &["kind.direction"]),
+                key("z", &["kind.direction"]),
+                key("vector", &["kind.direction"]),
+                key("invert", &["kind.inverted"]),
+            ],
+            not_read: READ_NOT_READ,
+        },
+    },
+    Verb {
+        op: "evaluate.highlights",
+        keys: Keys::Declared {
+            reads: &[
+                switch("name"),
+                switch("block"),
+                key("body", &["body"]),
+                key("hidden", &["hidden"]),
+                key("lines", &["kind.lines"]),
+                key("x", &["kind.toward"]),
+                key("y", &["kind.toward"]),
+                key("z", &["kind.toward"]),
+                key("vector", &["kind.toward"]),
+                key("along", &["kind.along"]),
+                key("height", &["kind.height"]),
+                // Hangs the lights over the body as it stands now.
+                key("fit", &["kind.centre", "kind.radius"]),
+                key("invert", &["kind.inverted"]),
+            ],
+            not_read: READ_NOT_READ,
+        },
+    },
+    Verb {
+        op: "evaluate.curvature",
+        keys: Keys::Declared {
+            reads: &[
+                switch("name"),
+                switch("block"),
+                key("body", &["body"]),
+                key("hidden", &["hidden"]),
+                key("measure", &["kind.measure"]),
+                key("limit", &["kind.limit"]),
+            ],
+            not_read: READ_NOT_READ,
+        },
+    },
+    // `line=` and `off` are the words the draft took as an overlay of the whole view, kept so a
+    // line written then still says what it said.
+    Verb {
+        op: "evaluate.draft",
+        keys: Keys::Declared {
+            reads: &[
+                switch("name"),
+                switch("block"),
+                key("body", &["body"]),
+                key("hidden", &["hidden"]),
+                key("off", &["hidden"]),
+                key("x", &["kind.pull"]),
+                key("y", &["kind.pull"]),
+                key("z", &["kind.pull"]),
+                key("vector", &["kind.pull"]),
+                key("line", &["kind.pull"]),
+                key("angle", &["kind.angle"]),
+                key("tolerance", &["kind.tolerance"]),
+                key("flip", &["kind.flipped"]),
+            ],
+            not_read: READ_NOT_READ,
+        },
+    },
+    // The V typed (the block ownership spec §5.1, §5.2, §11): `variable 'Sphere'` and
     // `inline 'Sphere'`. The name is the row acted on, so it is read as the verb's own, which is
     // also what lets the quoted word be it. Nothing else: where a row goes is the rule's to say,
     // not the line's, exactly as the V has no second question to ask.
     Verb { op: "block.make_variable", keys: Keys::Declared { reads: &[switch("name")], not_read: &[] } },
     Verb { op: "block.put_back_inside", keys: Keys::Declared { reads: &[switch("name")], not_read: &[] } },
     // `rename 'Sphere_0' to=ball`: the row by what it is called, as `variable` takes it, and what
-    // it is to be called. The echo's spelling of a name typed into a row (`interaction-spec.md` §6).
+    // it is to be called. The echo's spelling of a name typed into a row (the interaction spec §6).
     Verb { op: "block.rename", keys: Keys::Declared { reads: &[switch("name"), switch("to")], not_read: &[] } },
     // The picture keys are the Save Image block's own fields, read by `snap` and `saveimage` alike
     // (`image_export::read_image_keys`): `ss` covers `supersample`, `bg` covers `background` and
@@ -768,11 +870,10 @@ pub const VERBS: &[Verb] = &[
                 key("rims_second", &["rims_second"]),
                 key("rims_continuity", &["rims_continuity"]),
                 key("rims_at", &["rims_at"]),
+                // Which way it travels: `normal`, a curve's name, or a direction x,y,z.
+                key("sweep", &["sweep"]),
             ],
-            not_read: &[(
-                "sweep",
-                "which way an extrude travels -- the profile's normal, along a line, toward a point -- is chosen in the panel",
-            )],
+            not_read: &[],
         },
     },
     Verb {
@@ -811,7 +912,7 @@ pub const VERBS: &[Verb] = &[
                 key("ends", &["ends"]),
                 key("spine", &["spine"]),
                 key("section", &["section"]),
-                // The section law (`sweep-v2-spec.md` §6), by its own field names.
+                // The section law (the sweep v2 spec §6), by its own field names.
                 key("taper_scale", &["taper_scale"]),
                 key("taper-scale", &["taper_scale"]),
                 key("taper_draft", &["taper_draft"]),
@@ -835,6 +936,12 @@ pub const VERBS: &[Verb] = &[
                 key("spine", &["spine"]),
                 key("smooth", &["smooth"]),
                 key("g1", &["smooth"]),
+                // A thin loft's wall is each section's, inside the list, and a line sets it on
+                // all of them: so these cover `sections`.
+                key("wall", &["sections"]),
+                key("thickness", &["sections"]),
+                key("side", &["sections"]),
+                key("ends", &["sections"]),
                 key("rims", &["rims"]),
                 key("rims_second", &["rims_second"]),
                 key("rims_continuity", &["rims_continuity"]),
@@ -857,6 +964,95 @@ pub const VERBS: &[Verb] = &[
         op: "create.curve",
         keys: Keys::Declared { reads: &[switch("degree"), switch("p"), switch("w"), switch("on")], not_read: &[] },
     },
+    // **The verbs that make no block, each with what its own code reads.** None had a row, so
+    // none refused a key it did not read: fifty-three operations, nineteen of them reading keys.
+    // Read off each handler, and held to the registry by `every_registered_verb_declares_its_keys`.
+    Verb { op: "create.tessellate", keys: Keys::Declared { reads: &[switch("target"), switch("detail")], not_read: &[] } },
+    Verb { op: "file.export_stl", keys: Keys::Declared { reads: &[switch("file"), switch("target"), switch("detail")], not_read: &[] } },
+    Verb { op: "file.import", keys: Keys::Declared { reads: &[switch("file"), switch("as"), switch("unit")], not_read: &[] } },
+    Verb { op: "file.open", keys: Keys::Declared { reads: &[switch("file")], not_read: &[] } },
+    Verb { op: "cage.refine", keys: Keys::Declared { reads: &[switch("cage")], not_read: &[] } },
+    Verb {
+        op: "construct.axis",
+        keys: Keys::Declared {
+            reads: &[
+                switch("from"), switch("to"), switch("through"), switch("on"), switch("u"), switch("v"), switch("length"),
+                switch("dir"), switch("flip"), switch("seed"), switch("normal"),
+            ],
+            not_read: &[],
+        },
+    },
+    Verb { op: "draw.plane", keys: Keys::Declared { reads: &[switch("on"), switch("at")], not_read: &[] } },
+    Verb { op: "part.set_material", keys: Keys::Declared { reads: &[switch("preset")], not_read: &[] } },
+    Verb {
+        op: "part.critical",
+        keys: Keys::Declared {
+            reads: &[switch("node"), switch("tol"), switch("tolerance"), switch("clearance"), switch("off")],
+            not_read: &[],
+        },
+    },
+    Verb {
+        op: "profile.align",
+        keys: Keys::Declared { reads: &[switch("master"), switch("end"), switch("slave"), switch("at"), switch("g")], not_read: &[] },
+    },
+    Verb {
+        op: "profile.relate",
+        keys: Keys::Declared {
+            reads: &[
+                switch("kind"), switch("parallel"), switch("perpendicular"), switch("equal"), switch("concentric"),
+                switch("mirror"), switch("master"), switch("axis"), switch("slave"),
+            ],
+            not_read: &[],
+        },
+    },
+    Verb { op: "profile.break", keys: Keys::Declared { reads: &[switch("slave"), switch("curve"), switch("kind")], not_read: &[] } },
+    Verb { op: "profile.realign", keys: Keys::Declared { reads: &[switch("slave"), switch("curve"), switch("kind")], not_read: &[] } },
+    Verb { op: "view.display", keys: Keys::Declared { reads: &[switch("mode"), switch("quality"), switch("cage")], not_read: &[] } },
+    Verb { op: "view.grid", keys: Keys::Declared { reads: &[switch("on")], not_read: &[] } },
+    Verb { op: "view.perf", keys: Keys::Declared { reads: &[switch("on")], not_read: &[] } },
+    Verb { op: "view.thickness", keys: Keys::Declared { reads: &[switch("min")], not_read: &[] } },
+    Verb {
+        op: "curve.set_points",
+        keys: Keys::Undeclared("its keys are `block.field` and `curve.p1`, read and refused against the row of the block each names"),
+    },
+    // And the ones that take none, so a key typed after one is said to be read by nothing.
+    Verb { op: "console.clear", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "console.help", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "edit.allow_agent", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "edit.copy", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "edit.cut", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "edit.duplicate", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "edit.paste", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "edit.paste_here", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "edit.redo", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "edit.repeat", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "edit.undo", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "file.exit", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "file.new", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "file.save", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "help.about", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "help.shortcuts", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "image.save_again", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "palette.open", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "part.verify", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "profile.join", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "profile.ungroup", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "view.control_points", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "view.cycle_mode", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "view.frame_all", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "view.frame_selection", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "view.graph_layout", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "view.idle_occlusion", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "view.idle_reflections", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    // Only where the build has it: without the feature `marchstats` is no console word, and a
+    // row for a word the console does not know is refused by the table's own test.
+    #[cfg(feature = "march-stats")]
+    Verb { op: "view.march_stats", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "view.measure", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "view.section", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "view.show_all", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "view.tool_panel", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "view.view_cube", keys: Keys::Declared { reads: &[], not_read: &[] } },
 ];
 
 /// How a block kind is reached from the console.
@@ -1139,7 +1335,7 @@ pub(crate) fn rims_asked(
     }
     let mut rims = current;
     // A chamfer's second leg: how far in from the side each end is cut, where that differs from
-    // how far back from the end the side is (`round-chamfer-spec.md` §9.2). Nought takes it away.
+    // how far back from the end the side is (the round chamfer spec §9.2). Nought takes it away.
     if let Some(v) = second {
         let mm = v.as_f64().filter(|mm| *mm >= 0.0).ok_or_else(|| {
             format!("`{verb} rims_second=` is how far in from the side the ends are cut, in millimetres, not {}", v.text())
@@ -1247,7 +1443,7 @@ pub fn primitive_with_keys(
             return Ok(());
         }
         let (was_from, was_to) = match ends {
-            Ends::At { from, to } => (from.clone(), to.clone()),
+            Ends::At { from, to } => (*from, *to),
             _ => (Place::origin(), Place::at(0.0, 0.0, 1.0)),
         };
         *ends = Ends::At { from: from.unwrap_or(was_from), to: to.unwrap_or(was_to) };
@@ -1427,7 +1623,7 @@ pub fn hole_with_keys(mut node: Node, args: &Args, lookup: &dyn Fn(&str) -> Look
     let (from, to) = (place("from")?, place("to")?);
     if from.is_some() || to.is_some() {
         let (was_from, was_to) = match ends {
-            Ends::At { from, to } => (from.clone(), to.clone()),
+            Ends::At { from, to } => (*from, *to),
             _ => (Place::origin(), Place::at(0.0, 0.0, -1.0)),
         };
         *ends = Ends::At { from: from.unwrap_or(was_from), to: to.unwrap_or(was_to) };
@@ -1494,7 +1690,7 @@ pub fn hole_with_keys(mut node: Node, args: &Args, lookup: &dyn Fn(&str) -> Look
                 }
             }
             HoleKind::Tapped { .. } => {
-                return Err(format!("a tapped hole is drilled for its own thread — `clearance_for=` is for a hole a bolt passes through"));
+                return Err("a tapped hole is drilled for its own thread — `clearance_for=` is for a hole a bolt passes through".to_string());
             }
         }
     }
@@ -1727,11 +1923,23 @@ fn kind_word(node: &Node) -> &'static str {
 /// for a strut. A phase the cell does not offer is refused by name. The phase's number is the
 /// one slot here a field may drive (`driven_refusal`).
 pub fn lattice_with_keys(
+    node: Node,
+    args: &Args,
+    offered: &dyn Fn(&LatticeCell) -> &'static [fieldform_scene::Banding],
+    seed_for: &dyn Fn(fieldform_scene::Banding) -> LatticePhase,
+    lookup: &dyn Fn(&str) -> Lookup,
+) -> Result<Node, String> {
+    lattice_with_keys_on(node, args, offered, seed_for, lookup, &|_| None)
+}
+
+/// The same, with `surface` naming the surfaces a conformal map can follow.
+pub fn lattice_with_keys_on(
     mut node: Node,
     args: &Args,
     offered: &dyn Fn(&LatticeCell) -> &'static [fieldform_scene::Banding],
     seed_for: &dyn Fn(fieldform_scene::Banding) -> LatticePhase,
     lookup: &dyn Fn(&str) -> Lookup,
+    surface: &dyn Fn(&str) -> Option<fieldform_scene::QuadMeshId>,
 ) -> Result<Node, String> {
     use fieldform_scene::Banding;
     let word = "tpms";
@@ -1759,13 +1967,13 @@ pub fn lattice_with_keys(
         let seed = args.get("seed").map(|v| whole(word, "seed", v)).transpose()?;
         let found = LatticeCell::from_name(
             &name,
-            jitter.clone().unwrap_or(ParamRef::Literal(0.75)),
+            jitter.unwrap_or(ParamRef::Literal(0.75)),
             u64::from(seed.unwrap_or(0)),
         )
         .or_else(|| {
             LatticeCell::from_name(
                 &name.replace(['-', ' '], ""),
-                jitter.clone().unwrap_or(ParamRef::Literal(0.75)),
+                jitter.unwrap_or(ParamRef::Literal(0.75)),
                 u64::from(seed.unwrap_or(0)),
             )
         })
@@ -1778,7 +1986,7 @@ pub fn lattice_with_keys(
             ]
             .iter()
             .filter_map(|n| {
-                LatticeCell::from_name(n, jitter.clone().unwrap_or(ParamRef::Literal(0.75)), u64::from(seed.unwrap_or(0)))
+                LatticeCell::from_name(n, jitter.unwrap_or(ParamRef::Literal(0.75)), u64::from(seed.unwrap_or(0)))
                     .map(|c| (n.replace('_', ""), c))
             })
             .collect();
@@ -1805,10 +2013,60 @@ pub fn lattice_with_keys(
     // The map, and its own numbers by their own names.
     let map_word = args.get("map").map(|v| v.text().trim().to_ascii_lowercase());
     let default_size = match map {
-        CellMap::Rectangular { cell } => cell.clone(),
+        CellMap::Rectangular { cell } => *cell,
         _ => ParamRef::Literal(20.0),
     };
+    // A conformal map's own keys belong to it alone, as each map's do.
+    let conformal = map_word.as_deref() == Some("conformal")
+        || (map_word.is_none() && matches!(map, CellMap::Conformal { .. }));
+    if !conformal {
+        for k in ["surface", "cells_per_face", "cell_depth", "shell"] {
+            if args.get(k).is_some() {
+                return Err(format!("`tpms {k}=` belongs to a conformal map — say `map=conformal surface=<name>`"));
+            }
+        }
+    }
     match map_word.as_deref() {
+        _ if conformal => {
+            for k in ["cell_size", "cell_radius", "cell_height", "arc", "arc_count", "azimuth", "polar"] {
+                if args.get(k).is_some() {
+                    return Err(format!("`tpms {k}=` belongs to a rectangular, cylindrical or spherical map, not a conformal one"));
+                }
+            }
+            let (was_surface, was_cells, was_depth, was_shell) = match map {
+                CellMap::Conformal { surface, cells_per_face, depth, thickness } => {
+                    (Some(*surface), *cells_per_face, *depth, *thickness)
+                }
+                _ => (None, 4, ParamRef::Literal(10.0), Some(ParamRef::Literal(10.0))),
+            };
+            let followed = match args.get("surface") {
+                Some(v) => {
+                    let name = v.text();
+                    surface(name.trim()).ok_or_else(|| {
+                        format!("no surface is called {:?} — `import file=… as=surface` brings one in", name.trim())
+                    })?
+                }
+                None => was_surface.ok_or("`tpms map=conformal` follows a surface — name it with `surface=`")?,
+            };
+            let cells_per_face = match args.get("cells_per_face") {
+                Some(v) => {
+                    let n = whole(word, "cells_per_face", v)?;
+                    if n == 0 {
+                        return Err("`tpms cells_per_face=` must be one or more cells".to_string());
+                    }
+                    n
+                }
+                None => was_cells,
+            };
+            let depth = positive("cell_depth")?.unwrap_or(was_depth);
+            // `none` tiles outward forever; a number keeps a shell of the surface that thick.
+            let thickness = match args.get("shell") {
+                Some(v) if v.text().trim().eq_ignore_ascii_case("none") => None,
+                Some(_) => positive("shell")?,
+                None => was_shell,
+            };
+            *map = CellMap::Conformal { surface: followed, cells_per_face, depth, thickness };
+        }
         None | Some("rectangular") => {
             if map_word.is_some() || args.get("cell_size").is_some() {
                 *map = CellMap::Rectangular { cell: positive("cell_size")?.unwrap_or(default_size) };
@@ -1826,8 +2084,8 @@ pub fn lattice_with_keys(
                     return Err(format!("`tpms {k}=` belongs to a {owner} map, not a cylindrical one — say `map={owner}`"));
                 }
             }
-            let cell_radius = positive("cell_radius")?.unwrap_or(default_size.clone());
-            let cell_height = positive("cell_height")?.unwrap_or(default_size.clone());
+            let cell_radius = positive("cell_radius")?.unwrap_or(default_size);
+            let cell_height = positive("cell_height")?.unwrap_or(default_size);
             let arc = args.get("arc").or(args.get("arc_count"));
             let arc_count = match arc {
                 Some(v) => {
@@ -1851,7 +2109,7 @@ pub fn lattice_with_keys(
                     return Err(format!("`tpms {k}=` belongs to a {owner} map, not a spherical one — say `map={owner}`"));
                 }
             }
-            let cell_radius = positive("cell_radius")?.unwrap_or(default_size.clone());
+            let cell_radius = positive("cell_radius")?.unwrap_or(default_size);
             let count = |k: &str, fallback: u32| -> Result<u32, String> {
                 match args.get(k) {
                     Some(v) => {
@@ -1872,7 +2130,7 @@ pub fn lattice_with_keys(
         }
         Some(other) => {
             return Err(format!(
-                "no map is called {other:?} — rectangular, cylindrical and spherical are typed; a conformal map is picked in the panel"
+                "no map is called {other:?} — the maps are rectangular, cylindrical, spherical and conformal"
             ))
         }
     }
@@ -1964,7 +2222,7 @@ pub fn lattice_with_keys(
     // Where it sits and which way it runs: the lattice's frame.
     if args.get("origin").is_some() || args.get("axis").is_some() {
         let (was_origin, was_axis) = match frame {
-            Frame::At { origin, axis } => (origin.clone(), axis.clone()),
+            Frame::At { origin, axis } => (*origin, *axis),
             _ => ([ParamRef::Literal(0.0); 3], [ParamRef::Literal(0.0), ParamRef::Literal(0.0), ParamRef::Literal(1.0)]),
         };
         let origin = args
@@ -2088,7 +2346,7 @@ pub const NOTHING: &str = "none";
 ///
 /// `Ok(None)` where the key was not given, so the caller falls back to the block it would have
 /// guessed; `Ok(Some(Operand::empty()))` where `none` was typed, which is the line saying *do
-/// not* guess. An empty slot is a legal, savable state (`notebook-spec.md` §7.2), so a script
+/// not* guess. An empty slot is a legal, savable state (the notebook spec §7.2), so a script
 /// can make the block before it has anything to put in it and build a part top-down -- which is
 /// the one thing a click could do and a line could not.
 pub fn operand_named(verb: &str, word: &str, args: &Args, lookup: &dyn Fn(&str) -> Lookup) -> Result<Option<Operand>, String> {
@@ -2131,7 +2389,7 @@ fn operand_called(verb: &str, word: &str, name: &str, lookup: &dyn Fn(&str) -> L
 
 /// A row the V is on, as `variable` and `inline` find it by what it is called: a block, a curve,
 /// a profile by its loop's first curve, or a parameter, which is a variable from birth and whose
-/// way back is `inline`'s (`block-ownership-spec.md` §11).
+/// way back is `inline`'s (the block ownership spec §11).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowCalled {
     Block(NodeId),
@@ -2145,7 +2403,7 @@ pub enum RowCalled {
 /// `named` is every row carrying `name` as its own name, and `labelled` every row with no name
 /// that shows it -- an unnamed sphere's "Sphere", a profile's "Profile 2". **The name is asked
 /// first and a label only where nothing carries the name**, because a name is what a row is typed
-/// by (`block-ownership-spec.md` §6.1) and a label is only what an unnamed row happens to show.
+/// by (the block ownership spec §6.1) and a label is only what an unnamed row happens to show.
 ///
 /// **Two of either are refused, never guessed between.** The V this stands for acts on one row,
 /// and a line that could mean either has not said which; the refusal says what shares the word, as
@@ -2232,7 +2490,7 @@ pub fn boolean_asked(args: &Args, lookup: &dyn Fn(&str) -> Lookup) -> Result<Boo
     }
     // **`in=none` is the pair a boolean is born with, both slots waiting**, and not one slot: a
     // boolean of arity one is an arity nobody asked for, where two empty slots are the block a
-    // script makes before it has the bodies to join (`notebook-spec.md` §7.2). A longer list
+    // script makes before it has the bodies to join (the notebook spec §7.2). A longer list
     // takes `none` in any position, so `in=box,none` is half a join.
     let inputs = match args.get("in") {
         None => None,
@@ -2247,13 +2505,13 @@ pub fn boolean_asked(args: &Args, lookup: &dyn Fn(&str) -> Lookup) -> Result<Boo
         return Err("`boolean in=` names two or more blocks, like in=box,ball".to_string());
     }
     // A block's name is taken here: a blend's radius may follow a ramp (`driven_refusal`,
-    // `round-chamfer-spec.md` §9.1), and the kernel refuses anything but a ramp by name.
+    // the round chamfer spec §9.1), and the kernel refuses anything but a ramp by name.
     let radius = args
         .get("r")
         .or(args.get("radius"))
         .map(|v| param_one(verb, "r", v, Slot::NumberOrField, lookup))
         .transpose()?;
-    // A chamfer's second leg (`round-chamfer-spec.md` §9.2): how far along the second body the
+    // A chamfer's second leg (the round chamfer spec §9.2): how far along the second body the
     // bevel reaches, where that differs from `r=`. A number or a parameter; a leg follows no ramp.
     let second = args
         .get("second")
@@ -2351,7 +2609,7 @@ fn frame_with_keys(word: &str, frame: &mut Frame, args: &Args, lookup: &dyn Fn(&
         return Ok(());
     }
     let (was_origin, was_axis) = match frame {
-        Frame::At { origin, axis } => (origin.clone(), axis.clone()),
+        Frame::At { origin, axis } => (*origin, *axis),
         _ => ([ParamRef::Literal(0.0); 3], [ParamRef::Literal(0.0), ParamRef::Literal(0.0), ParamRef::Literal(1.0)]),
     };
     let origin = args
@@ -2532,7 +2790,7 @@ pub fn pattern_with_keys(mut node: Node, args: &Args, lookup: &dyn Fn(&str) -> L
             None => options
                 .second
                 .as_ref()
-                .map(|s| s.step.clone())
+                .map(|s| s.step)
                 .unwrap_or([ParamRef::Literal(0.0), ParamRef::Literal(50.0), ParamRef::Literal(0.0)]),
         };
         options.second = Some(fieldform_scene::PatternSecond { step: step2, count: count2 });
@@ -2825,12 +3083,12 @@ pub fn placed(
         (ParamRef::Literal(a), ParamRef::Literal(b)) => {
             ParamRef::Literal(if placing == Placing::Scale { a * b } else { a + b })
         }
-        _ if identity(amount) => slot.clone(),
-        _ => amount.clone(),
+        _ if identity(amount) => *slot,
+        _ => *amount,
     };
 
     // `-wrap` asks for a placement of its own whatever the target already is: the echo's way of
-    // saying a placement that wraps another (`interaction-spec.md` §6.3), which folding would
+    // saying a placement that wraps another (the interaction spec §6.3), which folding would
     // otherwise merge into the one it wraps.
     let in_place = !flag(args, "wrap") && match existing.map(|(_, node)| node) {
         Some(Node::Transform { translation, rotation, scale, about: was_about, .. }) => {
@@ -2975,14 +3233,14 @@ pub(crate) mod tests {
         let other = NodeId::new();
         let curve = CurveId::new();
         let frame = Frame::At { origin: p(1.0, 2.0, 3.0), axis: p(0.0, 1.0, 0.0) };
-        let lattice = |cell: LatticeCell, map: CellMap, phase: LatticePhase| Node::Lattice { cell, frame: frame.clone(), map, phase };
+        let lattice = |cell: LatticeCell, map: CellMap, phase: LatticePhase| Node::Lattice { cell, frame, map, phase };
         vec![
             Node::Point { at: p(1.0, 2.0, 3.0) },
             Node::Plane { origin: Place::At(p(1.0, 2.0, 3.0)), flipped: true, turn: Turn::By(p(10.0, 20.0, 30.0)) },
             Node::Sphere { centre: Place::At(p(1.0, 2.0, 3.0)), radius: lit(5.0) },
             Node::Expression {
                 text: fieldform_scene::Written::parse("sqrt(x*x + y*y + z*z) - 10", &|_| None).expect("no names in it"),
-                frame: frame.clone(),
+                frame,
                 size: p(30.0, 30.0, 30.0),
                 divisor: lit(1.0),
                 claim: fieldform_scene::WrittenClaim::Distance,
@@ -2995,10 +3253,10 @@ pub(crate) mod tests {
             Node::Oloid { centre: Place::At(p(1.0, 2.0, 3.0)), radius: lit(5.0), spread: lit(1.5), turn: Turn::By(p(10.0, 20.0, 30.0)) },
             Node::Capsule { ends: Ends::between(Place::At(p(0.0, 0.0, 0.0)), Place::At(p(0.0, 0.0, 9.0))), start_radius: lit(3.0), end_radius: lit(2.0) },
             // Each size pair, so `turns`, `pitch` and `height` are all held to a block that writes them.
-            Node::Coil { frame: frame.clone(), diameter: lit(20.0), size: fieldform_scene::CoilSize::TurnsPitch { turns: lit(5.0), pitch: lit(6.0) }, section: fieldform_scene::CoilSection::Circle { wire: lit(2.0) }, hand: fieldform_scene::Hand::Left },
-            Node::Coil { frame: frame.clone(), diameter: lit(20.0), size: fieldform_scene::CoilSize::HeightPitch { height: lit(30.0), pitch: lit(6.0) }, section: fieldform_scene::CoilSection::Square { wire: lit(2.0) }, hand: fieldform_scene::Hand::Right },
-            Node::Coil { frame: frame.clone(), diameter: lit(20.0), size: fieldform_scene::CoilSize::TurnsHeight { turns: lit(5.0), height: lit(30.0) }, section: fieldform_scene::CoilSection::Circle { wire: lit(2.0) }, hand: fieldform_scene::Hand::Right },
-            Node::Thread { frame: frame.clone(), major: lit(8.0), pitch: lit(1.25), length: lit(20.0), hand: fieldform_scene::Hand::Left, clearance: lit(0.1), designation: Some("M8".into()) },
+            Node::Coil { frame, diameter: lit(20.0), size: fieldform_scene::CoilSize::TurnsPitch { turns: lit(5.0), pitch: lit(6.0) }, section: fieldform_scene::CoilSection::Circle { wire: lit(2.0) }, hand: fieldform_scene::Hand::Left },
+            Node::Coil { frame, diameter: lit(20.0), size: fieldform_scene::CoilSize::HeightPitch { height: lit(30.0), pitch: lit(6.0) }, section: fieldform_scene::CoilSection::Square { wire: lit(2.0) }, hand: fieldform_scene::Hand::Right },
+            Node::Coil { frame, diameter: lit(20.0), size: fieldform_scene::CoilSize::TurnsHeight { turns: lit(5.0), height: lit(30.0) }, section: fieldform_scene::CoilSection::Circle { wire: lit(2.0) }, hand: fieldform_scene::Hand::Right },
+            Node::Thread { frame, major: lit(8.0), pitch: lit(1.25), length: lit(20.0), hand: fieldform_scene::Hand::Left, clearance: lit(0.1), designation: Some("M8".into()) },
             // A hole of each type, so every size key is held to a block that writes it, and both
             // depths and both tips.
             Node::Hole { ends: Ends::between(Place::At(p(1.0, 2.0, 3.0)), Place::At(p(1.0, 2.0, 2.0))), kind: fieldform_scene::HoleKind::Simple { diameter: lit(6.0) }, depth: fieldform_scene::HoleDepth::Blind(lit(12.0)), tip: fieldform_scene::HoleTip::Drill(lit(118.0)) },
@@ -3026,9 +3284,9 @@ pub(crate) mod tests {
                 join: Fillet { radius: lit(1.0), continuity: Continuity::Chamfer, second: Some(lit(0.5)) },
             },
             Node::Infill { input: Operand::filled(id), wall: lit(2.0), fill: Operand::filled(other), join: Fillet::hard() },
-            Node::Twist { input: Operand::filled(id), degrees_per_mm: lit(1.0), frame: frame.clone() },
-            Node::Mirror { input: Operand::filled(id), frame: frame.clone(), join: true },
-            Node::Scale { input: Operand::filled(id), factors: p(1.5, 0.7, 1.0), frame: frame.clone() },
+            Node::Twist { input: Operand::filled(id), degrees_per_mm: lit(1.0), frame },
+            Node::Mirror { input: Operand::filled(id), frame, join: true },
+            Node::Scale { input: Operand::filled(id), factors: p(1.5, 0.7, 1.0), frame },
             Node::Attract { input: Operand::filled(id), toward: Attractor::Curve(curve), strength: lit(0.5), falloff: lit(10.0) },
             Node::Attract { input: Operand::filled(id), toward: Attractor::Point(other), strength: lit(0.5), falloff: lit(10.0) },
             Node::Pattern {
@@ -3048,7 +3306,7 @@ pub(crate) mod tests {
             Node::Pattern {
                 input: Operand::filled(id),
                 count: lit(6.0),
-                kind: PatternKind::Radial { frame: frame.clone() },
+                kind: PatternKind::Radial { frame },
                 join: false,
                 fillet: Fillet::hard(),
                 options: PatternOptions { angle: lit(180.0), ..PatternOptions::default() },
@@ -3059,7 +3317,7 @@ pub(crate) mod tests {
             // number off its default so the serializer writes it.
             Node::Extrude { rims: fieldform_scene::Rims { radius: lit(1.5), continuity: fieldform_scene::Continuity::Chamfer, at: fieldform_scene::RimEnds::End, second: Some(lit(0.5)) },
                 outline: Outline::closed(curve),
-                sweep: fieldform_scene::Sweep::Normal,
+                sweep: fieldform_scene::Sweep::Toward { xyz: p(0.0, 0.25, 1.0) },
                 start: lit(1.0),
                 height: lit(30.0),
                 sides: Sides::Two { height: lit(5.0), draft: lit(2.0) },
@@ -3068,7 +3326,7 @@ pub(crate) mod tests {
             },
             Node::Extrude { rims: Default::default(),
                 outline: Outline::Wall { curve: curve.into(), thickness: lit(2.0), side: WallSide::Left, ends: WallEnds::Round },
-                sweep: fieldform_scene::Sweep::Normal,
+                sweep: fieldform_scene::Sweep::Along { curve },
                 start: lit(0.0),
                 height: lit(30.0),
                 sides: Sides::Symmetric,
@@ -3077,7 +3335,7 @@ pub(crate) mod tests {
             },
             Node::Revolve {
                 outline: Outline::closed(curve),
-                frame: frame.clone(),
+                frame,
                 angle: lit(90.0),
                 sides: AngleSides::Two { angle: lit(30.0) },
                 rims: fieldform_scene::Rims { radius: lit(1.5), continuity: fieldform_scene::Continuity::Chamfer, at: fieldform_scene::RimEnds::End, second: Some(lit(0.5)) },
@@ -3121,7 +3379,11 @@ pub(crate) mod tests {
             },
             Node::Pipe { curve: curve.into(), radius: lit(3.0) },
             Node::Loft { rims: fieldform_scene::Rims { radius: lit(1.5), continuity: fieldform_scene::Continuity::Chamfer, at: fieldform_scene::RimEnds::End, second: Some(lit(0.5)) },
-                sections: vec![Outline::closed(curve), Outline::closed(curve)],
+                // Walls, so a thin loft's thickness, side and ends are written and held to keys.
+                sections: vec![
+                    Outline::Wall { curve: curve.into(), thickness: lit(1.0), side: WallSide::Left, ends: WallEnds::Round },
+                    Outline::Wall { curve: curve.into(), thickness: lit(1.0), side: WallSide::Left, ends: WallEnds::Round },
+                ],
                 spine: Some(curve),
                 smooth: fieldform_scene::LoftSmooth::G1,
             },
@@ -3130,7 +3392,7 @@ pub(crate) mod tests {
 
     /// What kind of value each key takes, read off the sample blocks: the shape of the one field
     /// the key covers. A key that covers several fields, or a field opened out of a frame, is
-    /// left out rather than guessed (`mcp-server-spec.md` P7). Feeds `key_types::TYPES`.
+    /// left out rather than guessed (the MCP server spec P7). Feeds `key_types::TYPES`.
     pub(crate) fn derived_key_types() -> std::collections::BTreeMap<(String, String), &'static str> {
         use serde_json::Value as J;
         let mut seen: std::collections::BTreeMap<(String, String), BTreeSet<&'static str>> = Default::default();
@@ -3143,6 +3405,18 @@ pub(crate) mod tests {
                 for k in reads.iter() {
                     let [field] = k.covers else { continue };
                     let Some(v) = object.get(*field) else { continue };
+                    // **A key that sets something inside each entry of a list** -- a thin loft's
+                    // thickness, side and ends, which every section holds -- takes what that
+                    // field of an entry takes. `wall=` is a thickness there, as it is on an
+                    // extrude, where the outline's `wall` names its curve.
+                    let inner = match v {
+                        J::Array(a) if k.word != *field => {
+                            let word = if k.word == "wall" { "thickness" } else { k.word };
+                            a.first().and_then(|e| e.get(word))
+                        }
+                        _ => None,
+                    };
+                    let v = inner.unwrap_or(v);
                     // A number slot is a `ParamRef`, which serializes as a one-key object
                     // (`{"literal": 5}`, or a parameter or ramp), so it counts as a number.
                     let number = |v: &J| {
@@ -3288,7 +3562,7 @@ pub(crate) mod tests {
     }
 
     /// **`variable` and `inline` are the V typed, and read the row's name and nothing else**
-    /// (`block-ownership-spec.md` §5.1, §5.2, §11). The name is their own argument, as a
+    /// (the block ownership spec §5.1, §5.2, §11). The name is their own argument, as a
     /// parameter's is `param`'s, so a quoted word is it rather than a name for something made;
     /// any other key is refused by name; and `help` says what each is for before what it reads.
     #[test]
@@ -3310,7 +3584,7 @@ pub(crate) mod tests {
 
     /// **A row is found by its name before any row's label, and two are never guessed between.**
     ///
-    /// A name is what a row is typed by (`block-ownership-spec.md` §6.1), so a block called
+    /// A name is what a row is typed by (the block ownership spec §6.1), so a block called
     /// `Sphere` answers `variable 'Sphere'` although an unnamed sphere's row shows the same word;
     /// a label is looked at only where nothing carries the name. Two of either is the question the
     /// line does not answer, and the V it stands for acts on one row, so it is refused with what
@@ -3754,7 +4028,7 @@ pub(crate) mod tests {
             .unwrap_err()
             .contains("1, 2 or chamfer"));
         assert!(boolean_asked(&args(&[("op", s("xor"))]), &lookup).is_err());
-        // A block's name for the radius is a ramp driving it (`round-chamfer-spec.md` §9.1).
+        // A block's name for the radius is a ramp driving it (the round chamfer spec §9.1).
         let ramp = NodeId::new();
         let graded = |name: &str| if name == "grade" { Lookup::Block(ramp) } else { lookup(name) };
         let driven = boolean_asked(&args(&[("in", s("box,ball")), ("r", s("grade"))]), &graded).unwrap();
@@ -3834,7 +4108,7 @@ pub(crate) mod tests {
         assert!(pattern_with_keys(row.clone(), &args(&[("kind", s("radial")), ("extent", Value::Bool(true))]), &nobody).is_err(), "a ring has no extent");
         let node = pattern_with_keys(row, &args(&[("rows", Value::Int(3)), ("step2", s("0,0,10"))]), &nobody).unwrap();
         let Node::Pattern { options, .. } = node else { panic!("a grid") };
-        assert_eq!(options.second.map(|s| s.step[2].clone()), Some(ParamRef::Literal(10.0)));
+        assert_eq!(options.second.map(|s| s.step[2]), Some(ParamRef::Literal(10.0)));
     }
 
     // ---------------------------------------------------------------------- placing (A4)

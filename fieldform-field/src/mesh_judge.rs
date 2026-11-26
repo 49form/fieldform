@@ -73,6 +73,7 @@ pub struct Reach {
 /// What a mesh is, judged against the field it was made from. See the module notes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshJudgement {
+    /// How many triangles the mesh has; nought is never closed.
     pub triangles: usize,
     /// Edges only one triangle has: a tear.
     pub open_edges: usize,
@@ -96,6 +97,7 @@ pub struct MeshJudgement {
     pub facing_in_at: Option<Point3<f64>>,
     /// The mesh's enclosed volume, signed by its winding.
     pub volume_mm3: f64,
+    /// The mesh's total triangle area, square millimetres.
     pub area_mm2: f64,
     /// Mesh to field: how far points of the mesh are from the zero set.
     pub off_surface: Reach,

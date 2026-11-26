@@ -91,14 +91,10 @@ impl App {
         // so a check that overlaps the bake reads the very surface the bake builds
         // (`shared_tessellation`). Never below the floor the check always used, so a rung that
         // asks for little does not make the check coarser than it was.
-        let (lo, hi) = cage_box(body.mesh());
-        let size = (hi - lo).norm();
         let scene = self.pick_bounds();
         let scene_extent = scene.1 - scene.0;
         let settled = (scene_extent.x.max(scene_extent.y).max(scene_extent.z) / self.mesh_resolution as f64 * 0.5).max(1e-4);
-        let floor = ((size / 64.0) * 0.5).max(1e-4);
-        let levels = fieldform_field::levels_for_tolerance(size, settled)
-            .max(fieldform_field::levels_for_tolerance(size, floor));
+        let levels = check_levels(body.mesh(), settled);
         let epsilon = fieldform_cage::validate::epsilon_length(body.mesh());
         let cage_copy = closed.clone();
         let (tx, rx) = mpsc::channel();
@@ -296,4 +292,47 @@ pub(crate) fn fault_line(fault: &Fault) -> String {
 
 fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
+}
+
+/// How far the self-intersection check subdivides a cage: the depth the settled bake asks for at
+/// `settled` (`cage_helpers::bake_levels`), never below the floor the check always used, so a
+/// rung that asks for little does not make the check coarser than it was. The floor is a 64th of
+/// the cage's size, which is the same depth at every size and so the same over either box.
+pub(crate) fn check_levels(cage: &fieldform_cage::QuadMesh, settled: f64) -> usize {
+    let (lo, hi) = crate::cage_helpers::bake_box(cage);
+    let floor = (((hi - lo).norm() / 64.0) * 0.5).max(1e-4);
+    crate::cage_helpers::bake_levels(cage, settled).max(fieldform_field::levels_for_tolerance((hi - lo).norm(), floor))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **The model check subdivides a cage as deep as its bake does**, wherever the bake asks for
+    /// more than the check's floor, so the two share one tessellation and the check judges the
+    /// surface that is drawn. Sized from the 8 % box while the bake used the 5 %, the two landed a
+    /// level apart for about one size in sixteen; the sweep below holds sizes where they did.
+    #[test]
+    fn the_model_check_subdivides_a_cage_as_deep_as_its_bake() {
+        let settled = 0.05;
+        let mut split = 0;
+        for step in 0..400 {
+            let side = 5.0 * 1.02_f64.powi(step);
+            let cube = fieldform_cage::Cage::cube_of(side);
+            let bake = crate::cage_helpers::bake_levels(&cube, settled);
+            let check = check_levels(&cube, settled);
+            let (lo, hi) = crate::cage_helpers::cage_box(&cube);
+            let old = fieldform_field::levels_for_tolerance((hi - lo).norm(), settled);
+            if old != bake {
+                split += 1;
+            }
+            assert!(check >= bake, "a {side} mm cube: the check at {check} levels, the bake at {bake}");
+            let (blo, bhi) = crate::cage_helpers::bake_box(&cube);
+            let floor = fieldform_field::levels_for_tolerance((bhi - blo).norm(), (((bhi - blo).norm() / 64.0) * 0.5).max(1e-4));
+            if bake >= floor {
+                assert_eq!(check, bake, "a {side} mm cube: the check judges a surface the bake does not draw");
+            }
+        }
+        assert!(split > 0, "the premise: some sizes land the two boxes a level apart");
+    }
 }

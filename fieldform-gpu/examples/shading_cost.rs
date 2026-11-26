@@ -10,7 +10,7 @@
 //! turns on.
 //!
 //! Which adapter served it matters, because on this machine there are two and the numbers differ
-//! by the gap between them (shading-spec.md §9.1). `Renderer::new` asks for the high-performance
+//! by the gap between them (the shading spec §9.1). `Renderer::new` asks for the high-performance
 //! one, which is the discrete card — the same one the application logs at startup.
 //!
 //! Run with:

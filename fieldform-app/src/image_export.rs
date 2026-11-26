@@ -500,6 +500,10 @@ impl App {
         if self.pending_snap.is_some() {
             return Err("a picture is already being made; it is written before the next begins".into());
         }
+        // **What is on show as triangles is read now, not at the next frame's**: a line that
+        // replaced the document a moment ago left the last one's meshes counted as on show until
+        // the outputs were next driven, and the picture would have drawn them over the new one.
+        self.sync_previews();
         let viewport = self.viewport_pixels();
         if let Some(why) = request.refusal(viewport) {
             return Err(why);
@@ -562,12 +566,7 @@ impl App {
     /// The view a Still is drawn from: the camera as it stands or aimed where the request
     /// says, on a copy, so the person's own view is never moved for a picture.
     fn image_view(&self, request: &ImageRequest) -> Result<traced::ViewSnapshot, String> {
-        let mut camera = self.camera.clone();
-        if let Some(name) = &request.view {
-            aim_camera(&mut camera, &parse_view(name)?, request.zoom);
-        } else if let Some(zoom) = request.zoom {
-            camera.zoom_in(zoom);
-        }
+        let camera = self.image_camera(request)?;
         let material = self
             .doc
             .parts
@@ -594,8 +593,110 @@ impl App {
             reflections: self.view.idle_reflections && self.view.quality.reflections(),
             exact_finish: self.view.quality.exact_finish(),
             environment: self.view.environment,
+            paints: self.body_paints(),
             still_frames: self.view.quality.still_frames(),
         })
+    }
+
+    /// The camera a Still is drawn from: the person's, aimed and zoomed as the request says, on
+    /// a copy. The trace and the triangles laid over it are both framed by this one.
+    fn image_camera(&self, request: &ImageRequest) -> Result<camera::OrbitCamera, String> {
+        let mut camera = self.camera.clone();
+        if let Some(name) = &request.view {
+            aim_camera(&mut camera, &parse_view(name)?, request.zoom);
+        } else if let Some(zoom) = request.zoom {
+            camera.zoom_in(zoom);
+        }
+        Ok(camera)
+    }
+
+    /// Whether every body the part shows is on show as a tessellation's triangles, so the trace
+    /// has nothing of its own to draw and a picture is the triangles over the backdrop.
+    pub(crate) fn traces_only_triangles(&self) -> bool {
+        !self.outputs.showing.is_empty() && self.drawn_bodies().is_empty()
+    }
+
+    /// A picture of `width` by `height` with nothing traced in it: the backdrop alone, for the
+    /// triangles to be laid over when they are all there is.
+    ///
+    /// **The backdrop the viewport shows then**, which is its panel and not the studio: with
+    /// nothing traced there is no lighting pass to draw an environment, on screen or here. A
+    /// flat colour or a transparent one is as asked.
+    fn backdrop_alone(&self, request: &ImageRequest, width: u32, height: u32) -> traced::ImageOutcome {
+        let rgba = match request.background {
+            ImageBackground::Transparent => [0.0; 4],
+            ImageBackground::Colour([r, g, b]) => [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0],
+            ImageBackground::Environment => {
+                let fill = self.egui_ctx.global_style().visuals.panel_fill;
+                [f32::from(fill.r()) / 255.0, f32::from(fill.g()) / 255.0, f32::from(fill.b()) / 255.0, 1.0]
+            }
+        };
+        let pixels = (width as usize) * (height as usize);
+        if request.bits == 16 && request.quality == ImageQuality::Still {
+            traced::ImageOutcome::RgbaF32(fieldform_gpu::DisplayImageF32 { width, height, rgba: rgba.repeat(pixels) })
+        } else {
+            let bytes = rgba.map(|v| (v * 255.0).round() as u8);
+            traced::ImageOutcome::Rgba8(fieldform_gpu::DisplayImage { width, height, rgba: bytes.repeat(pixels) })
+        }
+    }
+
+    /// Lays the triangles on show over a finished picture, drawn from the picture's own camera
+    /// by the viewport's own pass, so a picture shows what the viewport shows.
+    ///
+    /// **Over, not among**: the viewport lays its meshes over the trace without a depth test
+    /// against it, and so does this, so a traced body standing in front of a mesh does not hide
+    /// it here either. A picture made with nothing on show is the trace untouched.
+    fn with_triangles(&self, mut outcome: traced::ImageOutcome, request: &ImageRequest) -> Result<traced::ImageOutcome, String> {
+        if self.outputs.showing.is_empty() {
+            return Ok(outcome);
+        }
+        let (width, height) = match &outcome {
+            traced::ImageOutcome::Rgba8(img) => (img.width, img.height),
+            traced::ImageOutcome::RgbaF32(img) => (img.width, img.height),
+        };
+        let (camera, supersample) = match request.quality {
+            // The viewport's own picture, with the viewport's own hard-edged triangles.
+            ImageQuality::Displayed => (self.camera.clone(), 1),
+            // A still's trace is averaged over jittered samples, so its triangles are too.
+            ImageQuality::Still => (self.image_camera(request)?, u32::from(request.supersample).clamp(2, 4)),
+        };
+        let mvp = camera.mvp(width as f32 / height.max(1) as f32);
+        let towards_eye = (camera.eye - camera.target).try_normalize(1e-9).unwrap_or_else(nalgebra::Vector3::z);
+        let meshes: Vec<(u64, [f32; 3])> = self.outputs.showing.iter().map(|k| (*k, preview::MESH_COLOUR)).collect();
+        let picture = preview::MeshPicture { mvp, towards_eye, width, height, supersample, meshes: &meshes };
+        let state = &self.wgpu_render_state;
+        let renderer = state.renderer.read();
+        let Some(resources) = renderer.callback_resources.get::<preview::PreviewResources>() else {
+            return Err("the triangles on show are not on the GPU to be drawn".into());
+        };
+        resources.picture(&state.device, &state.queue, &picture, |x0, y0, bw, bh, layer| {
+            for y in 0..bh {
+                for x in 0..bw {
+                    let from = ((y * bw + x) * 4) as usize;
+                    let over: [f32; 4] = layer[from..from + 4].try_into().expect("four channels");
+                    if over[3] <= 0.0 {
+                        continue;
+                    }
+                    let at = (((y0 + y) * width + x0 + x) * 4) as usize;
+                    match &mut outcome {
+                        traced::ImageOutcome::Rgba8(img) => {
+                            let px = &mut img.rgba[at..at + 4];
+                            let under = [px[0], px[1], px[2], px[3]].map(|v| f32::from(v) / 255.0);
+                            let laid = preview::lay_over(under, over);
+                            for (p, v) in px.iter_mut().zip(laid) {
+                                *p = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                            }
+                        }
+                        traced::ImageOutcome::RgbaF32(img) => {
+                            let px = &mut img.rgba[at..at + 4];
+                            let laid = preview::lay_over([px[0], px[1], px[2], px[3]], over);
+                            px.copy_from_slice(&laid);
+                        }
+                    }
+                }
+            }
+        })?;
+        Ok(outcome)
     }
 
     /// Drives the picture in flight: one stage a frame, the file written at the end.
@@ -604,6 +705,8 @@ impl App {
         // measured against everything but that.
         let compiling = self.traced.is_compiling();
         let viewport = self.viewport_pixels();
+        // Asked before the picture in flight is borrowed: nothing traced, triangles on show.
+        let triangles_only = self.traces_only_triangles();
         let Some(snap) = &mut self.pending_snap else { return };
         if let Some(so_far) = compiling {
             snap.compiling = snap.compiling.max(so_far);
@@ -628,21 +731,47 @@ impl App {
         }
         match &mut snap.stage {
             SnapStage::Viewport => {
-                if !self.traced.is_settled() {
-                    // Keep the frames coming: a still averages one a frame and stops when it is done.
-                    ctx.request_repaint();
-                    return;
-                }
-                let Some(image) = self.traced.read_display() else {
-                    let (block, silent, name) = (snap.request.block, snap.request.silent, file_name(&snap.request.path));
-                    self.pending_snap = None;
-                    self.image_failed(block, silent, format!("there is no picture to write to {name}"));
-                    return;
+                let request = snap.request.clone();
+                // Nothing traced, so no still will ever settle: the backdrop the viewport shows,
+                // at the size its still would have been, with the triangles over it.
+                let traced = if triangles_only {
+                    self.backdrop_alone(&request, viewport.0, viewport.1)
+                } else {
+                    if !self.traced.is_settled() {
+                        // Keep the frames coming: a still averages one a frame and stops when it is done.
+                        ctx.request_repaint();
+                        return;
+                    }
+                    let Some(image) = self.traced.read_display() else {
+                        self.pending_snap = None;
+                        let name = file_name(&request.path);
+                        self.image_failed(request.block, request.silent, format!("there is no picture to write to {name}"));
+                        return;
+                    };
+                    traced::ImageOutcome::Rgba8(image)
                 };
-                let outcome = traced::ImageOutcome::Rgba8(image);
-                self.start_encoding(outcome, None);
+                match self.with_triangles(traced, &request) {
+                    Ok(outcome) => self.start_encoding(outcome, None),
+                    Err(why) => {
+                        self.pending_snap = None;
+                        self.image_failed(request.block, request.silent, why);
+                    }
+                }
             }
             SnapStage::Offscreen { begun } => {
+                if begun.is_none() && triangles_only {
+                    let request = snap.request.clone();
+                    let (width, height) = request.size(viewport);
+                    let backdrop = self.backdrop_alone(&request, width, height);
+                    match self.with_triangles(backdrop, &request) {
+                        Ok(outcome) => self.start_encoding(outcome, None),
+                        Err(why) => {
+                            self.pending_snap = None;
+                            self.image_failed(request.block, request.silent, why);
+                        }
+                    }
+                    return;
+                }
                 if begun.is_none() {
                     let request = snap.request.clone();
                     let (width, height) = request.size(viewport);
@@ -679,7 +808,16 @@ impl App {
                 }
                 match self.traced.drive_image(&self.wgpu_render_state) {
                     Some(traced::ImageStep::Running) | None => ctx.request_repaint(),
-                    Some(traced::ImageStep::Done(outcome, cost)) => self.start_encoding(outcome, Some(cost)),
+                    Some(traced::ImageStep::Done(outcome, cost)) => {
+                        let request = snap.request.clone();
+                        match self.with_triangles(outcome, &request) {
+                            Ok(outcome) => self.start_encoding(outcome, Some(cost)),
+                            Err(why) => {
+                                self.pending_snap = None;
+                                self.image_failed(request.block, request.silent, why);
+                            }
+                        }
+                    }
                     Some(traced::ImageStep::Failed(why)) => {
                         let (block, silent) = (snap.request.block, snap.request.silent);
                         self.pending_snap = None;

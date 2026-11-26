@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! The tool panel: a pending session's numbers, typed or scrubbed in place (`interaction-spec.md`
+//! The tool panel: a pending session's numbers, typed or scrubbed in place (the interaction spec
 //! §4).
 //!
 //! **Floating, non-modal, and with no buttons.** It opens by the pointer when a session begins,
@@ -124,10 +124,13 @@ impl App {
             let base = Row { key: row.key, text: String::new(), unit: row.unit }.label().replace(' ', "_");
             let name = names::variable_name(&self.doc, &base);
             let id = self.doc.add_parameter(name.clone(), 0.0);
-            if let Err(why) = self.commit_expression(id, text) {
+            if let Err(why) = self.write_parameter_text(id, text) {
                 self.doc.parameters.remove(&id);
                 return Err(why);
             }
+            // Made, so it goes on the history made: the session it belongs to folds it in with
+            // the block that reads it, and undoing that takes both.
+            self.record_parameter_made(id);
             Value::Str(name)
         } else {
             console::parse_value(text)
@@ -374,6 +377,19 @@ impl App {
     }
 }
 
+/// `v` to four decimals with the zeros after them dropped. A value too small to show at four
+/// decimals is written in scientific form rather than as a nought it is not.
+pub(crate) fn rounded_for_display(v: f64) -> String {
+    let mut text = format!("{v:.4}");
+    if text.contains('.') {
+        text = text.trim_end_matches('0').trim_end_matches('.').to_string();
+    }
+    if text == "0" || text == "-0" {
+        return if v == 0.0 { "0".to_string() } else { format!("{v:.3e}") };
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,17 +420,4 @@ mod tests {
         let everywhere = rect(-10.0, -10.0, 1420.0, 920.0);
         assert_eq!(clear_of(panel, Some(everywhere), screen), panel.min, "nowhere to go");
     }
-}
-
-/// `v` to four decimals with the zeros after them dropped. A value too small to show at four
-/// decimals is written in scientific form rather than as a nought it is not.
-pub(crate) fn rounded_for_display(v: f64) -> String {
-    let mut text = format!("{v:.4}");
-    if text.contains('.') {
-        text = text.trim_end_matches('0').trim_end_matches('.').to_string();
-    }
-    if text == "0" || text == "-0" {
-        return if v == 0.0 { "0".to_string() } else { format!("{v:.3e}") };
-    }
-    text
 }

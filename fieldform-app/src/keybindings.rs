@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
 //! Key bindings: the registry's defaults, a person's own file over them, and what collides
-//! (`interaction-spec.md` §9).
+//! (the interaction spec §9).
 //!
 //! **A plain-text file a person can read, edit and keep in version control** --
 //! `%APPDATA%\fieldform\bindings.txt` -- one binding a line, in the notation the menus print:
@@ -239,7 +239,7 @@ mod tests {
     }
 
     /// **T10: two commands on one chord is a conflict, listed; a rebind to a chord in use is
-    /// refused; a chord the pending tool's panel reads first is listed** (`interaction-spec.md`
+    /// refused; a chord the pending tool's panel reads first is listed** (the interaction spec
     /// §9.2, §11).
     #[test]
     fn t10_conflicts_are_detected_refused_and_listed() {

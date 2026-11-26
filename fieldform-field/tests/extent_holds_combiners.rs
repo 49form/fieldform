@@ -565,7 +565,7 @@ fn a_blend_union_with_a_bare_lattice_is_unbounded_which_is_the_right_answer() {
 /// **This is the case that settles how an extent has to be computed, and it asserted the opposite
 /// for a while.** It was written expecting `Empty`, since `Empty` is what the walk said and both
 /// operands' solids really are empty; it was then marked as a known violation
-/// (`tile-mask-design-01941c5.md` §1.8 R3) because `assert_holds` cannot be satisfied by an
+/// (the tile mask design note §1.8 R3) because `assert_holds` cannot be satisfied by an
 /// `Empty` box over material that exists. No growth applied *after* the walk can repair it —
 /// `Extent::Empty.grown(anything)` is still `Empty` — which is why `extent_below` carries the
 /// threshold *down* to the operands instead, where an empty intersection of two spheres a hair

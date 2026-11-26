@@ -15,7 +15,7 @@
 //! # One type, because an extrude's draft and a sweep's are one construction
 //!
 //! They already are: a drafted sweep along a straight path is the drafted extrude of the same
-//! section, pointwise (`sweep-v2-spec.md` §8). So the thing that says how their corners are cut
+//! section, pointwise (the sweep v2 spec §8). So the thing that says how their corners are cut
 //! is one type on both blocks rather than two spellings of one idea (D9), and a loft's draft
 //! will take the same one.
 //!
@@ -42,6 +42,7 @@ pub enum Corners {
 }
 
 impl Corners {
+    /// Every choice, in the order the block offers them.
     pub const ALL: [Corners; 2] = [Corners::Round, Corners::Sharp];
 
     /// What the block calls it.

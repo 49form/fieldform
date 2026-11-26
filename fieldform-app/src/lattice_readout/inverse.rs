@@ -20,6 +20,8 @@ pub(crate) struct Offer {
 
 /// What Set writes, decided here rather than in the panel so the rule is held by a test.
 #[derive(Clone, Debug, PartialEq)]
+// Made once an edit and matched at once; boxing its large arm saves nothing that matters.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum SetWrite {
     /// The lattice's own typed number, as the whole phase. The panel folds it into its edit of
     /// the block, so the block is replaced once: one undo step with whatever else changed.

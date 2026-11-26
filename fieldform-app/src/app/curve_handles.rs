@@ -335,10 +335,7 @@ impl App {
         // Only an end can be snapped, so only offer a target when an end is what would move.
         let count = self.doc.curve(moving).map(|c| c.control_points().len())?;
         let lone_end = self.curve_ui.other_points.is_empty()
-            && match self.selected_points.as_slice() {
-                [i] if *i == 0 || *i + 1 == count => true,
-                _ => false,
-            };
+            && matches!(self.selected_points.as_slice(), [i] if *i == 0 || *i + 1 == count);
         if !lone_end {
             return None;
         }

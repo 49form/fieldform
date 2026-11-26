@@ -55,7 +55,7 @@ pub fn operand_extent(document: &Document, graph: &Graph, slot: &Operand) -> Ext
 /// `0.29·k`, an offset of `d` wherever its input reads below `d`, and a box grown after the fact
 /// cannot answer either — an `Empty` operand grown by anything is still `Empty`, while two
 /// disjoint solids intersected have a small field in the gap where a fillet goes negative
-/// (`tile-mask-design-01941c5.md` §1.8 R3).
+/// (the tile mask design note §1.8 R3).
 ///
 /// So the threshold is carried *down*. Each node asks its inputs for the threshold at which its
 /// own value could reach `g`: a node that divides by `D` ([`own_divisor`]) asks for `D·g`, a
@@ -153,7 +153,7 @@ fn extent_of(
     // below reads its operands through here, so none of them needs a guard of its own: a union
     // skips the hole, an intersection and a difference come out `Empty` with it, and a modifier
     // above one bounds nothing. The same answer [`operand_extent`] gives outside the recursion,
-    // and the same one `Node::Ramp` has given an unwired input since `ramp-decision.md` §7.2.
+    // and the same one `Node::Ramp` has given an unwired input since the ramp decision note §7.2.
     let below = |slot: &Operand, g: f64| match slot.source() {
         Some(id) => extent_of(document, graph, id, resolve, at, depth + 1, g.max(0.0)),
         None => Extent::Empty,
@@ -406,7 +406,7 @@ fn extent_of(
             // With a draft it was a box too short: the far section is where the flare is
             // widest, and padding it in the wrong place left the real one's trailing wall
             // outside, by `h · tan(draft) − h · sin(lean)` where the draft outruns the lean
-            // (`tile-mask-design-01941c5.md` §1.8 R4, five cases, 1.9 mm).
+            // (the tile mask design note §1.8 R4, five cases, 1.9 mm).
             //
             // **And the two ends are enough.** In any direction, how far the section at `t`
             // along the sweep reaches is its own reach, plus `t · tan(draft)` for the flare,
@@ -492,7 +492,7 @@ fn extent_of(
         // loop that curve is part of, and a wall the chain it is part of, so this walks what the
         // compile walks. It used to read the named curve alone, and a revolve of a loop drawn as
         // two curves was boxed as the revolve of one of them: 11.7 mm of solid outside its box
-        // (`tile-mask-design-01941c5.md` §1.8 R6). A wall adds its band, which reaches a
+        // (the tile mask design note §1.8 R6). A wall adds its band, which reaches a
         // thickness past the curve and, across the axis, comes back as a radius on this side.
         Node::Revolve { outline, frame, angle, sides, .. } => {
             let Ok((translation, rotation)) = resolve_frame(document, graph, frame, &numbers) else {
@@ -650,7 +650,9 @@ fn extent_of(
             // which is shared with the compile and costs nothing the second time; a loft that
             // cannot be built has no bulge to add and is refused by the compile anyway.
             let bulge = build_loft(&parts, *smooth).map(|built| built.overshoot()).unwrap_or(0.0);
-            Extent::around(parts.spine, reach + bulge)
+            // And a thin loft's band reaches past its curve.
+            let band = parts.wall.as_ref().map_or(0.0, |w| w.outer());
+            Extent::around(parts.spine, reach + bulge + band)
         }
         Node::Pipe { curve, radius } => match curve.source().and_then(|id| document.curves.get(&id)) {
             // The widest the radius ever gets, when a ramp drives it — the same reading the
@@ -700,7 +702,7 @@ fn extent_of(
         // operand whose value *reads short of its distance* the growth was short by that
         // operand's divisor. Two bodies wound at ten degrees a millimetre read about a fifth of
         // their distance, and 13.4 mm of solid sat outside the box
-        // (`tile-mask-design-01941c5.md` §1.8 R2). Asked as a threshold instead, each operand
+        // (the tile mask design note §1.8 R2). Asked as a threshold instead, each operand
         // grows by its own division and the arithmetic is the operand's rather than the join's.
         Node::Blend { op, inputs, fillet } => {
             let Some((first, rest)) = inputs.split_first() else { return Extent::Empty };
@@ -827,7 +829,7 @@ fn extent_of(
             };
             let mut all = Extent::Empty;
             // **A rounded fold reaches past its instances, and the box did not grow for it**:
-            // 5.5 mm of solid outside (`tile-mask-design-01941c5.md` §1.8 R5). The same argument
+            // 5.5 mm of solid outside (the tile mask design note §1.8 R5). The same argument
             // the blend above makes, with the window the fold actually sums rather than two —
             // `pattern_join_divisor`'s own `summed`, so the two read one number.
             let k = resolve(&pattern_fillet(node).radius).max(0.0);

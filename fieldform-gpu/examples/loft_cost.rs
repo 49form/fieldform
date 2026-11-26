@@ -60,7 +60,7 @@ fn main() {
                 fieldform_gpu::CurveUse::Frame(node) => match graph.node(node) {
                     Some(Node::Sweep { outline, spine, .. }) => {
                         let path = doc.curves[&spine.source().expect("a block that names its curve")].tessellate(fieldform_field::DEFAULT_TOLERANCE_MM);
-                        stretch = fieldform_field::sweep_stretch(&doc, outline, spine.source().expect("a block that names its curve"), &Default::default());
+                        stretch = fieldform_field::sweep_stretch(&doc, outline, spine.source().expect("a block that names its curve"), &Default::default(), &Default::default());
                         (
                             fieldform_field::sweep_frame(&doc, outline, spine.source().expect("a block that names its curve"), &path)
                                 .expect("a spine with a direction"),

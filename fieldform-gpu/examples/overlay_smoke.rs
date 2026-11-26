@@ -19,7 +19,7 @@
 //! table printed here and the gate cannot drift apart.
 
 use fieldform_gpu::{
-    generate, Camera, Draft, EnvironmentChoice, Look, Occlusion, RenderError, Renderer,
+    generate, BodyPaint, Camera, Draft, EnvironmentChoice, Look, Occlusion, Paint, RenderError, Renderer,
     ShadingResources,
 };
 use fieldform_scene::{
@@ -140,9 +140,10 @@ pub fn run() -> Result<u32, RenderError> {
                  camera sees and no outline was drawn to check"
             );
 
-            look.draft = Some(Draft::new(Vector3::z(), 3.0, 1.0));
+            let drafted_body = |pull| vec![BodyPaint { body: 0, paint: Paint::Draft(pull) }];
+            look.paints = drafted_body(Draft::new(Vector3::z(), 3.0, 1.0));
             check(&renderer, &mut shading, &camera, &look, 0, &format!("{name}: draft along +Z"));
-            look.draft = Some(Draft::new(-Vector3::z(), 3.0, 0.01));
+            look.paints = drafted_body(Draft::new(-Vector3::z(), 3.0, 0.01));
             let drafted =
                 check(&renderer, &mut shading, &camera, &look, 0, &format!("{name}: draft flipped, sharp"));
 

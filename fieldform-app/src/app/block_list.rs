@@ -90,7 +90,7 @@ impl App {
     ///
     /// The open/closed state is egui's own collapsing state keyed by the row's first curve,
     /// the arrangement an import's row already uses, so there is no second store of what is
-    /// open (`profile-group-spec.md` §9.5).
+    /// open (the profile group spec §9.5).
     ///
     /// `nesting` is the one the list was laid out from, which carries every curve's reader count:
     /// the row's V and its members' rows read theirs from it rather than walking the parts again
@@ -108,9 +108,7 @@ impl App {
         // none. Said in the header because it decides what a drag on a corner does. An open
         // profile is held at every join by what makes it one, and its two free ends never are.
         let (held, total) = self.profile_hold(&members);
-        let hold = if open {
-            ""
-        } else if held == 0 {
+        let hold = if open || held == 0 {
             ""
         } else if held == total {
             ", held"
@@ -142,7 +140,7 @@ impl App {
                 ui.dnd_drag_source(
                     ui.make_persistent_id(("profile_grip", key.raw())),
                     key,
-                    |ui| grip_mark(ui),
+                    grip_mark,
                 )
                 .response
                 .on_hover_text(if open {
@@ -355,7 +353,8 @@ impl App {
             | Block::Tessellation(_)
             | Block::Export(_)
             | Block::Image(_)
-            | Block::Comb(_) => 0,
+            | Block::Comb(_)
+            | Block::Read(_) => 0,
         };
         let mut out: Vec<Block> = variables.into_iter().map(Block::Parameter).collect();
         // **With the inputs, above the things that read them.** A surface is not built from
@@ -476,8 +475,13 @@ impl App {
             here || row.inside.iter().any(|inner| holds(app, inner, curve))
         }
         for comb in self.comb_blocks() {
-            let Some(curve) = self.comb_curve(comb) else { continue };
-            let at = match rows.iter().position(|row| holds(self, row, curve)) {
+            // A comb on a section's outline sits under its body, as a read does.
+            let under = match (self.comb_curve(comb), self.comb_body(comb)) {
+                (Some(curve), _) => rows.iter().position(|row| holds(self, row, curve)),
+                (None, Some(body)) => rows.iter().position(|row| row.block == Block::Node(body)),
+                (None, None) => None,
+            };
+            let at = match under {
                 // After its curve's row and any comb already placed under it.
                 Some(row) => {
                     let mut at = row + 1;
@@ -494,6 +498,26 @@ impl App {
             let row = BlockRow { block: Block::Comb(comb), inside: Vec::new(), nested: false, readers: 0, references: Vec::new() };
             rows.insert(at, row);
         }
+        // A read sits under the body it paints, after any read already there, as a comb sits
+        // under its curve; a read whose body is gone goes above the outputs.
+        for read in self.read_blocks() {
+            let body = self.read_body(read);
+            let at = match rows.iter().position(|row| body.is_some_and(|b| row.block == Block::Node(b))) {
+                Some(row) => {
+                    let mut at = row + 1;
+                    while matches!(rows.get(at).map(|r| r.block), Some(Block::Read(_))) {
+                        at += 1;
+                    }
+                    at
+                }
+                None => rows
+                    .iter()
+                    .position(|r| matches!(r.block, Block::Tessellation(_) | Block::Export(_) | Block::Image(_)))
+                    .unwrap_or(rows.len()),
+            };
+            let row = BlockRow { block: Block::Read(read), inside: Vec::new(), nested: false, readers: 0, references: Vec::new() };
+            rows.insert(at, row);
+        }
         rows
     }
 
@@ -502,7 +526,7 @@ impl App {
     /// Moved to [`fieldform_scene::Document::listed_blocks`], which is where the stamps it reads live
     /// and where it can be tested: this was a method on `App`, so the block list's order was the
     /// one order in the codebase no test could reach — an `App` needs a window and a device.
-    /// `block-order-spec.md` §2.1 wanted it measured before it is changed, and that is why.
+    /// The block order spec §2.1 wanted it measured before it is changed, and that is why.
     ///
     /// As the list's readings keep it ([`Self::list_readings`]): the rows, the summary above them
     /// and every import's row ask for it each frame.
@@ -632,7 +656,7 @@ impl App {
             // Bright, because this *is* a variable -- the dim one on a field is the offer to
             // make one. Same mark either way, so the two read as one idea.
             //
-            // **And a click puts it back, as a block's bright V does** (`block-ownership-spec.md`
+            // **And a click puts it back, as a block's bright V does** (the block ownership spec
             // §11): the one field using it holds the number again, and this row goes. Whether it
             // can is asked only under the pointer, since asking walks every part and the list is
             // drawn every frame; a click it refuses says why on the status line, as the hover did.
@@ -825,10 +849,9 @@ impl App {
             self.notebook.name_drafts.remove(&id);
         }
         if let Some(name) = rename {
-            match self.doc.rename_parameter(id, name.trim()) {
+            match self.rename_parameter(id, name.trim()) {
                 Ok(()) => {
                     self.notebook.name_drafts.remove(&id);
-                    self.mark_changed();
                 }
                 // Refused: the draft stays, with the reason under the row, so what was typed
                 // can be fixed rather than typed again.
@@ -841,7 +864,12 @@ impl App {
             }
         }
         if let Some(value) = typed {
+            // A drag says "changed" every frame it moves, so it is one entry: `true`.
+            let before = self.doc.parameters.get(&id).map(|p| p.value.clone());
             self.doc.set_parameter_literal(id, value);
+            if let Some(before) = before {
+                self.record_parameter_value(id, before, true);
+            }
             self.after_parameter_change();
         }
         if start_expression {
@@ -886,7 +914,7 @@ impl App {
         })
     }
 
-    /// *Put back inside* for a parameter (`block-ownership-spec.md` §11), the bright V's act on
+    /// *Put back inside* for a parameter (the block ownership spec §11), the bright V's act on
     /// its row: the one field using it holds its number again and the parameter goes, as one undo
     /// step ([`put_number_back`]). Refused, saying why, wherever there is not one field for it.
     ///
@@ -905,14 +933,10 @@ impl App {
         let value = self.doc.parameters.get(&id).and_then(|p| p.value.as_literal());
         self.gesture = None;
         self.material_gesture = None;
-        // The draft pull is the analysis panel's own, so nothing the history sees reads it: it
-        // keeps the number it showed, as it does when an undo takes a parameter it reads.
-        let pull = typed_direction(&self.doc, &self.view.draft.pull);
         if let Err(e) = self.stack.execute(&mut self.doc, Box::new(cmd)) {
             self.warn(e.to_string());
             return;
         }
-        keep_typed_direction(&self.doc, &mut self.view.draft.pull, pull);
         self.notebook.expression_drafts.remove(&id);
         self.notebook.name_drafts.remove(&id);
         self.mark_changed();
@@ -926,21 +950,118 @@ impl App {
     /// Stores what was typed for a parameter: a plain number as a number, anything else as an
     /// expression. Nothing changes on an error, and the error is what the row shows.
     pub(crate) fn commit_expression(&mut self, id: ParamId, text: &str) -> Result<(), String> {
+        let before = self.doc.parameters.get(&id).map(|p| p.value.clone());
+        self.write_parameter_text(id, text)?;
+        if let Some(before) = before {
+            self.record_parameter_value(id, before, false);
+        }
+        self.after_parameter_change();
+        Ok(())
+    }
+
+    /// [`Self::commit_expression`]'s write, into the document and nowhere else: for a parameter
+    /// that is being made, which goes on the history whole (`record_parameter_made`) rather
+    /// than as a value given to one that was there.
+    pub(crate) fn write_parameter_text(&mut self, id: ParamId, text: &str) -> Result<(), String> {
         let text = text.trim();
         // Nothing typed is not a mistake: a fresh Number left blank stays 0, and an expression
         // whose text was cleared stays what it was.
         if text.is_empty() {
             return Ok(());
         }
-        if let Ok(v) = text.parse::<f64>() {
-            if v.is_finite() {
+        if let Ok(v) = text.parse::<f64>()
+            && v.is_finite() {
                 self.doc.set_parameter_literal(id, v);
-                self.after_parameter_change();
                 return Ok(());
             }
+        self.doc.set_parameter_expression(id, text).map_err(|e| e.to_string())
+    }
+
+    /// Puts on the history that parameter `id`'s value went from `before` to what the document
+    /// holds now, so Ctrl+Z after typing a number takes the number back.
+    ///
+    /// **It did not, from either surface.** A value was written straight into the document, so
+    /// the undo after one reversed whatever edit lay under it and left the value: in a script,
+    /// `param name=d value=5` and then `undo` took back the *name* the line before had given a
+    /// block, and every later line naming it failed. The write stays where it was -- it is the
+    /// document that refuses a cycle or a bad expression -- and this records it, which runs the
+    /// same write again and changes nothing.
+    ///
+    /// `drag` folds an edit into the entry before it, as a material's slider is folded
+    /// (`set_part_material`): the same parameter, within `GESTURE_WINDOW`, and its own entry
+    /// still on top of a history no deeper than it left it. That last pair is what makes it safe
+    /// without ending the gesture at every place another edit begins -- replacing the top of
+    /// the history when something else has gone on it would throw that something away.
+    pub(crate) fn record_parameter_value(&mut self, id: ParamId, before: fieldform_scene::ParamValue, drag: bool) {
+        let Some(after) = self.doc.parameters.get(&id).map(|p| p.value.clone()) else { return };
+        let continues = drag
+            && self.parameter_gesture.as_ref().is_some_and(|g| {
+                g.id == id
+                    && g.at.elapsed() < GESTURE_WINDOW
+                    && self.stack.depth() == g.depth
+                    && self.stack.peek_undo() == Some("parameter.set_value")
+            });
+        let before = match (&self.parameter_gesture, continues) {
+            (Some(g), true) => g.before.clone(),
+            _ => before,
+        };
+        if !continues && before == after {
+            return;
         }
-        self.doc.set_parameter_expression(id, text).map_err(|e| e.to_string())?;
-        self.after_parameter_change();
+        // And it ends the other gestures, which fold into the top of the history the same way.
+        self.gesture = None;
+        self.material_gesture = None;
+        self.outputs.gesture = None;
+        let cmd = Box::new(fieldform_ops::SetParameterValue::new(id, before.clone(), after));
+        let done = if continues {
+            self.stack.replace_top(&mut self.doc, cmd)
+        } else {
+            self.stack.execute(&mut self.doc, cmd)
+        };
+        if let Err(e) = done {
+            self.warn(e.to_string());
+            return;
+        }
+        self.parameter_gesture = drag.then(|| ParameterGesture {
+            id,
+            before,
+            depth: self.stack.depth(),
+            at: std::time::Instant::now(),
+        });
+    }
+
+    /// Puts a parameter just written into the document on the history as *made*, so undo takes
+    /// it out again rather than leaving a variable nothing asked to keep. Taken out and put back
+    /// by the entry, which is how the entry learns it was not there before.
+    pub(crate) fn record_parameter_made(&mut self, id: ParamId) {
+        let Some(made) = self.doc.parameters.remove(&id) else { return };
+        self.gesture = None;
+        self.material_gesture = None;
+        self.outputs.gesture = None;
+        self.parameter_gesture = None;
+        if let Err(e) = self.stack.execute(&mut self.doc, Box::new(fieldform_ops::SetParameter::insert(made))) {
+            self.warn(e.to_string());
+        }
+    }
+
+    /// Renames parameter `id` on the history. Refused as the document refuses it -- not a name an
+    /// expression could say, or one another parameter has -- with nothing recorded.
+    pub(crate) fn rename_parameter(&mut self, id: ParamId, name: &str) -> Result<(), fieldform_scene::RenameError> {
+        let Some(before) = self.doc.parameters.get(&id).map(|p| p.name.clone()) else {
+            return Err(fieldform_scene::RenameError::NoSuchParameter(id));
+        };
+        self.doc.rename_parameter(id, name)?;
+        if before != name {
+            self.gesture = None;
+            self.material_gesture = None;
+            self.outputs.gesture = None;
+            self.parameter_gesture = None;
+            // The rename is in the document already; this runs it again, which changes nothing.
+            if let Err(e) = self.stack.execute(&mut self.doc, Box::new(fieldform_ops::RenameParameter::new(id, before, name))) {
+                self.warn(e.to_string());
+            }
+            self.mark_changed();
+        }
         Ok(())
     }
 
@@ -1003,20 +1124,26 @@ impl App {
             None => unique_parameter_name(&self.doc, "number"),
         };
         let id = self.doc.add_parameter(name.clone(), 0.0);
-        self.mark_changed();
         let expr = args.get("expr").and_then(|v| match v {
             Value::Str(s) => Some(s.clone()),
             Value::Int(i) => Some(i.to_string()),
             Value::Float(f) => Some(f.to_string()),
             _ => None,
         });
+        // Written first and recorded whole, so the line is one undo step and undo takes the
+        // Number out: made and then given its expression, it was two edits and neither on the
+        // history.
+        if let Some(text) = &expr
+            && let Err(why) = self.write_parameter_text(id, text)
+        {
+            self.warn(format!("`{name}`: {why}"));
+            self.doc.parameters.remove(&id);
+            return;
+        }
+        self.record_parameter_made(id);
+        self.after_parameter_change();
         match expr {
-            Some(text) => {
-                if let Err(why) = self.commit_expression(id, &text) {
-                    self.warn(format!("`{name}`: {why}"));
-                    self.doc.parameters.remove(&id);
-                    return;
-                }
+            Some(_) => {
                 let line = self.describe_parameter(id);
                 self.say(line);
             }
@@ -1060,6 +1187,7 @@ impl App {
             _ => None,
         });
         let value = args.get("value").and_then(|v| v.as_f64());
+        let expr_or_value_given = expr.is_some() || value.is_some();
         let (id, fresh) = match self.doc.parameter_named(&name) {
             Some(id) => (id, false),
             None if expr.is_none() && value.is_none() => {
@@ -1074,8 +1202,13 @@ impl App {
                 (self.doc.add_parameter(name.clone(), value.unwrap_or(0.0)), true)
             }
         };
+        // **One undo step a line, whichever it did** (the script runner's rule, and Ctrl+Z's): a
+        // parameter the line made goes on the history whole, and a value given to one that was
+        // there goes on as that value. Both were written straight into the document, so `undo`
+        // after `param name=d value=5` took back the line before it and left the five.
+        let before = self.doc.parameters.get(&id).map(|p| p.value.clone());
         if let Some(text) = expr {
-            if let Err(why) = self.commit_expression(id, &text) {
+            if let Err(why) = self.write_parameter_text(id, &text) {
                 self.warn(format!("`{name}`: {why}"));
                 if fresh {
                     self.doc.parameters.remove(&id);
@@ -1084,6 +1217,13 @@ impl App {
             }
         } else if let Some(v) = value {
             self.doc.set_parameter_literal(id, v);
+        }
+        if fresh {
+            self.record_parameter_made(id);
+        } else if let Some(before) = before {
+            self.record_parameter_value(id, before, false);
+        }
+        if expr_or_value_given {
             self.after_parameter_change();
         }
         let line = self.describe_parameter(id);
@@ -1243,7 +1383,7 @@ impl App {
                 ui.dnd_drag_source(
                     ui.make_persistent_id(("curve_grip", id.raw())),
                     id,
-                    |ui| grip_mark(ui),
+                    grip_mark,
                 )
                 .response
                 .on_hover_text(
@@ -1256,7 +1396,7 @@ impl App {
                 // curve of its four-curve loop, so when the loop opens the named one stays inside
                 // the extrude with no way out (backlog item 73). Make variable is that way out, and
                 // put back inside the way back, as on a block's row: the stored ownership, which
-                // the list is drawn from (`block-ownership-spec.md` §10). A curve on a row of its
+                // the list is drawn from (the block ownership spec §10). A curve on a row of its
                 // own because nothing reads it is free, not a variable, so its V is dim too, as a
                 // body's is.
                 // **A curve whose row is its loop's has no V of its own to click** — the curve that
@@ -1654,7 +1794,7 @@ impl App {
                     }
                     if let Some((i, node)) = bind {
                         // A point a relation derives is that relation's to move, not a
-                        // block's (`profile-group-spec.md` §6): refused, naming the owner.
+                        // block's (the profile group spec §6): refused, naming the owner.
                         let owners = fieldform_scene::relation::owners_of(&self.doc, id, i, None);
                         if let Some(owner) = owners.first().and_then(|o| self.doc.relations.get(o)) {
                             let what = owner.relation.describe(&self.doc);
@@ -1768,7 +1908,7 @@ impl App {
         if is_body {
             header.push_str("  \u{b7}  body");
         }
-        // A session's block is marked until it is kept or taken back (`interaction-spec.md` §3.2).
+        // A session's block is marked until it is kept or taken back (the interaction spec §3.2).
         if self.is_pending(id) {
             header.push_str("  \u{b7}  pending");
         }
@@ -1849,7 +1989,7 @@ impl App {
                 ui.dnd_drag_source(
                     ui.make_persistent_id(("grip", id.raw(), holder.map(|h| h.raw()))),
                     DraggedBlock { id, from: holder },
-                    |ui| grip_mark(ui),
+                    grip_mark,
                 )
                 .response
                 .on_hover_text(if is_body {
@@ -1913,10 +2053,7 @@ impl App {
                 // **Its rows go to the fields that read them** (§7.1, §17): each slot draws
                 // the block it holds, in place. Saved and restored, because a hosted block does
                 // the same for its own rows while this one is still being drawn.
-                let kept = std::mem::replace(
-                    &mut self.notebook.hosted,
-                    Some(Hosted { holder: id, rows: inside.to_vec() }),
-                );
+                let kept = self.notebook.hosted.replace(Hosted { holder: id, rows: inside.to_vec() });
                 self.node_block_body(ui, id);
                 let unhosted = std::mem::replace(&mut self.notebook.hosted, kept)
                     .map(|hosted| hosted.rows)
@@ -2094,6 +2231,7 @@ impl App {
             Block::Export(id) => app.export_block(ui, id),
             Block::Image(id) => app.image_block(ui, id),
             Block::Comb(id) => app.comb_block(ui, id),
+            Block::Read(id) => app.read_block(ui, id),
             Block::Node(id) => {
                 app.node_block(ui, id, &row.inside, &row.references, row.nested, nesting, holder)
             }
@@ -2222,10 +2360,10 @@ impl App {
     /// **Two meanings on one target, because to the hand it is one gesture** -- take this row and
     /// put it out here. What a drop can *say* differs. A body has a rank among the bodies, so it
     /// takes the one the gutter stands for. A nested block has no rank to take -- dependency pins
-    /// it directly above whatever consumes it (`block-order-spec.md` §2) -- so what it gets is
+    /// it directly above whatever consumes it (the block order spec §2) -- so what it gets is
     /// what §7.2 says: it comes out of the slot it was in, as a **plain** block.
     ///
-    /// **It does not declare** (`notebook-spec.md` R5, §7.2). This used to reach *Make variable*,
+    /// **It does not declare** (the notebook spec R5, §7.2). This used to reach *Make variable*,
     /// which left the block wired to its holder and named it -- the pre-112 model, where a row of
     /// one's own and a declaration were the same thing. They are two things now, and the section
     /// names the difference in a sentence: "To pull a block out *and* keep it wired, use *Make
@@ -2241,7 +2379,7 @@ impl App {
         }
     }
 
-    /// **The block a slot holds, drawn in the row that reads it** (`notebook-spec.md` §7.1, §17).
+    /// **The block a slot holds, drawn in the row that reads it** (the notebook spec §7.1, §17).
     ///
     /// Called by every row that draws a block-naming field, after the field: the field says which
     /// block, and the block opens underneath it, indented, with its own header, controls and
@@ -2353,14 +2491,14 @@ impl App {
     }
 
     /// *Make variable* for any row with a V: a block's, a curve's, or a profile's, which makes the
-    /// curve of its loop that puts the row where it is one (`block-ownership-spec.md` §10, §5.1).
+    /// curve of its loop that puts the row where it is one (the block ownership spec §10, §5.1).
     /// The block takes a row of its own, at its consumer's branch, and a name if it has none. One
     /// command and one undo step ([`make_variable`]) whichever it is, and nothing for a row that
     /// already is one. A curve is born named, so only a block can need a name invented.
     ///
     /// **One operation however it is reached** — the dim V, the row menu's Variable tick. **A drop
     /// on the list is not one of them** since item 112: that gesture takes a block out of its slot
-    /// and declares nothing ([`Self::take_out_of_its_slot`], `notebook-spec.md` §7.2, R5). It had
+    /// and declares nothing ([`Self::take_out_of_its_slot`], the notebook spec §7.2, R5). It had
     /// a method of its own for the drop to call, `pull_out`, which is gone with the drop that
     /// called it rather than left dormant.
     ///
@@ -2441,6 +2579,7 @@ impl App {
                 RowKey::Export(_) => fieldform_scene::Export::DEFAULT_NAME.to_string(),
                 RowKey::Image(_) => fieldform_scene::SaveImage::DEFAULT_NAME.to_string(),
                 RowKey::Comb(_) => fieldform_scene::CurvatureComb::DEFAULT_NAME.to_string(),
+                RowKey::Read(id) => self.surface_read(id).map(|r| r.default_name()).unwrap_or("Read").to_string(),
                 RowKey::Import(_) => "Import".to_string(),
                 RowKey::Profile(key) => {
                     format!("Profile {}", self.curve_ui.profiles.number(key).unwrap_or(0))
@@ -2496,6 +2635,7 @@ impl App {
                         self.rename_output(outputs::BlockRef::Image(id), text.trim())
                     }
                     RowKey::Comb(id) => self.rename_comb(id, text.trim()),
+                    RowKey::Read(id) => self.rename_read(id, text.trim()),
                     RowKey::Import(source) => {
                         self.rename_output(outputs::BlockRef::Import(source), text.trim())
                     }
@@ -2561,6 +2701,7 @@ impl App {
                     .and_then(|b| b.name.clone())
                     .unwrap_or_default(),
                 RowKey::Comb(id) => self.comb_given_name(id),
+                RowKey::Read(id) => self.read_given_name(id),
                 RowKey::Export(id) => self
                     .doc
                     .exports
@@ -2589,7 +2730,7 @@ impl App {
     /// the wrong place to be reminded of it: you read that once, and afterwards the fact lives on a
     /// row you are only glancing at.
     ///
-    /// `on` is whether the row is a variable: the stored ownership (`block-ownership-spec.md`
+    /// `on` is whether the row is a variable: the stored ownership (the block ownership spec
     /// §2.1) of the block it stands for — a node, a curve, or the curve that puts a profile row
     /// where it is. `toggle` is what a click acts on, or why the row's V is somewhere else.
     ///
@@ -2658,7 +2799,7 @@ impl App {
         // in more than one place, you can't undeclare it. Just like in programming."
         //
         // The test is the count of blocks that read this one, and it is not a policy invented for
-        // the button -- it is the count *put back inside* goes by (`block-ownership-spec.md`
+        // the button -- it is the count *put back inside* goes by (the block ownership spec
         // §5.2). One reader is a block it *can* go back inside, so the move has a destination.
         // Two have no single owner to return to, so there is nowhere for the row to go. Refusing
         // is the honest answer, and the readers are named on the hover so it says *why* rather
@@ -2666,7 +2807,7 @@ impl App {
         //
         // **Nothing goes dead here since 112.** A bright V was unclickable where two or more
         // blocks read the variable, there being no single block to go back inside; it goes back
-        // inside every reader now (`notebook-spec.md` §6.6), so the click always has an answer.
+        // inside every reader now (the notebook spec §6.6), so the click always has an answer.
         let mark = egui::RichText::new("V").color(VARIABLE_ON).strong();
         let hit = ui.add_sized(size, egui::Label::new(mark).sense(egui::Sense::click()));
         if hit
@@ -2777,7 +2918,7 @@ impl App {
     /// sources — is still the only answer to what may go here. A field that searched the document
     /// for a name would be a second, looser rule, and would let somebody type their way into a cycle.
     ///
-    /// **A block inside another may be chosen** (`block-ownership-spec.md` §6.2), by its name, from
+    /// **A block inside another may be chosen** (the block ownership spec §6.2), by its name, from
     /// the list or by a drop. That gives it a second reader, so the settle the edit runs makes it
     /// a variable, and the next frame says so ("Sphere is now a variable — Union and Shell both use
     /// it"): the one way a row moves as a side effect, and it is moved by the person pointing a
@@ -2892,7 +3033,7 @@ impl App {
         {
             let what = self.body_label(dropped.id);
             let taken = self.take_dropped_reference(f(dropped.id), choices, kind, &what);
-            // **Plain moves it, Ctrl shares it** (`notebook-spec.md` §7.3, §7.1). §7.1 says a
+            // **Plain moves it, Ctrl shares it** (the notebook spec §7.3, §7.1). §7.1 says a
             // plain drop onto an input moves the block inside and it "leaves the top level", and
             // §7.3 gives Ctrl the one job of making a second reader -- so a plain drag from one
             // input to another is the same move between two slots, and Ctrl is what keeps the
@@ -3104,7 +3245,7 @@ impl App {
 
 
     /// What the blocks reading a row are called, in the order they were made: what a refused
-    /// *put back inside* says (`block-ownership-spec.md` §5.2).
+    /// *put back inside* says (the block ownership spec §5.2).
     ///
     /// Its readers as [`fieldform_scene::Document::block_readers`] counts them (spec I2) — a
     /// curve's in every part, as the count the guard went by is — each called what the part
@@ -3130,7 +3271,7 @@ impl App {
         self.nest_back(what);
     }
 
-    /// *Put back inside* (`notebook-spec.md` §6.6): a variable goes back inside whatever reads
+    /// *Put back inside* (the notebook spec §6.6): a variable goes back inside whatever reads
     /// it, or stands on its own when nothing does, **keeping its name** — a block, a curve, or a
     /// profile row by the curve of its loop its V writes.
     ///
@@ -3314,7 +3455,7 @@ impl App {
     /// profile or a parameter, found as `variable` finds one -- written through the path the row's
     /// own field takes, so a line is refused where the field would be and is the same one step.
     ///
-    /// **The echo's spelling of a rename, which is why it exists** (`interaction-spec.md` §6): a
+    /// **The echo's spelling of a rename, which is why it exists** (the interaction spec §6): a
     /// name typed into a row changed what every later line calls that row, and with no line for it
     /// the record went on using a name the replay had never been given. A refusal is warned, not
     /// said, so a script stops on a rename that did not happen.
@@ -3333,6 +3474,7 @@ impl App {
         let to = to.trim().to_string();
         let wanted = args.get("name").map(|v| v.text()).unwrap_or_default();
         let Some(found) = self.row_called_from_console("rename", &wanted) else { return };
+        let warned = self.console.warnings;
         match found {
             RowCalled::Block(id) => {
                 if let Some(why) = self.body_name_refusal(id, &to) {
@@ -3343,13 +3485,22 @@ impl App {
             }
             RowCalled::Curve(id) => self.rename_curve(id, &to),
             RowCalled::Profile(key) => self.rename_profile(key, &to),
-            RowCalled::Parameter(id) => match self.doc.rename_parameter(id, &to) {
+            RowCalled::Parameter(id) => match self.rename_parameter(id, &to) {
                 Ok(()) => {
                     self.notebook.name_drafts.remove(&id);
-                    self.mark_changed();
                 }
                 Err(why) => self.warn(why.to_string()),
             },
+        }
+        // Said, so the line answers for itself rather than with the fallback "block.rename ran".
+        if self.console.warnings == warned {
+            let was = wanted.trim();
+            self.say(match (was.is_empty(), to.is_empty()) {
+                (false, true) => format!("Cleared the name \u{201c}{was}\u{201d}"),
+                (true, true) => "Cleared the name".to_string(),
+                (true, false) => format!("Named \u{201c}{to}\u{201d}"),
+                (false, false) => format!("Renamed \u{201c}{was}\u{201d} to \u{201c}{to}\u{201d}"),
+            });
         }
     }
 
@@ -3518,7 +3669,7 @@ impl App {
 
         ui.separator();
 
-        // **Make variable and put back inside, from the menu** (`block-ownership-spec.md` §5).
+        // **Make variable and put back inside, from the menu** (the block ownership spec §5).
         // Ticking is the dim V's act ([`Self::make_variable_of`]): a row of its own, and a
         // name derived from what it is if it has none, which the row itself is where to change.
         // Unticking is the bright V's ([`Self::nest_back`]): back inside the one block reading it,

@@ -67,7 +67,7 @@ fn scene(driven: bool) -> (Document, Graph) {
     let lit = ParamRef::Literal;
     let centre = Place::At([lit(0.0), lit(0.0), lit(0.0)]);
     let mut graph = Graph::empty();
-    let ball = graph.add(Node::Sphere { centre: centre.clone(), radius: lit(50.0) });
+    let ball = graph.add(Node::Sphere { centre, radius: lit(50.0) });
     let block = graph.add(Node::Cuboid { edge: Default::default(),
         centre,
         size: [lit(100.0), lit(100.0), lit(100.0)],

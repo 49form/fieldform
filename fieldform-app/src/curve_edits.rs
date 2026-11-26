@@ -45,7 +45,7 @@ pub(crate) fn single_span_bezier(
 /// curve starts as a straight run of the right degree and is dragged into shape — deliberately
 /// not the place-every-control-point gesture of other tools, since a degree-9 curve is ten precise clicks
 /// and the shape from ten hurried clicks is worse than the shape from two plus dragging
-/// (`sketcher-spec.md` §7). At degree 1 the two points are the whole curve, and it is a line.
+/// (the sketcher spec §7). At degree 1 the two points are the whole curve, and it is a line.
 pub(crate) fn bezier_between(
     id: CurveId,
     degree: usize,
@@ -143,7 +143,7 @@ pub(crate) fn rows_not_in(these: &[Vec<CurveId>], those: &[Vec<CurveId>]) -> Vec
 /// The loops an edit just closed: rows of `current` that were not rows before.
 ///
 /// **No previous partition means a document just opened**, whose loops closed before it did.
-/// Those are found and not announced, and not joined either (`profile-group-spec.md` §4.2,
+/// Those are found and not announced, and not joined either (the profile group spec §4.2,
 /// "not on open"): mutating a document because it was opened is a change nobody asked for.
 pub(crate) fn newly_closed_rows(previous: Option<&[Vec<CurveId>]>, current: &[Vec<CurveId>]) -> Vec<usize> {
     previous.map(|p| rows_not_in(current, p)).unwrap_or_default()
@@ -177,7 +177,7 @@ pub(crate) fn move_point_node(graph: &mut Graph, node: NodeId, to: Point3<f64>) 
 /// Which of a curve's control points sit on a point block, and which are free.
 ///
 /// A drag routes the first kind to the block and the second to the curve
-/// (`profile-group-spec.md` §4.3): the point is where the end is, so moving either moves both,
+/// (the profile group spec §4.3): the point is where the end is, so moving either moves both,
 /// and moving the control point alone would only be snapped back by
 /// [`settle_curves_on_points`] the moment anything rebuilt.
 pub(crate) fn drag_targets(curve: &fieldform_scene::Curve, indices: &[usize]) -> (Vec<(usize, NodeId)>, Vec<usize>) {
@@ -202,7 +202,7 @@ pub(crate) fn drag_targets(curve: &fieldform_scene::Curve, indices: &[usize]) ->
 ///
 /// The points are made unnamed. A name is what makes a block an operand offered to every
 /// other block (`unique_variable_name`), and thirty joints of a thirty-curve loop would be
-/// thirty entries in every list; `profile-group-spec.md` §6 says promotion is the person's
+/// thirty entries in every list; the profile group spec §6 says promotion is the person's
 /// gesture, and the row is where the points are found until then.
 pub(crate) fn join_loop_commands(
     doc: &Document,
@@ -438,7 +438,7 @@ fn section_curves(doc: &Document, node: &Node) -> Vec<CurveId> {
 /// **Every part, because a curve belongs to the document.** A part's graph names a curve by id and
 /// the curves live beside the parts, so one curve can be what an extrude in one part and a pipe in
 /// another are both built on. A reader is a node naming one in `Node::curves`, which is how
-/// `block-ownership-spec.md` I2 counts a curve's readers, **or one whose section is walked through
+/// the block ownership spec I2 counts a curve's readers, **or one whose section is walked through
 /// one** ([`section_curves`]): I2 decides where a curve is listed, and a delete has to ask who it
 /// would break as well. Only those two, and that is why the walk is each block's own rather than
 /// one over the deleted curve's loop: a pipe along a neighbouring side, or a frame aimed by one,
@@ -1048,7 +1048,7 @@ fn relations_naming(
 /// The commands that delete `curves` and every relation naming one of them, for one entry.
 ///
 /// **Deleting a curve deletes every relation naming it, inside the same command**
-/// (`profile-group-spec.md` §5.4). The relations go first, so that undo -- which runs the
+/// (the profile group spec §5.4). The relations go first, so that undo -- which runs the
 /// batch backwards -- puts the curves back before the records that name them.
 pub(crate) fn delete_curves_commands(doc: &Document, curves: &[CurveId]) -> Vec<Box<dyn fieldform_ops::Command>> {
     let mut commands: Vec<Box<dyn fieldform_ops::Command>> = Vec::new();
@@ -1057,8 +1057,9 @@ pub(crate) fn delete_curves_commands(doc: &Document, curves: &[CurveId]) -> Vec<
     }
     // And every curvature comb reading one, for the same reason: a comb of nothing is clutter
     // with an error on it, and undo puts the curve back before the comb that reads it.
-    if doc.combs.iter().any(|c| curves.contains(&c.curve)) {
-        let kept = doc.combs.iter().filter(|c| !curves.contains(&c.curve)).cloned().collect();
+    let reads_one = |c: &fieldform_scene::CurvatureComb| c.curve.is_some_and(|k| curves.contains(&k));
+    if doc.combs.iter().any(reads_one) {
+        let kept = doc.combs.iter().filter(|c| !reads_one(c)).cloned().collect();
         commands.push(Box::new(fieldform_ops::SetCombs::new(doc.combs.clone(), kept)));
     }
     for id in curves {
@@ -1224,7 +1225,7 @@ pub(crate) fn rederived_commands(
 /// The same curve moved rigidly, so its start lands at `at` and its shape is kept.
 ///
 /// A copy, through [`fieldform_scene::Curve::copy_as`], so it sits on nothing: a pasted curve
-/// is loose wherever it lands (`profile-group-spec.md` §4.4).
+/// is loose wherever it lands (the profile group spec §4.4).
 pub(crate) fn moved_to_start_at(
     curve: &fieldform_scene::Curve,
     id: CurveId,
@@ -1248,7 +1249,7 @@ pub(crate) fn moved_to_start_at(
 /// 8 are absent because even degrees are rarely reached for once 3 exists — nothing stops one
 /// being added, but a picker offering ten choices where six are used is a worse picker.
 ///
-/// **Degree 9 left on 2026-09-24** (`sketcher-spec.md` §15.4, `profile-group-spec.md` §7):
+/// **Degree 9 left on 2026-09-24** (the sketcher spec §15.4, the profile group spec §7):
 /// degree 7 already carries G3 at both ends, so 9 bought nothing a join could use. Only the
 /// tools stopped offering it. A degree-9 curve in a saved document still opens and still
 /// edits, because [`fieldform_scene::Curve::new`] accepts any degree and refusing saved work

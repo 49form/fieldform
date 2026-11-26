@@ -38,7 +38,7 @@
 // traces reflections; sixteen bytes otherwise, bound and never touched.
 @group(0) @binding(12) var<storage, read_write> reflections: array<vec4<f32>>;
 
-// **The skip grid** (performance-plan-of-action.md §5 V5). A cube of `n³` cells about the scene,
+// **The skip grid** (the performance plan §5 V5). A cube of `n³` cells about the scene,
 // each holding a distance no point of that cell is nearer the surface than -- or nothing, where
 // the cell might hold surface. The march asks the grid before it asks the field, and where the
 // cell is known to be empty it crosses it without a reading.
@@ -74,7 +74,7 @@ fn skip_f(i: u32) -> f32 {
 }
 
 
-// **The per-tile body cull** (`tile-mask-design-01941c5.md` §1.5, step 11). One bit per body per
+// **The per-tile body cull** (the tile mask design note §1.5, step 11). One bit per body per
 // tile, set where that body's padded extent lies wholly outside the tile's frustum -- so the fold
 // in `field` can skip it for every pixel and every step of that tile at once, where the box guard
 // can only skip it at a point.
@@ -871,7 +871,7 @@ fn march_ray(origin: vec3<f32>, dir: vec3<f32>, start: f32, far: f32, epsilon: f
     // by the next ball meeting the last, and if they meet, no kept surface lies between. For a
     // day that argument was thought to fail here, and masked rays marched plainly at a cost of
     // 14 percent on dense scenes; what actually failed was a hop that skipped the vouch, which
-    // `tile-mask-design-01941c5.md` §1.7c traces to the pixel.
+    // the tile mask design note §1.7c traces to the pixel.
     let relax = skip_f(7u);
     var reach = 0.0;
     var before = 0.0;
@@ -1000,13 +1000,18 @@ fn march_ray(origin: vec3<f32>, dir: vec3<f32>, start: f32, far: f32, epsilon: f
                 // knife's fat bake finds nothing there and marches on, which is the right answer.
                 // Compiled only into a program with an outline to walk (`HAS_OUTLINES`): a gyroid
                 // paid 2 ms a frame for a re-confirmation it had nothing to gain from.
+                //
+                // **The ray's own last step is kept** -- where it came from and how far -- so the
+                // reading taken again here is settled with the slope the ray measured. Forgotten,
+                // a face no outline shapes, a cap, was confirmed on the spot with nothing to settle
+                // by and stood where the reading first got small: a still's cap twice as proud as
+                // a draft's. On a wall the outline reads further off and the next step overwrites
+                // both, as before.
                 if HAS_OUTLINES && camera.jitter.z > 0.5 && !exact_reads {
                     exact_reads = true;
                     refused_at = -1.0;
                     reach = 0.0;
                     rest = RELAX_REST;
-                    came_from = d;
-                    came_by = 0.0;
                     continue;
                 }
                 // Onto the surface, not where the reading first got small. See `Settle`.
@@ -1066,7 +1071,7 @@ fn march_ray(origin: vec3<f32>, dir: vec3<f32>, start: f32, far: f32, epsilon: f
 // **Two entry points share this because the draft tier must not compile what it never runs.**
 // `march` reads the field at five places and `field_normal` once, so every operand of the
 // composition is written into one entry point six times over, and the driver's compile is a power
-// of about 2 to 2.5 in the result (`union-compile-8fa06b7.md`). Two of those six are the
+// of about 2 to 2.5 in the result (the union compile note). Two of those six are the
 // occlusion's five samples and the shadow's walk, which the draft tier never takes — it was a
 // uniform branch, so the draft waited for the driver to compile both anyway. Measured at about
 // **half the compile** on anything that walks: `draft_tier_cost.rs`.

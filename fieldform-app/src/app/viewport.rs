@@ -35,13 +35,13 @@ impl App {
     /// camera, in the order that decides which of them a press belongs to.
     fn viewport_input(&mut self, ui: &mut egui::Ui, rect: egui::Rect, response: &egui::Response, aspect: f32) {
         // Where the cursor is over the viewport, for a paste that lands under it
-        // (`profile-group-spec.md` §4.4). `None` whenever a menu, the console or a panel
+        // (the profile group spec §4.4). `None` whenever a menu, the console or a panel
         // is under the pointer instead, which is what makes those paste in place.
         self.viewport_hover = response
             .hover_pos()
             .filter(|p| rect.contains(*p))
             .map(|p| (aspect, rect, p));
-        // **A right-click opens the marking menu** (`interaction-spec.md` §7) -- and on a join,
+        // **A right-click opens the marking menu** (the interaction spec §7) -- and on a join,
         // where two curve ends meet, the join's own ring of G0, G1 and G2, whatever is
         // selected: the join is what was aimed at (the owner: "when you right-click on top of
         // a curve intersection you should get a marking menu that allows you to set
@@ -162,7 +162,7 @@ impl App {
         }
 
         // **A press on what an armed tool drags -- the knife's active point, the edge Insert
-        // Edge slides a ring along -- is the tool's, not the camera's** (`cage-knife-spec.md`
+        // Edge slides a ring along -- is the tool's, not the camera's** (the cage knife spec
         // §3): decided at the press, for the same reason the gizmo's own grab is -- by the time
         // egui calls it a drag the pointer has moved on.
         if !press_over_cube
@@ -334,8 +334,8 @@ impl App {
                     || i.pointer.button_pressed(egui::PointerButton::Secondary)
                     || i.pointer.button_pressed(egui::PointerButton::Middle)
             });
-            if nav_pressed {
-                if let Some(press_pos) = response.interact_pointer_pos() {
+            if nav_pressed
+                && let Some(press_pos) = response.interact_pointer_pos() {
                     let (origin, dir) = self.camera.pick_ray(aspect, press_pos, rect);
                     // A miss leaves the previous pivot alone rather than flinging it at
                     // `camera.target`, which POI-anchored tumbling drifts away from the
@@ -345,7 +345,6 @@ impl App {
                         self.camera.last_poi = poi;
                     }
                 }
-            }
             if response.drag_started_by(egui::PointerButton::Primary) {
                 self.camera.begin_tumble(self.camera.last_poi);
             }
@@ -417,8 +416,7 @@ impl App {
             && !self.presses.marquee
             && !self.view.mode.cage_is_editable()
             && response.clicked_by(egui::PointerButton::Primary)
-        {
-            if let Some(pos) = response.interact_pointer_pos() {
+            && let Some(pos) = response.interact_pointer_pos() {
                 let (origin, dir) = self.camera.pick_ray(aspect, pos, rect);
                 self.clear_point_selection();
                 self.selected_curve = None;
@@ -434,7 +432,6 @@ impl App {
                     self.say(format!("Selected {}", self.body_label(plane)));
                 }
             }
-        }
 
         // Selecting and moving. A click selects whatever is under it; a drag moves it,
         // but only when the drag began on the thing already selected — otherwise the same
@@ -491,8 +488,7 @@ impl App {
             } else if !placing
                 && !self.presses.marquee
                 && response.clicked_by(egui::PointerButton::Primary)
-            {
-                if let Some(pos) = response.interact_pointer_pos() {
+                && let Some(pos) = response.interact_pointer_pos() {
                     // Picking on the cage is picking somewhere else, so the handles leave
                     // the curve rather than two selections both claiming them.
                     self.clear_point_selection();
@@ -531,20 +527,17 @@ impl App {
                         }
                     }
                 }
-            }
             if self.presses.selection {
-                if response.drag_started_by(egui::PointerButton::Primary) {
-                    if let Some(pos) = response.interact_pointer_pos() {
+                if response.drag_started_by(egui::PointerButton::Primary)
+                    && let Some(pos) = response.interact_pointer_pos() {
                         self.begin_move(aspect, rect, pos);
                     }
-                }
-                if response.dragged_by(egui::PointerButton::Primary) {
-                    if let Some(pos) = response.interact_pointer_pos() {
+                if response.dragged_by(egui::PointerButton::Primary)
+                    && let Some(pos) = response.interact_pointer_pos() {
                         let ends = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
                         let grid = ui.input(|i| i.modifiers.shift);
                         self.continue_move(aspect, rect, pos, grid, ends);
                     }
-                }
             }
             if response.drag_stopped_by(egui::PointerButton::Primary) {
                 self.end_move();
@@ -812,7 +805,7 @@ impl App {
                         .outputs
                         .showing
                         .iter()
-                        .map(|k| (*k, [0.74, 0.76, 0.80]))
+                        .map(|k| (*k, preview::MESH_COLOUR))
                         .collect(),
                 },
             ));
@@ -829,7 +822,7 @@ impl App {
             }
         }
         // The two fast paths, said once on an empty document until the palette has been
-        // opened three times (`interaction-spec.md` §10.3).
+        // opened three times (the interaction spec §10.3).
         if self.first_run_hint_due() {
             self.draw_first_run_hint(ui, rect);
         }
@@ -837,11 +830,10 @@ impl App {
         // The pivot marker belongs to the camera, not to cage editing, so it is drawn in
         // every mode. `active_poi` is Some only while tumbling or dollying, which is
         // exactly when the pivot is worth showing and why panning does not raise it.
-        if let Some(poi) = self.camera.active_poi() {
-            if let Some(screen) = self.camera.project_to_screen(aspect, rect, poi) {
+        if let Some(poi) = self.camera.active_poi()
+            && let Some(screen) = self.camera.project_to_screen(aspect, rect, poi) {
                 draw_poi_marker(ui.painter(), screen);
             }
-        }
 
         // What is wrong with the cage, in every mode: a red mark is about the cage whether
         // or not the mode draws it, and the ghost is what stands where the solid was.
@@ -928,6 +920,8 @@ impl App {
         // The combs over their curves, so a tooth is read against the line it measures.
         let combs = self.comb_readings();
         comb_block::draw_combs(ui.painter(), &self.camera, aspect, rect, &combs);
+        // A curvature map's scale, so a colour can be read as a number.
+        read_block::draw_curvature_legends(ui.painter(), rect, &self.curvature_legends());
         self.draw_surface_points(ui.painter(), aspect, rect);
         // **The centerline a selected loft built for itself, dashed** -- the same mark a
         // stale axis gets, and for a related reason: it is a line the document does not
@@ -1094,8 +1088,8 @@ impl App {
         // It is drawn whenever the modifier is down and a curve end could move, not only
         // mid-drag, so the reach can be learned by waving the cursor around rather than by
         // committing to a drag and finding out.
-        if let Some(at) = self.snap_target(aspect, rect, ui) {
-            if let Some(screen) =
+        if let Some(at) = self.snap_target(aspect, rect, ui)
+            && let Some(screen) =
                 self.camera.project_to_screen(aspect, rect, at.cast::<f32>())
             {
                 let half = SNAP_BOX_PIXELS * 0.5;
@@ -1126,7 +1120,6 @@ impl App {
                     ink,
                 );
             }
-        }
 
         // Every plane, as a finite square standing in for an infinite one.
         let selected_plane = self.selected_plane().map(|(id, _, _)| id);
@@ -1230,7 +1223,7 @@ impl App {
         if self.view.show_view_cube {
             // **A face click sets the plane you draw on, as well as the view.** Picking
             // a view and picking a plane are one act — you turned to look at the back
-            // because that is where you are about to draw — and `sketcher-spec.md` §5 is
+            // because that is where you are about to draw — and the sketcher spec §5 is
             // built around that being one gesture.
             //
             // Faces only. An edge or a corner names no single plane, so it keeps orienting
@@ -1238,8 +1231,7 @@ impl App {
             let grid_before = self.view.show_grid;
             if let Some(region) =
                 show_view_cube(ui, &mut self.camera, rect, &mut self.view.show_grid)
-            {
-                if let Some(plane) = plane_of_face(region) {
+                && let Some(plane) = plane_of_face(region) {
                     // **A face click leaves a sketch, and says so.** It used to swap the
                     // plane being sketched on for a world plane through the origin without
                     // a word, so the next curve, and the grid and its snap, were quietly on
@@ -1256,7 +1248,6 @@ impl App {
                     // it.
                     self.use_drawing_plane(plane, Swing::No);
                 }
-            }
             if self.view.show_grid != grid_before {
                 self.say_grid();
             }

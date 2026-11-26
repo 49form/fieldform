@@ -201,7 +201,7 @@
                 let profile = lens(&mut doc, &placed);
                 let points = leaning_bend(&placed);
                 let spine = drawn(&mut doc, points.clone(), false);
-                let field = swept(&doc, profile, spine, section.clone(), law.clone());
+                let field = swept(&doc, profile, spine, section, law.clone());
                 let over = crate::overstatement(
                     &field,
                     &probes_about(&points, 30.0),

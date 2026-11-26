@@ -180,7 +180,7 @@ impl App {
     ///
     /// **Loose, whatever it touches.** A copy carries no places, so its ends sit on nothing: a
     /// cut curve pasted straight back touches its loop again and the row re-forms, but nothing
-    /// rejoins behind your back (`profile-group-spec.md` §4.4). The row marks it "not held",
+    /// rejoins behind your back (the profile group spec §4.4). The row marks it "not held",
     /// and `join` holds it. The loop it may have re-formed is reported here, before the block
     /// list would find it, so that the finding is the one that does not join.
     pub(crate) fn insert_pasted_curve(&mut self, fresh: fieldform_scene::Curve, said: Option<String>) {
@@ -210,7 +210,7 @@ impl App {
     /// Pastes the copied curve with its start under the cursor, moved as one piece.
     ///
     /// The viewport's **Paste here**, and Ctrl+V while the cursor is over the viewport
-    /// (`profile-group-spec.md` §4.4). A click is a place the person chose, which is what
+    /// (the profile group spec §4.4). A click is a place the person chose, which is what
     /// [`Self::paste`] rightly refuses to guess at; where it lands is decided by
     /// `landing_point`, exactly as a placed curve's clicks are.
     pub(crate) fn paste_here(&mut self, aspect: f32, rect: egui::Rect, pos: egui::Pos2) {

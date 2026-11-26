@@ -58,6 +58,7 @@ impl Sections {
         out
     }
 
+    /// The planes in use, each a unit normal and its offset in millimetres; empty for no section.
     pub fn planes(&self) -> &[(Vector3<f64>, f64)] {
         &self.planes[..self.count]
     }
@@ -66,9 +67,13 @@ impl Sections {
 /// Where the camera is and what it can see.
 #[derive(Debug, Clone, Copy)]
 pub struct Camera {
+    /// Where rays start under perspective, in millimetres in world space.
     pub eye: Point3<f64>,
+    /// Unit direction the camera looks along, toward the image's centre.
     pub forward: Vector3<f64>,
+    /// Unit direction toward the image's right edge, square to `forward`.
     pub right: Vector3<f64>,
+    /// Unit direction toward the image's top edge, square to both of the others.
     pub up: Vector3<f64>,
     /// Half the image plane's height: at unit distance under perspective, and in world units
     /// under orthographic, where it does not vary with distance.
@@ -78,6 +83,8 @@ pub struct Camera {
     /// Orthographic keeps parallel edges parallel, which is what makes a face-on view
     /// measurable — the whole reason a mechanical tool offers it.
     pub orthographic: bool,
+    /// The image's width over its height; the half-width of the image plane is
+    /// `half_height × aspect`.
     pub aspect: f64,
     /// How far a ray travels before giving up.
     pub far: f64,
@@ -132,6 +139,8 @@ pub struct Camera {
     pub value_scale: f64,
     /// The sphere the scene was said to lie in, as [`Self::looking_at`] was told it.
     pub scene_centre: Point3<f64>,
+    /// That sphere's radius, in millimetres: what [`Self::looking_at`] sized the far plane and
+    /// the hit threshold from.
     pub scene_radius: f64,
     /// Whether the primary ray may start where it enters that sphere rather than at the eye.
     ///
@@ -143,7 +152,7 @@ pub struct Camera {
     /// Whether this program's cull extents still describe the document being drawn.
     ///
     /// **On by default, and the one caller that must turn it off is the application mid-compile**
-    /// (`tile-mask-design-01941c5.md` §1.6, review point 5). A cull extent is a *literal* in the
+    /// (the tile mask design note §1.6, review point 5). A cull extent is a *literal* in the
     /// parameter buffer, so it is fixed when the program is generated -- where a named value is
     /// resolved from the document on every `set_params`. While a new shader compiles, which was
     /// measured at 1.8 s for a hundred bodies and seen at 29, the old program keeps drawing with
@@ -175,9 +184,11 @@ pub struct Camera {
 pub struct ImageTile {
     /// The tile's top-left pixel in the whole image.
     pub x: u32,
+    /// The row of that pixel, counted down from the image's top.
     pub y: u32,
     /// The whole image's size in pixels, which the projection is of.
     pub width: u32,
+    /// The whole image's height in pixels.
     pub height: u32,
 }
 
@@ -394,6 +405,7 @@ pub struct Reflections {
     /// `1 − smoothstep(0.20, 0.30, roughness)`, so a slider dragged across the cutoff does
     /// not pop. Nought is never asked for; the frame is not traced instead.
     pub weight: f64,
+    /// Which specular lobe the traced radiance stands in for.
     pub lobe: ReflectedLobe,
     /// The traced lobe's roughness as the panel shows it. Under [`Self::MIRROR_BELOW`] one
     /// unjittered ray along the mirror direction; above it a visible-normal sample of the lobe,
@@ -402,7 +414,10 @@ pub struct Reflections {
 }
 
 impl Reflections {
+    /// The steps every reflected ray is given, whatever the material.
     pub const BUDGET: u32 = 256;
+    /// Below this roughness the lobe is traced as a mirror, one ray along the reflected
+    /// direction; at or above it the lobe is sampled and needs the still's accumulation.
     pub const MIRROR_BELOW: f64 = 0.05;
     /// Above this nothing is traced: the prefiltered sample is most of what there is to see.
     pub const NONE_ABOVE: f64 = 0.30;
@@ -464,7 +479,7 @@ pub(crate) struct CameraUniform {
 ///
 /// `culled` is whether *this* submission recorded the per-tile cull into its own encoder, for
 /// this camera and this size. **It is a promise about the submission, not about the program**
-/// (`tile-mask-design-01941c5.md` §1.6, review point 4): the mask buffer outlives frames, so a
+/// (the tile mask design note §1.6, review point 4): the mask buffer outlives frames, so a
 /// warm-up, a readback or a frame drawn while a new shader compiles would otherwise read the bits
 /// the last `present` left -- a different camera, possibly a different width. False keeps the
 /// polarity rule, since a mask nothing reads rules nothing out.
@@ -635,6 +650,9 @@ struct CurveSpan {
     segs_start: u32,
     seglist_start: u32,
     ccw: u32,
+    /// How far from a block its segments are listed (`ShaderBake::list_reach`), which is how
+    /// far off the outline the shader's exact read answers.
+    reach: f32,
 }
 
 /// How many segments a leaf of the segment tree holds, at most. Eight, the top of the plan's
@@ -703,12 +721,17 @@ struct CageSlab {
     _pad: [f32; 2],
 }
 
+/// Why a render, or the resources it needs, could not be made.
 #[derive(thiserror::Error, Debug)]
 pub enum RenderError {
+    /// No adapter answered the request for one.
     #[error("no GPU adapter was available")]
     NoAdapter,
+    /// The adapter would not give a device with the features and limits asked for.
     #[error("could not create a GPU device: {0}")]
     Device(#[from] wgpu::RequestDeviceError),
+    /// Source this build generated was refused by its own WGSL front end before reaching the
+    /// driver; the text says why. A bug to fix, not a limit of the device.
     #[error("the generated shader was rejected by the driver: {0}")]
     Shader(String),
     /// A pipeline the driver would not make, with the graph's size so the message says what was
@@ -724,18 +747,27 @@ pub enum RenderError {
          the graph, and see the console log for what it said. Driver: {detail}"
     )]
     ShaderRefused {
+        /// How large the generated program was, as the message reports it.
         size: crate::codegen::ShaderSize,
+        /// What the driver said, verbatim.
         detail: String,
     },
+    /// Waiting for a buffer to map back to the CPU failed, or an image was asked of a set of
+    /// targets that does not hold that format.
     #[error("reading the rendered image back failed")]
     Readback,
+    /// The baked leaves' shared 3D atlas would exceed the device's texture limit.
     #[error(
         "the baked bodies need a {width}x{height}x{depth} texture and this GPU allows {limit}          in each direction — choose a lower View > Display quality, or hide some bodies"
     )]
     AtlasTooLarge {
+        /// Texels across, the widest leaf's.
         width: usize,
+        /// Texels down, the tallest leaf's.
         height: usize,
+        /// Layers, every leaf's stacked one after another.
         depth: usize,
+        /// The device's largest 3D texture dimension.
         limit: usize,
     },
 }
@@ -827,6 +859,8 @@ pub fn bake_resolution_limit(device: &wgpu::Device, leaves: usize, wanted: usize
 /// One pixel of a render: the surface normal, and how far along the ray it was found.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Hit {
+    /// The outward surface normal in world space, or the section plane's where a cut face was
+    /// hit; zero where the ray hit nothing.
     pub normal: Vector3<f64>,
     /// Negative where the ray hit nothing.
     pub depth: f64,
@@ -840,6 +874,7 @@ pub struct Hit {
 }
 
 impl Hit {
+    /// Whether the ray found a surface.
     pub fn is_hit(&self) -> bool {
         self.depth >= 0.0
     }
@@ -1056,6 +1091,20 @@ impl BuildCost {
             ("the layouts and the skip grid", self.rest_ms),
         ]
     }
+}
+
+/// What a [`Renderer`] holds on the card, in bytes, by what it is for ([`Renderer::bytes`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RendererBytes {
+    /// The cage atlas: every baked leaf's texels times its format's size, every mip counted.
+    pub cage_atlas: u64,
+    /// The baked profiles and walls, which travel in a buffer rather than a texture.
+    pub profile_atlas: u64,
+    /// The parameter buffer.
+    pub params: u64,
+    /// Everything else it allocated for the scene: the curves, the surfaces, the cage slabs and
+    /// the skip grid. A scene with none of them still holds the small stubs that stand in.
+    pub other: u64,
 }
 
 /// A compiled program with its buffers, ready to render repeatedly.
@@ -1353,7 +1402,7 @@ impl Renderer {
         // The band must start on a tile row, or a tile would be half in one band and half in
         // another with only one of them having written it. The caller arranges that; a band that
         // does not is drawn unculled rather than drawn wrong.
-        if rows.0 % TILE_PIXELS != 0 {
+        if !rows.0.is_multiple_of(TILE_PIXELS) {
             return 0;
         }
         let tiles_x = width.div_ceil(TILE_PIXELS);
@@ -1612,7 +1661,7 @@ impl Renderer {
     /// fresh module each call so the driver cannot answer from the draft's work, and takes the
     /// source through a caller's edit so a piece of the shader can be cut out and its share of the
     /// time read off -- which is how `document_cost` lays a partial revolve's minutes at the outline
-    /// walk's door (spec `round-chamfer-spec.md` §4.4). The module is dropped on return.
+    /// walk's door (spec the round chamfer spec §4.4). The module is dropped on return.
     pub fn time_occlude_pipeline(&self, surgery: &dyn Fn(&str) -> String) -> (f64, f64) {
         let source = surgery(&self.source);
         let ms = |since: std::time::Instant| since.elapsed().as_secs_f64() * 1000.0;
@@ -1945,6 +1994,7 @@ impl Renderer {
                 segs_start: 0,
                 seglist_start: 0,
                 ccw: 1,
+                reach: 0.0,
             };
             if let Some(baked) = bake {
                 // All three parts in one buffer, in this order, with the span saying where each
@@ -1965,6 +2015,7 @@ impl Renderer {
                 span.seglist_start = bake_values.len() as u32;
                 bake_values.extend(b.seglist.iter().map(|v| *v as f32));
                 span.ccw = u32::from(b.ccw);
+                span.reach = b.list_reach as f32;
                 span.blocks_wide = b.blocks_wide as u32;
                 span.blocks_high = b.blocks_high as u32;
                 span.bake_wide = b.wide as u32;
@@ -2027,6 +2078,7 @@ impl Renderer {
                 segs_start: 0,
                 seglist_start: 0,
                 ccw: 1,
+                reach: 0.0,
             });
         }
 
@@ -2447,6 +2499,35 @@ impl Renderer {
         );
 
         Ok((texture.create_view(&Default::default()), slabs))
+    }
+
+    /// What this renderer holds on the card, by what it is for, read from its own allocations.
+    ///
+    /// Read, not timed: it asks each buffer and the atlas's texture their sizes and allocates
+    /// nothing.
+    pub fn bytes(&self) -> RendererBytes {
+        let texture = self.atlas.texture();
+        let size = texture.size();
+        let texel = u64::from(texture.format().block_copy_size(None).unwrap_or(4));
+        let cage_atlas = (0..texture.mip_level_count())
+            .map(|mip| {
+                let at = |n: u32| u64::from((n >> mip).max(1));
+                at(size.width) * at(size.height) * u64::from(size.depth_or_array_layers) * texel
+            })
+            .sum();
+        let other = [
+            &self.curve_points,
+            &self.curve_spans,
+            &self.surface_floats,
+            &self.surface_uints,
+            &self.surface_layouts,
+            &self.cage_slabs,
+            &self.skip_grid,
+        ]
+        .iter()
+        .map(|b| b.size())
+        .sum();
+        RendererBytes { cage_atlas, profile_atlas: self.profile_bakes.size(), params: self.params.size(), other }
     }
 
     /// Updates the parameter values. This is the cheap path: no rebuild, no recompile.
@@ -2904,6 +2985,7 @@ impl Renderer {
         self.identity
     }
 
+    /// The queue this renderer submits on, for work that must be ordered with its own.
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
     }
@@ -3131,7 +3213,7 @@ mod tests {
             })
             .collect();
         let nodes = segment_tree(&points);
-        assert!(!nodes.is_empty() && nodes.len() % 2 == 0);
+        assert!(!nodes.is_empty() && nodes.len().is_multiple_of(2));
 
         // Every segment in exactly one leaf, and every leaf's box holds its segments.
         let mut seen = vec![0u32; points.len() - 1];

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 49form
 //! What a per-tile active-body mask could buy, bounded before it is built — plan step 11.
 //!
-//! **The decision this is for.** `tile-pruning-spec.md` §2 is two days of work: a cull pass, a
+//! **The decision this is for.** the tile pruning spec §2 is two days of work: a cull pass, a
 //! workgroup mask, two folds out of codegen, and a mask load above every early return. It makes
 //! the *frame* faster on scenes of many top-level bodies. But `shader_size_cost.rs` measured that
 //! those same scenes are **compile**-bound first — 100 bodies is 1 826 ms to compile against a

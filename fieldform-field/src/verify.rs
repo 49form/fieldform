@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) 2026 49form
-//! Which blend moves which critical surface, and by how much (`blend-integrity-spec.md` §5).
+//! Which blend moves which critical surface, and by how much (the blend integrity spec §5).
 //!
 //! A [`Critical`] mark says a node's surface must end up where the hard boolean would put it.
 //! This measures whether it did. It is a **report**: derived, never stored in the document, and
@@ -49,6 +49,7 @@ const MOST_SAMPLES: usize = 4000;
 /// What one blend, alone, does to one critical surface.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlendMovement {
+    /// The blend node restored alone on the hard part.
     pub blend: NodeId,
     /// The furthest any patch sample moved with only this blend rounded, in millimetres.
     pub movement: f64,
@@ -57,7 +58,9 @@ pub struct BlendMovement {
 /// What became of one critical surface.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CriticalReport {
+    /// The marked node whose surface this reports on.
     pub node: NodeId,
+    /// The mark's largest movement still reported as held, in millimetres.
     pub tolerance: f64,
     /// How many points of the critical patch were measured. **Nought means there is no patch**
     /// — the hard part has no surface on this node — and that is neither held nor moved.
@@ -75,13 +78,17 @@ pub struct CriticalReport {
 /// The three things a mark can turn out to be.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
+    /// The surface stayed within the mark's tolerance of where the hard part puts it.
     Held,
+    /// The surface moved past the tolerance, or by at least an amount the march could not bound.
     Moved,
     /// The part has no surface on the marked node, so there was nothing to measure.
     NoPatch,
 }
 
 impl CriticalReport {
+    /// What the report comes to: no patch without samples, held only when the furthest movement
+    /// is within tolerance and is a measurement rather than a floor, and moved otherwise.
     pub fn verdict(&self) -> Verdict {
         if self.samples == 0 {
             Verdict::NoPatch

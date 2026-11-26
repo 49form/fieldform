@@ -18,7 +18,7 @@
 //! `cargo run -p fieldform-gpu --example soak [cycles]`
 
 use fieldform_gpu::{
-    generate, halton_jitter, Camera, Draft, EnvironmentChoice, Look, Occlusion, Renderer,
+    generate, halton_jitter, BodyPaint, Camera, Draft, EnvironmentChoice, Look, Occlusion, Paint, Renderer,
     ShadingResources,
 };
 use fieldform_scene::{BooleanOp, Document, Graph, LatticePhase, Material, Node, ParamRef};
@@ -114,7 +114,11 @@ fn main() {
         let mut look = Look::for_environment(choice, material.clone(), camera.forward, camera.right, camera.up);
         look.selected = if cycle % 3 == 0 { Some(0) } else { None };
         look.outline_radius = 1;
-        look.draft = if cycle % 5 == 0 { Some(Draft::new(Vector3::z(), 3.0, 1.0)) } else { None };
+        look.paints = if cycle % 5 == 0 {
+            vec![BodyPaint { body: 0, paint: Paint::Draft(Draft::new(Vector3::z(), 3.0, 1.0)) }]
+        } else {
+            Vec::new()
+        };
         for _ in 0..3 {
             renderer
                 .present(&mut shading, &camera, DRAG.0, DRAG.1, 512, &look, 0)

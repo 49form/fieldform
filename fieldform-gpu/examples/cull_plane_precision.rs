@@ -16,7 +16,7 @@
 //!
 //! Both spellings are run here in `f32` against the `f64` replica, over every tile and every body
 //! of the 8-shell scene at three scales, from the gate's perspective camera and its orthographic
-//! one. The numbers go in `tile-mask-design-01941c5.md` §1.7e.
+//! one. The numbers go in the tile mask design note §1.7e.
 //!
 //! Run with: `cargo run --release -p fieldform-gpu --example cull_plane_precision`
 
@@ -39,7 +39,7 @@ fn shells(count: usize, pitch: f64, radius: f64, wall: f64) -> Graph {
     for k in 0..count {
         let (x, y, z) = (k % side, (k / side) % side, k / (side * side));
         let at = [lit(x as f64 * pitch), lit(y as f64 * pitch), lit(z as f64 * pitch)];
-        let outer = graph.add(Node::Sphere { centre: Place::At(at.clone()), radius: lit(radius) });
+        let outer = graph.add(Node::Sphere { centre: Place::At(at), radius: lit(radius) });
         let inner = graph.add(Node::Sphere { centre: Place::At(at), radius: lit(radius - wall) });
         graph.add(Node::Boolean { op: BooleanOp::Difference, inputs: vec![outer.into(), inner.into()] });
     }

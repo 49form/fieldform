@@ -29,8 +29,12 @@ use std::collections::HashMap;
 /// the primitive removes faces, which returns `face_map`.
 #[derive(Debug, Clone)]
 pub struct EditResult {
+    /// The edited mesh.
     pub mesh: QuadMesh,
+    /// The vertices the primitive added, in the result's indices.
     pub new_vertices: Vec<VertexId>,
+    /// The faces the primitive appended, in the result's indices. A split face's first
+    /// replacement keeps the old slot and is not listed here; [`Self::replaced`] has it.
     pub new_faces: Vec<FaceId>,
     /// The faces of the result that replaced each input face that was split.
     pub replaced: HashMap<FaceId, Vec<FaceId>>,
@@ -46,8 +50,11 @@ pub struct EditResult {
 /// The elements a refusal points at, in the indices of the mesh it was asked of — the one on screen.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Highlight {
+    /// Vertices to mark.
     pub vertices: Vec<VertexId>,
+    /// Edges to mark, each as the pair of vertices it joins.
     pub edges: Vec<(VertexId, VertexId)>,
+    /// Faces to mark.
     pub faces: Vec<FaceId>,
 }
 
@@ -58,8 +65,12 @@ pub struct Highlight {
 #[derive(thiserror::Error, Debug, Clone, PartialEq)]
 #[error("{reason}")]
 pub struct EditError {
+    /// The sentence the user is shown, which is also the error's `Display`.
     pub reason: String,
+    /// What to draw red on the mesh that was asked; empty for a bug.
     pub highlight: Highlight,
+    /// The constructor's refusal of the rebuilt mesh, when the primitive has a bug; `None` for an
+    /// ordinary refusal.
     pub cause: Option<CageError>,
 }
 
@@ -177,6 +188,7 @@ pub fn insert_rings(mesh: &QuadMesh, edge: (VertexId, VertexId), t: f64, count: 
 /// What [`insert_rings`] made.
 #[derive(Debug, Clone)]
 pub struct RingsResult {
+    /// The mesh with every ring inserted.
     pub mesh: QuadMesh,
     /// The new edges of every ring, as pairs of positions.
     pub ring_edges: Vec<(Point3<f64>, Point3<f64>)>,

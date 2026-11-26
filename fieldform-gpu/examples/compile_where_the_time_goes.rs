@@ -666,7 +666,7 @@ fn spokes_as_bodies(n: usize) -> (Document, Graph) {
         if let Node::Pipe { curve, radius } = node {
             kept.push(out.add(Node::Pipe {
                 curve: *curve,
-                radius: radius.clone(),
+                radius: *radius,
             }));
         }
     }

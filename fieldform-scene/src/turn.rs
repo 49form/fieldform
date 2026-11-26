@@ -65,20 +65,31 @@ pub enum Turn {
     ///
     /// Consumed like any other operand, so a plane used as a facing stops being a body of its
     /// own. That is the rule a boolean's operands, a frame's source and a place's already follow.
-    From { node: NodeId },
+    From {
+        /// The block whose facing it takes.
+        node: NodeId,
+    },
     /// Taken from a curve: `+Z` is turned onto the way the curve runs, start to end.
     ///
     /// The shape between the ends is ignored, exactly as it is for [`crate::Ends`]: what is being
     /// read is a direction, and a curve has one whether or not it is straight. A curve whose ends
     /// coincide has none, and leaves the block unturned rather than becoming an error mid-drag.
-    Along { curve: CurveId },
+    Along {
+        /// The curve whose start-to-end direction it takes.
+        curve: CurveId,
+    },
     /// Taken from two blocks: `+Z` is turned onto the direction from the first to the second.
     ///
     /// **What "perpendicular to this edge" means when there is no edge to draw.** The plane
     /// half of the same request [`crate::Frame::Between`] answers for the aimed blocks — a
     /// normal "read from geometry: a line, or two points" — and read through that same arm, so
     /// there is one description of what two points mean and not a second, narrower one here.
-    Between { from: NodeId, to: NodeId },
+    Between {
+        /// The block the direction runs from.
+        from: NodeId,
+        /// The block it runs to.
+        to: NodeId,
+    },
     /// A facing whose rotation has **already been written into a placement above the block**,
     /// leaving only the references it was reading.
     ///
@@ -109,7 +120,10 @@ pub enum Turn {
     /// The tangent rather than the chord — see [`crate::Frame::Tangent`], which this reads
     /// through, so "which way is the curve going here" has one answer whether a block is aimed
     /// by a frame or carries its own facing.
-    Tangent { curve: CurveId },
+    Tangent {
+        /// The curve whose start it reads.
+        curve: CurveId,
+    },
 }
 
 impl Default for Turn {

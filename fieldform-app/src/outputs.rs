@@ -46,6 +46,8 @@ pub(crate) enum BlockRef {
     Image(fieldform_scene::SaveImageId),
     /// A curvature comb (`comb_block.rs`).
     Comb(fieldform_scene::CombId),
+    /// A surface read: isophotes, highlight lines or a curvature map on a body (`read_block.rs`).
+    Read(fieldform_scene::ReadId),
     Import(fieldform_scene::id::SourceId),
     /// A profile row, by its first curve. Selecting it selects every curve of the loop, so
     /// Delete takes them all, as one entry.
@@ -387,7 +389,7 @@ impl App {
     /// surfaces are edited in place, so their ids do not.
     fn fingerprint(&self, graph: &Graph, tolerance: &MeshTolerance, t: &Tessellation) -> u64 {
         let mut h = std::hash::DefaultHasher::new();
-        let mut nodes: Vec<(NodeId, &Node)> = graph.nodes().map(|(id, n)| (id, n)).collect();
+        let mut nodes: Vec<(NodeId, &Node)> = graph.nodes().collect();
         nodes.sort_by_key(|(id, _)| id.raw());
         for (id, node) in nodes {
             id.raw().hash(&mut h);
@@ -1022,6 +1024,65 @@ impl App {
         }
     }
 
+    /// The active exports still on their way to a file: the tessellation each reads waiting to
+    /// start, running, or finished with the write not yet done.
+    ///
+    /// **What a run waits for, and what an agent asks** (`drive_script`, `session_info`). An
+    /// export block writes "once the edit settles", some frames after the line that made it, and
+    /// nothing said when: a script ending on `export file=…` closed the window before the file
+    /// existed, and one that went on to `new` dropped the job. One that will never write --
+    /// switched off, stopped by hand, a body that cannot be meshed, a mesh refused or empty -- is
+    /// not waited for, since waiting would not end.
+    pub(crate) fn exports_pending(&self) -> Vec<ExportId> {
+        self.doc
+            .exports
+            .iter()
+            .filter(|e| e.active)
+            .filter(|e| {
+                if self.outputs.writing.contains_key(&e.id) || self.outputs.tessellating.contains_key(&e.source) {
+                    return true;
+                }
+                let Some(t) = self.doc.tessellations.iter().find(|t| t.id == e.source) else { return false };
+                match self.outputs.reads.get(&t.id) {
+                    // Not looked at yet: the frame after the line that made it does that.
+                    None => true,
+                    Some(Reads { key: Err(_), .. }) => false,
+                    Some(Reads { key: Ok(key), .. }) => match self.outputs.tessellated.get(&t.id) {
+                        Some(outcome) if outcome.key == *key => {
+                            outcome.mesh.is_ok()
+                                && self.outputs.written.get(&e.id).is_none_or(|w| w.generation != outcome.generation)
+                        }
+                        // Not meshed for what it reads now: it starts by itself once the edit has
+                        // settled, unless it is off or was stopped where it stands.
+                        _ => t.active && self.outputs.stopped_at.get(&t.id) != Some(key),
+                    },
+                }
+            })
+            .map(|e| e.id)
+            .collect()
+    }
+
+    /// Each export as an agent reads it: where it writes and how far it has got.
+    pub(crate) fn exports_for_agent(&self) -> Vec<serde_json::Value> {
+        let pending = self.exports_pending();
+        self.doc
+            .exports
+            .iter()
+            .map(|e| {
+                serde_json::json!({
+                    "file": e.path,
+                    "status": self.export_status(e),
+                    "pending": pending.contains(&e.id),
+                })
+            })
+            .collect()
+    }
+
+    /// Whether a tessellation or a write is running this frame, as against waiting to start.
+    pub(crate) fn outputs_running(&self) -> bool {
+        self.outputs.busy()
+    }
+
     /// Drops the running state of blocks the document no longer has, cancelling their jobs.
     fn forget_removed_outputs(&mut self) {
         let tess: std::collections::HashSet<TessellationId> =
@@ -1117,9 +1178,9 @@ impl App {
         };
 
         let part = self.active_part;
-        // The selected body when there is one, the whole part otherwise — what a person means
-        // by "export this" in each case.
-        let body = self.selected_body.filter(|b| self.part_graph().roots().contains(b));
+        // The body the line names, else the selected body when there is one, the whole part
+        // otherwise — what a person means by "export this" in each case.
+        let Ok(body) = self.output_body("export", args) else { return };
         let (improve, reduce) = (self.next.export_relax, self.next.export_simplify);
         let selected = match self.selected_block {
             Some(BlockRef::Tessellation(id)) => Some(id),
@@ -1195,6 +1256,34 @@ impl App {
     /// selected body, or the whole part when none is selected, at the detail last chosen unless
     /// `detail=` says otherwise. Active, so it runs as soon as it is made and follows the
     /// geometry after that.
+    /// Which body an output block is made of: the one `target=` names, else the selected one
+    /// where it is a body of the part, else the whole part, which is `None`. `Err` once it has
+    /// said why a name will not do.
+    ///
+    /// **By name, as every modifier reads its block**, so a script does not depend on what
+    /// happens to be selected. `tessellate target=ball` read no `target` at all once: with a
+    /// second body made after the ball it answered "Tessellating box", and the export that
+    /// followed wrote the wrong body under the right file name.
+    fn output_body(&mut self, word: &str, args: &Args) -> Result<Option<NodeId>, ()> {
+        let roots = self.part_graph().roots();
+        let Some(name) = args.get("target").map(|v| v.text()) else {
+            return Ok(self.selected_body.filter(|b| roots.contains(b)));
+        };
+        match self.node_named(&name) {
+            Some(id) if roots.contains(&id) => Ok(Some(id)),
+            Some(_) => {
+                self.warn(format!(
+                    "`{word} target={name}`: {name} is used inside another block \u{2014} a mesh is made of a body of the part, or of the whole part"
+                ));
+                Err(())
+            }
+            None => {
+                self.warn(format!("`{word}`: no block is called {name:?}"));
+                Err(())
+            }
+        }
+    }
+
     pub(crate) fn tessellate_command(&mut self, args: &Args) {
         if !self.has_solid_body() {
             self.warn("Nothing to tessellate");
@@ -1212,7 +1301,7 @@ impl App {
                 }
             },
         };
-        let body = self.selected_body.filter(|b| self.part_graph().roots().contains(b));
+        let Ok(body) = self.output_body("tessellate", args) else { return };
         let id = TessellationId::new();
         let mut tessellations = self.doc.tessellations.clone();
         tessellations.push(Tessellation {
@@ -1256,11 +1345,17 @@ impl App {
     /// `import file="C:/in/panel.obj" as=surface unit=m` imports with no dialog at all.
     ///
     /// `as` is `cage`, `model` or `surface` and `unit` one of `mm`, `cm`, `m` or `in` — the two
-    /// things an OBJ cannot say about itself. Both are remembered as the dialog's settings too,
-    /// so the next import from the menu starts where the typed one left off.
+    /// things an OBJ cannot say about itself.
+    ///
+    /// **With a file, they are that line's and no other's.** They used to be written into the
+    /// dialog's settings, so a key typed on one line became the reading of every later import
+    /// that did not say, in a script or from the menu. A line without them reads the dialog's
+    /// settings, which only the dialog changes; with no file, the keys are the dialog's
+    /// starting settings, which is what opening it with them asks for.
     pub(crate) fn import_command(&mut self, args: &Args) {
-        if let Some(word) = args.get("as").and_then(|v| v.as_str()) {
-            self.importing.obj_as = match word.to_ascii_lowercase().as_str() {
+        let reading = match args.get("as").and_then(|v| v.as_str()) {
+            None => None,
+            Some(word) => Some(match word.to_ascii_lowercase().as_str() {
                 "cage" => ObjReading::Cage,
                 "model" | "mesh" => ObjReading::Model,
                 "surface" => ObjReading::Surface,
@@ -1268,10 +1363,11 @@ impl App {
                     self.warn(format!("{other:?} is not a reading \u{2014} cage, model or surface"));
                     return;
                 }
-            };
-        }
-        if let Some(word) = args.get("unit").and_then(|v| v.as_str()) {
-            self.importing.obj_unit = match word.to_ascii_lowercase().as_str() {
+            }),
+        };
+        let unit = match args.get("unit").and_then(|v| v.as_str()) {
+            None => None,
+            Some(word) => Some(match word.to_ascii_lowercase().as_str() {
                 "mm" => LengthUnit::Millimetre,
                 "cm" => LengthUnit::Centimetre,
                 "m" => LengthUnit::Metre,
@@ -1280,9 +1376,15 @@ impl App {
                     self.warn(format!("{other:?} is not a unit \u{2014} mm, cm, m or in"));
                     return;
                 }
-            };
-        }
+            }),
+        };
         let Some(file) = args.get("file").and_then(|v| v.as_str()) else {
+            if let Some(reading) = reading {
+                self.importing.obj_as = reading;
+            }
+            if let Some(unit) = unit {
+                self.importing.obj_unit = unit;
+            }
             self.import_file();
             return;
         };
@@ -1291,6 +1393,11 @@ impl App {
             self.warn(format!("There is no file at {file}"));
             return;
         }
+        // The line's own reading and unit for this import, put back after it: every reader of
+        // them is on the import's own path, which finishes before this returns.
+        let session = (self.importing.obj_as, self.importing.obj_unit);
+        self.importing.obj_as = reading.unwrap_or(session.0);
+        self.importing.obj_unit = unit.unwrap_or(session.1);
         match path
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -1301,6 +1408,7 @@ impl App {
             Some("igs" | "iges") => self.import_iges_from(&path),
             _ => self.warn(format!("{file} is not a format this build imports \u{2014} STEP, OBJ or IGES")),
         }
+        (self.importing.obj_as, self.importing.obj_unit) = session;
     }
 
     pub(crate) fn tessellation_name(&self, id: TessellationId) -> String {
@@ -1401,6 +1509,7 @@ impl App {
             }
             BlockRef::Image(id) => self.delete_image_block(id),
             BlockRef::Comb(id) => self.delete_comb(id),
+            BlockRef::Read(id) => self.delete_read(id),
             BlockRef::Import(source) => self.delete_import(source),
             BlockRef::Profile(key) => self.delete_profile(key),
         }
@@ -1420,7 +1529,7 @@ impl App {
         let members = self.source_members(source);
         let member_set: std::collections::HashSet<NodeId> = members.iter().copied().collect();
         let mut users: Vec<String> = Vec::new();
-        for (_, part) in &self.doc.parts {
+        for part in self.doc.parts.values() {
             for (id, node) in part.graph.nodes() {
                 if member_set.contains(&id) {
                     continue;
@@ -1506,6 +1615,7 @@ impl App {
             }
             BlockRef::Image(id) => self.rename_image_block(id, text),
             BlockRef::Comb(id) => self.rename_comb(id, text),
+            BlockRef::Read(id) => self.rename_read(id, text),
             BlockRef::Profile(key) => self.rename_profile(key, text),
             BlockRef::Import(source) => {
                 // An import is called what its file is called until renamed, and an empty name
@@ -1566,7 +1676,7 @@ impl App {
                     ui.close();
                 }
             }
-            BlockRef::Import(_) => {}
+            BlockRef::Read(_) | BlockRef::Import(_) => {}
             // An open profile is held by the continuity at each join, so Join and Ungroup -- a
             // loop's corners all at once -- have nothing to say about it; Break at a join does.
             BlockRef::Profile(key) if self.curve_ui.profiles.is_open(key) => {}
@@ -1645,6 +1755,7 @@ impl App {
                     self.doc.images.iter().find(|b| b.id == id).and_then(|b| b.name.clone()).unwrap_or_default(),
                 ),
                 BlockRef::Comb(id) => (RowKey::Comb(id), self.comb_given_name(id)),
+                BlockRef::Read(id) => (RowKey::Read(id), self.read_given_name(id)),
                 BlockRef::Import(source) => (
                     RowKey::Import(source),
                     self.doc.sources.get(&source).map(|s| s.name.clone()).unwrap_or_default(),
@@ -1895,10 +2006,11 @@ impl App {
                      as long: on the reference document, slivers dropped from 6.3% to 1.6%.",
                 );
                 ui.checkbox(&mut t.reduce, "Reduce triangles").on_hover_text(
-                    "Collapses edges the surface does not need, keeping every triangle within the \
-                     chord tolerance — measured against the field itself. Took a third off the \
-                     reference document with its worst deviation unchanged, and roughly ten times \
-                     as long.",
+                    "Collapses edges the surface does not need, each judged against the field \
+                     itself and the chord tolerance. A flat face comes out in a few large \
+                     triangles and a curved one in as few as its curve allows; it takes a few \
+                     times as long as the meshing. With Improve triangle shape on it makes no \
+                     long thin triangles, which leaves about twice as many on a flat face.",
                 );
             });
 
@@ -2159,6 +2271,109 @@ fn starts_by_itself(
     active && !running && still_for >= SETTLE && last != Some(key) && stopped != Some(key)
 }
 
+/// The detail a tessellation is meshed at: four presets and the numbers behind them.
+///
+/// **One editor for "how finely to mesh"** (D9), the one the export dialog used to carry. Picking
+/// a preset stores the preset, so it keeps meaning the same thing if the body changes size;
+/// touching any of the numbers makes the detail `Custom` with exactly those numbers.
+fn mesh_detail_controls(ui: &mut egui::Ui, detail: &mut MeshDetail, longest: f64) {
+    ui.horizontal(|ui| {
+        row_label(ui, "Detail:");
+        for preset in MeshDetail::PRESETS {
+            let chosen = *detail == preset;
+            if ui
+                .selectable_label(chosen, preset.label())
+                .on_hover_text(match preset {
+                    MeshDetail::Coarse => {
+                        "A tenth the triangles of Normal. For checking a shape, or for a part \
+                         with nothing small in it."
+                    }
+                    MeshDetail::Normal => {
+                        "The default. On a 185 mm part with a gyroid in it: about 460 000 \
+                         triangles, 22 MB, four seconds."
+                    }
+                    MeshDetail::Full => {
+                        "Five times the triangles of Normal, and about seven times the wait. \
+                         Worth it when a lattice wall or a fillet is small next to the part."
+                    }
+                    _ => {
+                        "As fine as the presets go, and slow. Check that Full is not already \
+                         enough before reaching for it."
+                    }
+                })
+                .clicked()
+            {
+                *detail = preset;
+            }
+        }
+        if matches!(detail, MeshDetail::Custom(_)) {
+            ui.label(egui::RichText::new("Custom").weak());
+        }
+    });
+    // The numbers the detail means for this body, still editable. Touching any of them makes it
+    // Custom rather than leaving a preset's name on numbers it no longer describes.
+    let mut tol = detail.tolerance(longest);
+    let mut edited = false;
+    ui.horizontal(|ui| {
+        ui.label("Chord:");
+        edited |= ui
+            .add(egui::DragValue::new(&mut tol.chord_mm).speed(0.005).max_decimals(4).range(0.001..=5.0).suffix(" mm"))
+            .on_hover_text(
+                "How far the mesh may sit from the true surface — the sag between a chord and \
+                 the arc it cuts. Compare it against the layer height you will print at.",
+            )
+            .changed();
+        ui.label("Angle:");
+        edited |= ui
+            .add(egui::DragValue::new(&mut tol.angle_deg).speed(0.5).max_decimals(4).range(1.0..=60.0).suffix("\u{00b0}"))
+            .on_hover_text(
+                "How far the surface may turn within one cell. This is the control that \
+                 sharpens hard edges: a crease has no sag, so the chord cannot see one.",
+            )
+            .changed();
+    });
+    ui.horizontal(|ui| {
+        ui.label("Max edge:");
+        // **Zero is "no cap", and it says so.** Showing it as "0.0 mm" reads as edges of no
+        // length, which was the question the first person to see it asked. No preset caps it:
+        // a flat face meshing as a few large triangles is the whole saving for a slicer.
+        edited |= ui
+            .add(
+                egui::DragValue::new(&mut tol.max_edge_mm)
+                    .speed(0.5)
+                    .range(0.0..=1000.0)
+                    .custom_formatter(|v, _| {
+                        if v <= 0.0 { "no cap".to_string() } else { format!("{v:.1} mm") }
+                    })
+                    .custom_parser(|text| {
+                        let t = text.trim().trim_end_matches("mm").trim();
+                        if t.eq_ignore_ascii_case("no cap") || t.eq_ignore_ascii_case("none") {
+                            Some(0.0)
+                        } else {
+                            t.parse().ok()
+                        }
+                    }),
+            )
+            .on_hover_text(
+                "The longest a triangle may be however flat the surface is. Zero means no cap, \
+                 which is right for a slicer; set one for analysis, where long thin triangles \
+                 integrate badly.",
+            )
+            .changed();
+        ui.label("Min:");
+        edited |= ui
+            .add(egui::DragValue::new(&mut tol.min_cell_mm).speed(0.01).max_decimals(4).range(0.001..=10.0).suffix(" mm"))
+            .on_hover_text(
+                "The smallest cell the mesher may reach — the floor on the whole process, and \
+                 what bounds its cost. Set it to the smallest feature that matters.",
+            )
+            .changed();
+    });
+    if edited {
+        *detail = MeshDetail::Custom(tol);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2300,6 +2515,44 @@ mod tests {
 
     /// **The console says the estimate on the line that made the block**, so a script reads it
     /// in the log without waiting for anything to run.
+    /// **`tessellate` and `export` take the body the line names**, by `target=` as every modifier
+    /// reads its block. Neither read it: each took the selection, so with a box made after the
+    /// ball `tessellate target=ball` answered "Tessellating box" and the export beside it wrote
+    /// the box under the ball's file name.
+    #[test]
+    fn tessellate_and_export_take_the_body_the_line_names() {
+        let Some(mut app) = crate::app_tests::headless_app() else { return };
+        app.run_command("sphere radius=10 'ball'");
+        app.run_command("cube size=20,20,20 centre=100,0,0 'box'");
+        crate::app_tests::frame(&mut app, Vec::new());
+        app.outputs.memory_override = Some(1 << 30);
+        let (ball, boxed) = (app.node_named("ball").expect("made"), app.node_named("box").expect("made"));
+        assert_eq!(app.selected_body, Some(boxed), "the box is what is selected");
+
+        app.run_command("tessellate target=ball");
+        assert_eq!(app.doc.tessellations.last().and_then(|t| t.body), Some(ball));
+        // With no name it is the selection, as it was.
+        app.select_body(Some(boxed));
+        app.run_command("tessellate");
+        assert_eq!(app.doc.tessellations.last().and_then(|t| t.body), Some(boxed));
+
+        // A name nothing has, and a key the verb does not read, each make nothing and say so.
+        let made = app.doc.tessellations.len();
+        let warned = app.console.warnings;
+        app.run_command("tessellate target=nothing");
+        app.run_command("tessellate target=ball bogus=1");
+        assert_eq!(app.doc.tessellations.len(), made);
+        assert_eq!(app.console.warnings, warned + 2);
+
+        // An export names its body the same way, and gets a tessellation of that body.
+        app.select_body(Some(boxed));
+        let file = std::env::temp_dir().join(format!("fieldform-named-export-{}.stl", std::process::id()));
+        app.run_command(&format!("export target=ball detail=coarse file=\"{}\"", file.to_string_lossy().replace('\\', "/")));
+        let export = app.doc.exports.last().expect("an export block");
+        let source = app.doc.tessellations.iter().find(|t| t.id == export.source).expect("its tessellation");
+        assert_eq!(source.body, Some(ball), "the export is of the ball, though the box is selected");
+    }
+
     #[test]
     fn the_tessellate_verb_says_what_its_run_will_hold() {
         let Some(mut app) = crate::app_tests::headless_app() else { return };
@@ -2323,108 +2576,5 @@ mod tests {
     fn a_block_that_cannot_be_meshed_does_not_keep_trying() {
         assert!(!starts_by_itself(true, false, Some((None, STILL)), None, None));
         assert!(!starts_by_itself(true, false, None, None, None));
-    }
-}
-
-/// The detail a tessellation is meshed at: four presets and the numbers behind them.
-///
-/// **One editor for "how finely to mesh"** (D9), the one the export dialog used to carry. Picking
-/// a preset stores the preset, so it keeps meaning the same thing if the body changes size;
-/// touching any of the numbers makes the detail `Custom` with exactly those numbers.
-fn mesh_detail_controls(ui: &mut egui::Ui, detail: &mut MeshDetail, longest: f64) {
-    ui.horizontal(|ui| {
-        row_label(ui, "Detail:");
-        for preset in MeshDetail::PRESETS {
-            let chosen = *detail == preset;
-            if ui
-                .selectable_label(chosen, preset.label())
-                .on_hover_text(match preset {
-                    MeshDetail::Coarse => {
-                        "A tenth the triangles of Normal. For checking a shape, or for a part \
-                         with nothing small in it."
-                    }
-                    MeshDetail::Normal => {
-                        "The default. On a 185 mm part with a gyroid in it: about 460 000 \
-                         triangles, 22 MB, four seconds."
-                    }
-                    MeshDetail::Full => {
-                        "Five times the triangles of Normal, and about seven times the wait. \
-                         Worth it when a lattice wall or a fillet is small next to the part."
-                    }
-                    _ => {
-                        "As fine as the presets go, and slow. Check that Full is not already \
-                         enough before reaching for it."
-                    }
-                })
-                .clicked()
-            {
-                *detail = preset;
-            }
-        }
-        if matches!(detail, MeshDetail::Custom(_)) {
-            ui.label(egui::RichText::new("Custom").weak());
-        }
-    });
-    // The numbers the detail means for this body, still editable. Touching any of them makes it
-    // Custom rather than leaving a preset's name on numbers it no longer describes.
-    let mut tol = detail.tolerance(longest);
-    let mut edited = false;
-    ui.horizontal(|ui| {
-        ui.label("Chord:");
-        edited |= ui
-            .add(egui::DragValue::new(&mut tol.chord_mm).speed(0.005).max_decimals(4).range(0.001..=5.0).suffix(" mm"))
-            .on_hover_text(
-                "How far the mesh may sit from the true surface — the sag between a chord and \
-                 the arc it cuts. Compare it against the layer height you will print at.",
-            )
-            .changed();
-        ui.label("Angle:");
-        edited |= ui
-            .add(egui::DragValue::new(&mut tol.angle_deg).speed(0.5).max_decimals(4).range(1.0..=60.0).suffix("\u{00b0}"))
-            .on_hover_text(
-                "How far the surface may turn within one cell. This is the control that \
-                 sharpens hard edges: a crease has no sag, so the chord cannot see one.",
-            )
-            .changed();
-    });
-    ui.horizontal(|ui| {
-        ui.label("Max edge:");
-        // **Zero is "no cap", and it says so.** Showing it as "0.0 mm" reads as edges of no
-        // length, which was the question the first person to see it asked. No preset caps it:
-        // a flat face meshing as a few large triangles is the whole saving for a slicer.
-        edited |= ui
-            .add(
-                egui::DragValue::new(&mut tol.max_edge_mm)
-                    .speed(0.5)
-                    .range(0.0..=1000.0)
-                    .custom_formatter(|v, _| {
-                        if v <= 0.0 { "no cap".to_string() } else { format!("{v:.1} mm") }
-                    })
-                    .custom_parser(|text| {
-                        let t = text.trim().trim_end_matches("mm").trim();
-                        if t.eq_ignore_ascii_case("no cap") || t.eq_ignore_ascii_case("none") {
-                            Some(0.0)
-                        } else {
-                            t.parse().ok()
-                        }
-                    }),
-            )
-            .on_hover_text(
-                "The longest a triangle may be however flat the surface is. Zero means no cap, \
-                 which is right for a slicer; set one for analysis, where long thin triangles \
-                 integrate badly.",
-            )
-            .changed();
-        ui.label("Min:");
-        edited |= ui
-            .add(egui::DragValue::new(&mut tol.min_cell_mm).speed(0.01).max_decimals(4).range(0.001..=10.0).suffix(" mm"))
-            .on_hover_text(
-                "The smallest cell the mesher may reach — the floor on the whole process, and \
-                 what bounds its cost. Set it to the smallest feature that matters.",
-            )
-            .changed();
-    });
-    if edited {
-        *detail = MeshDetail::Custom(tol);
     }
 }

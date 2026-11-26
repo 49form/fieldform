@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) 2026 49form
-//! Renders the reference sphere sweep `shading-spec.md` §12 asks for, and the preset library.
+//! Renders the reference sphere sweep the shading spec §12 asks for, and the preset library.
 //!
 //! Six metallic values across, six roughness values down, one sphere each under the studio
 //! environment — the image to hold beside the same grid from any glTF-conformant renderer. Not

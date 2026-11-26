@@ -92,7 +92,7 @@ pub struct Graph {
 }
 
 /// A surface that must end up exactly where the hard boolean would put it — a bore, a seating
-/// face, a mounting plane (`blend-integrity-spec.md` §4).
+/// face, a mounting plane (the blend integrity spec §4).
 ///
 /// **A mark, not a node.** It is not a body and not an operation, and as a node kind it would
 /// have made [`Graph::roots`] and every walk learn to skip it. It names a node and says what is
@@ -106,6 +106,8 @@ pub struct Graph {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Critical {
+    /// The node whose surface is marked; the patch held is where the hard part's surface lies
+    /// on it.
     pub node: NodeId,
     /// Largest movement reported as "held", in millimetres.
     pub tolerance: f64,
@@ -119,6 +121,7 @@ impl Critical {
     /// What `critical node=…` means with nothing else said: a hundredth of a millimetre.
     pub(crate) const DEFAULT_TOLERANCE_MM: f64 = 0.01;
 
+    /// A mark on `node` at the default tolerance and with no clearance band.
     pub fn new(node: NodeId) -> Self {
         Self {
             node,
@@ -185,11 +188,10 @@ impl TryFrom<GraphData> for Graph {
 
         // A 1.x output that names a node the file does not contain is a damaged file, and
         // saying so beats loading a graph whose own description of itself did not hold.
-        if let Some(output) = d.output {
-            if !d.nodes.contains_key(&output) {
+        if let Some(output) = d.output
+            && !d.nodes.contains_key(&output) {
                 return Err(GraphError::MissingOutput(output));
             }
-        }
         // A mark on a node that is not there protects nothing while reading as though it did,
         // so it is refused by name rather than dropped (D3). In memory this cannot arise:
         // [`Graph::remove`] takes a node's mark with it.
@@ -498,7 +500,7 @@ impl Graph {
                     None => continue,
                 },
             };
-            let about = node.places().first().map(|p| (*p).clone()).unwrap_or_else(crate::Place::origin);
+            let about = node.places().first().map(|p| *(*p)).unwrap_or_else(crate::Place::origin);
             let mut flat = node;
             // **The references stay; the rotation does not.** Its numbers have moved to the
             // placement, and a block that still carries them is a rotation written down twice.
@@ -776,7 +778,7 @@ impl Graph {
         // **`remove_body` asks whether this is a root, and a ramp can never answer yes.** By this
         // line every consumer has already been rewired or removed above, which *is* the question
         // the guard exists to ask — so asking it again of a node kind that is never a body would
-        // make a ramp the one block in the list that cannot be deleted. `ramp-decision.md` §7.2
+        // make a ramp the one block in the list that cannot be deleted. The ramp decision note §7.2
         // puts a ramp in the list; being in the list and undeletable is worse than not being
         // there.
         if !self.remove_body(id) {
@@ -841,10 +843,10 @@ impl Graph {
     /// So **a reader that needs a chosen order asks the document.**
     /// [`crate::Document::folded_bodies`] ranks the same nodes by when they were made, and
     /// [`crate::Document::listed_bodies`] gives the order the block list shows. They are two
-    /// orders because a drag reorders the list without touching the fold (`block-order-spec.md`
+    /// orders because a drag reorders the list without touching the fold (the block order spec
     /// §8.5, which is also why the fold's function stopped being called `bodies_of`).
     /// Deterministic is not the same as decided, and this only ever offered the first.
-    /// `body-order-decision.md` carries the reasoning and
+    /// The body order decision note carries the reasoning and
     /// `fieldform-gpu/examples/body_order_probe.rs` the measurements.
     ///
     /// A [`Node::Ramp`] or a [`Node::Point`] is never a body, even when nothing reads it, and
@@ -881,6 +883,7 @@ impl Graph {
         consumed
     }
 
+    /// The node under `id`, or `None` when the graph holds no such node.
     pub fn node(&self, id: NodeId) -> Option<&Node> {
         self.nodes.get(&id)
     }
@@ -942,10 +945,12 @@ impl Graph {
         self.nodes.iter().map(|(id, node)| (*id, node))
     }
 
+    /// How many nodes the graph holds, bodies or not.
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
 
+    /// Whether the graph holds no nodes at all.
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }

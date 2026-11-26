@@ -13,6 +13,7 @@ use nalgebra::Vector3;
 /// enum describes it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PrismKind {
+    /// Regular hexagons, flats facing up and down, sized by their flat-to-flat width.
     Honeycomb,
 }
 

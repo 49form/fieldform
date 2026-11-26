@@ -17,8 +17,8 @@
 //!   everywhere, so a gyroid is measured beside the scattered-primitive case rather than
 //!   assumed to behave like it.
 //!
-//! This is also the measurement `surface-array-spec.md` §10 asks for before building that
-//! node, and `backlog.md` item 10 lists under "Do first" — a wide `min` tree is exactly what
+//! This is also the measurement the surface array spec §10 asks for before building that
+//! node, and the backlog item 10 lists under "Do first" — a wide `min` tree is exactly what
 //! scattering N instances produces. One spike, two consumers.
 //!
 //! Run with:

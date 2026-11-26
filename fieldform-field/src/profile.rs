@@ -51,6 +51,11 @@ pub struct Profile {
     /// boundary is kept beside it because the shader still has to be handed the polyline, and
     /// because a bake is a display convenience that export undoes by simply not asking for one.
     baked: Option<crate::BakedProfile>,
+    /// The boundary's segments laid out for searching, when there are enough of them to be
+    /// worth it. What [`Profile::walk`] reads through, and reads the same number through: see
+    /// [`crate::outline_index`]. Shared, because a profile is copied and its boundary is not
+    /// changed.
+    index: Option<std::sync::Arc<crate::outline_index::OutlineIndex>>,
 }
 
 /// How close two curve ends must be to count as meeting, in millimetres.
@@ -64,15 +69,29 @@ const JOINED_MM: f64 = fieldform_scene::JOINED_MM;
 /// Why a set of curves did not make a closed loop, said in terms of the gap rather than the rule.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum LoopError {
+    /// The curve the walk starts from is not in the document.
     #[error("curve {0:?} is not in the document")]
     MissingCurve(fieldform_scene::CurveId),
+    /// The walk has nothing to start from: the seed samples to fewer than two points or is the
+    /// curve left out of the walk, or there was no curve to try as a seed at all.
     #[error("that curve has no length to build a profile from")]
     Empty,
+    /// The walk ran out of joined ends before coming back to its start. The gap and the place
+    /// are those of the attempt that came closest.
     #[error(
         "these curves do not close: there is a {gap:.3} mm gap at ({x:.2}, {y:.2}, {z:.2}). \
          Drag one end onto the other with Ctrl held to join them exactly."
     )]
-    NotClosed { gap: f64, x: f64, y: f64, z: f64 },
+    NotClosed {
+        /// How far the stranded end is from the start, in millimetres.
+        gap: f64,
+        /// The stranded end's world `x`, in millimetres.
+        x: f64,
+        /// The stranded end's world `y`, in millimetres.
+        y: f64,
+        /// The stranded end's world `z`, in millimetres.
+        z: f64,
+    },
 }
 
 /// What a fillet of `radius_mm` actually becomes against a body leaning `lean_degrees`.
@@ -291,6 +310,8 @@ pub fn plane_of(points: &[Point3<f64>]) -> Option<(Point3<f64>, Vector3<f64>)> {
     Some((centroid, if biggest < 0.0 { -normal } else { normal }))
 }
 
+/// The closed loop a curve is part of, as [`profile_loop`] walks it: its polyline and the
+/// curves it was made of.
 pub struct ProfileLoop {
     /// The closed polyline, in world coordinates, with no repeated point at the seam.
     pub points: Vec<Point3<f64>>,
@@ -720,6 +741,8 @@ pub struct Chain {
     pub points: Vec<Point3<f64>>,
     /// Which curves it is made of, in the order they are met along it.
     pub curves: Vec<fieldform_scene::CurveId>,
+    /// Whether the way round comes back to where it started: a loop, which a profile can be
+    /// built from, rather than an open run, which only a wall can.
     pub closed: bool,
 }
 
@@ -761,20 +784,43 @@ pub(crate) fn outline_chain_turning(
     turn_degrees: f64,
     ignore: Option<fieldform_scene::CurveId>,
 ) -> Result<Chain, LoopError> {
-    let sample = |c: &fieldform_scene::Curve| sampled_to(c, turn_degrees);
+    chain_by(document, seed, ignore, &|c: &fieldform_scene::Curve| sampled_to(c, turn_degrees))
+}
+
+/// The curves of the chain `seed` is part of, and whether it closes, found by the curves' ends
+/// alone -- [`loop_from`]'s arrangement for a chain, so a reader that only has to know *which*
+/// curves tessellates none of them. The points it carries are only those ends.
+pub(crate) fn chain_from(
+    document: &fieldform_scene::Document,
+    seed: fieldform_scene::CurveId,
+    ignore: Option<fieldform_scene::CurveId>,
+) -> Result<Chain, LoopError> {
+    chain_by(document, seed, ignore, &|c: &fieldform_scene::Curve| {
+        let (start, end) = c.ends();
+        vec![start, end]
+    })
+}
+
+/// The walk behind both, through pieces sampled by `sample`.
+fn chain_by(
+    document: &fieldform_scene::Document,
+    seed: fieldform_scene::CurveId,
+    ignore: Option<fieldform_scene::CurveId>,
+    sample: &dyn Fn(&fieldform_scene::Curve) -> Vec<Point3<f64>>,
+) -> Result<Chain, LoopError> {
     let start = document.curves.get(&seed).ok_or(LoopError::MissingCurve(seed))?;
     if start.is_closed() {
         return Ok(Chain { points: sample(start), curves: vec![seed], closed: true });
     }
     // The loop first, by the same search a profile makes, so that a wall along a loop and a
     // profile of it can never disagree about which curves the loop is.
-    match walk(document, seed, ignore, &sample) {
+    match walk(document, seed, ignore, sample) {
         Ok((points, curves)) => return Ok(Chain { points, curves, closed: true }),
         Err(LoopError::NotClosed { .. }) => {}
         Err(other) => return Err(other),
     }
 
-    let pieces = open_pieces(document, seed, ignore, &sample);
+    let pieces = open_pieces(document, seed, ignore, sample);
     let seat = pieces.iter().position(|(id, _)| *id == seed).ok_or(LoopError::Empty)?;
     let mut used = vec![false; pieces.len()];
     used[seat] = true;
@@ -999,7 +1045,7 @@ fn faced(normal: Vector3<f64>) -> Vector3<f64> {
 /// loop is.** That is the whole reason this is a loop over [`profile_loop`] rather than a second
 /// loop-finder: a partition that walked differently would show a row for a loop the extrude
 /// would refuse, or the other way round, and nothing on screen would say which was right.
-/// `profile-group-spec.md` §3.1 is the pseudo-code this follows.
+/// The profile group spec §3.1 is the pseudo-code this follows.
 ///
 /// Each loop's curves come back in walk order, and the first is the seed the walk started from
 /// — the loop's earliest curve in block-list order, since any earlier member would have been
@@ -1054,6 +1100,7 @@ pub fn profile_partition(document: &fieldform_scene::Document) -> Vec<Vec<fieldf
 /// Where two ends of a loop meet: the place, and the two ends that meet there.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Meeting {
+    /// Where they meet, in world millimetres: the control point the walk arrived on.
     pub at: Point3<f64>,
     /// The two ends as (curve, control-point index): the end the walk arrived on, then the
     /// end it left by.
@@ -1069,7 +1116,7 @@ pub struct Meeting {
 /// crossed, not a guess from proximity.
 ///
 /// **A meeting of three or more ends is left out.** A joint there would lock a choice the
-/// walk deliberately leaves open (`profile-group-spec.md` §4.2): a stray line drawn from a
+/// walk deliberately leaves open (the profile group spec §4.2): a stray line drawn from a
 /// profile's corner shares that corner, and pinning all three ends to one point would make the
 /// stray part of the profile's structure. Every end of every open curve in the document is
 /// counted, not only the loop's.
@@ -1128,7 +1175,7 @@ pub fn loop_meetings(
 
 /// Whether every control point of every curve in `curves` lies on one plane.
 ///
-/// What `sketcher-spec.md` §6 calls a stamp, asked of the geometry rather than stored: a Bézier
+/// What the sketcher spec §6 calls a stamp, asked of the geometry rather than stored: a Bézier
 /// lies on a plane exactly when its control points do, so this is the fact a stamp would
 /// record. Judged at [`JOINED_MM`], the one tolerance a geometric fact is judged at here — two
 /// ends either meet or they do not, and a point is either on the plane or it is not — rather
@@ -1265,22 +1312,30 @@ fn close_the_loop(
 /// Why a curve could not become a profile.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ProfileError {
+    /// The curve is not closed. At present raised only where a walked loop's points give no
+    /// plane to read it in; an open chain is refused by the walk, as [`LoopError::NotClosed`].
     #[error(
         "a profile must be a closed curve: an open one has no inside, and a field's sign is a \
          statement about being inside. Close the curve, or use it as a path rather than a \
          profile."
     )]
     NotClosed,
+    /// Fewer distinct points than a closed outline needs; how many there were, after repeats
+    /// were dropped.
     #[error(
         "a profile needs at least three distinct points, and this one has {0} after tessellation"
     )]
     TooFewPoints(usize),
+    /// A point strays from the plane the profile is read in by more than the flatness allowed;
+    /// the furthest stray, in millimetres.
     #[error(
         "a profile must be flat: this one strays {0:.3} mm from the plane it is being read in. \
          A curve that is closed but not planar has no inside either — the region it would \
          enclose depends on which surface is imagined spanning it."
     )]
     NotPlanar(f64),
+    /// A revolved profile spanning more than one half-plane about its axis; the span in
+    /// degrees. Nothing raises it any more: such a profile is revolved by its radial footprint.
     #[error(
         "a profile being revolved has to stay on one side of its axis, and this one spans \
          {0:.1}° about it. Revolving material through the axis makes a solid that passes \
@@ -1308,7 +1363,9 @@ impl Profile {
             return Err(ProfileError::TooFewPoints(kept.len()));
         }
         let miters = miters_of(&kept);
-        Ok(Self { points: kept, miters, baked: None })
+        let index = (kept.len() >= crate::outline_index::WORTH_INDEXING)
+            .then(|| std::sync::Arc::new(crate::outline_index::OutlineIndex::of(&kept)));
+        Ok(Self { points: kept, miters, baked: None, index })
     }
 
     /// Where each corner goes per millimetre a draft offsets the section, when the draft
@@ -1597,13 +1654,22 @@ impl Profile {
         self.baked.as_ref()
     }
 
-    /// The distance to the boundary, by walking every segment of it.
+    /// The distance to the boundary, as walking every segment of it gives it.
     ///
     /// What [`Profile::distance`] does when nothing has been baked — and what a bake is sampled
     /// *from*, which is why it is separate rather than inlined above: sampling a grid from
     /// itself would be a circle.
+    ///
+    /// **Searched rather than walked, where the boundary is long enough to have been laid out for
+    /// it, and the number is the walk's to the bit** (`outline_index`). The walk is a segment at
+    /// a time, so it was the whole cost of a bake and of every reading too fine to bake: 3 µs on a
+    /// boundary of 500 points, where the search is a tenth of that
+    /// (`examples/kernel_audit.rs`).
     pub fn walk(&self, q: Point2<f64>) -> f64 {
-        walk_points(self.points.iter().copied(), self.points.len(), q)
+        match &self.index {
+            Some(index) => index.walk(&self.points, q),
+            None => walk_points(self.points.iter().copied(), self.points.len(), q),
+        }
     }
 }
 
@@ -1642,22 +1708,12 @@ fn walk_points(
 
 /// One edge's contribution to the walk: how near it is, and whether it crosses the ray.
 ///
-/// Crossing parity counts each edge once. The `>` and `<=` pair is what stops a ray passing
-/// exactly through a vertex being counted twice: an edge owns its lower endpoint and not its
-/// upper, so a vertex belongs to exactly one of the two edges meeting there.
+/// Both through the functions the search over a laid-out boundary uses, so that an edge is
+/// tried by one piece of arithmetic whichever of the two is asking.
 fn edge(a: Point2<f64>, b: Point2<f64>, q: Point2<f64>, nearest: &mut f64, inside: &mut bool) {
-    let ab = b - a;
-    let t = if ab.norm_squared() > 0.0 {
-        ((q - a).dot(&ab) / ab.norm_squared()).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    *nearest = nearest.min((q - (a + ab * t)).norm());
-    if (a.y > q.y) != (b.y > q.y) {
-        let x = a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x);
-        if q.x < x {
-            *inside = !*inside;
-        }
+    *nearest = nearest.min(crate::outline_index::to_segment(a, b, q));
+    if crate::outline_index::crosses(a, b, q) {
+        *inside = !*inside;
     }
 }
 
@@ -1901,7 +1957,7 @@ pub(crate) struct Extrusion {
     /// ruling. Nothing to pay when there is no draft, since neither does anything then.
     pub corners: fieldform_scene::Corners,
     /// How the rims are cut where the side wall meets each end: hard, rounded at G1 or G2,
-    /// or chamfered (`round-chamfer-spec.md` §4). Both ends alike. A hard rim is the solid
+    /// or chamfered (the round chamfer spec §4). Both ends alike. A hard rim is the solid
     /// this always was, to the bit.
     pub rims: crate::graph_field::Rim,
 }
@@ -2118,7 +2174,7 @@ impl ScalarField for Revolution {
 /// A section swept **part of the way** about the frame's axis: the wedge of the solid a
 /// [`Revolution`] is, between two half-planes through the axis.
 ///
-/// # Three cases, two of them exact (`extrude-revolve-options-spec.md` §3.2)
+/// # Three cases, two of them exact (the extrude revolve options spec §3.2)
 ///
 /// With `φ` the angle about the axis from the wedge's start and `d(r, z)` the section's own
 /// distance in the half-plane:
@@ -2142,7 +2198,7 @@ impl ScalarField for Revolution {
 /// plane always lands in the cap region before the revolved surface intervenes. Do not upgrade
 /// on the unit-gradient test alone; it is evidence to look at, not the proof.
 ///
-/// Case 2 is the shared end-cap helper `helix-thread-spec.md` reuses for coil and thread
+/// Case 2 is the shared end-cap helper the helix thread spec reuses for coil and thread
 /// ends: [`cap_distance`].
 #[derive(Debug, Clone)]
 pub(crate) struct RevolvedWedge {
@@ -2194,7 +2250,7 @@ pub(crate) fn cap_distance(d: f64, h: f64) -> f64 {
 
 impl ScalarField for RevolvedWedge {
     /// **With rims, each cap's reading is the section's own against that cap's half-plane**
-    /// (`round-chamfer-spec.md` §4.3). Inside the wedge the three cases above become one line:
+    /// (the round chamfer spec §4.3). Inside the wedge the three cases above become one line:
     /// the larger over the two caps of `against(x, y_c)`, with `x = d(r, z)` in the query's own
     /// meridian and `y_c = −r·sin(min(ψ_c, 90°))` the distance in to cap `c`'s half-plane --
     /// which with hard caps is exactly `max(d, to_start, to_end)` and `d` where `d ≥ 0`, so a
@@ -2519,7 +2575,7 @@ mod tests {
     /// The square's four corners are four meetings, each naming the end one line arrives on
     /// and the end the next leaves by. A stray line drawn from the first corner makes three
     /// ends there, and that corner stops being a meeting while the other three stay: a joint
-    /// there would make the stray part of the square (`profile-group-spec.md` §4.2).
+    /// there would make the stray part of the square (the profile group spec §4.2).
     #[test]
     fn a_loops_meetings_are_the_ends_the_walk_crossed_and_never_a_branch() {
         let (mut doc, [square, _], _, _) = two_loops_a_ring_and_a_stray();
@@ -2835,7 +2891,7 @@ mod tests {
         // The bore is hollow, and the same in every direction round.
         for (x, y) in [(0.0, 0.0), (5.0, 0.0), (0.0, 5.0), (3.5, 3.5)] {
             let d = tube.distance(Point3::new(x, y, 0.0));
-            let r = (x as f64).hypot(y);
+            let r = x.hypot(y);
             assert!((d - (10.0 - r)).abs() < 1e-9, "at r={r} got {d}");
         }
         // And well outside.

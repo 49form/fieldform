@@ -50,7 +50,7 @@ fn main() {
                 let mut graph = Graph::empty();
                 graph.add(Node::Extrude { rims: Default::default(),
                     outline: Outline::closed(id),
-                    sweep: sweep.clone(),
+                    sweep: *sweep,
                     start: lit(start),
                     height: lit(20.0),
                     draft: lit(draft),

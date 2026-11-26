@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) 2026 49form
-//! Spec tests 11 and 12 of `block-ownership-spec.md`: every edit made through a real history
+//! Spec tests 11 and 12 of the block ownership spec: every edit made through a real history
 //! leaves the ownership invariants holding, and an undo puts ownership back exactly.
 //!
 //! Here rather than in `fieldform-scene`, where settling is, because what they hold is a property
@@ -187,7 +187,7 @@ fn name_of(doc: &Document, block: BlockKey) -> Option<String> {
 /// The application's half of a settle (spec §4.2), as far as the invariants need it: it takes the
 /// changes and leaves the document as it found it.
 ///
-/// **It names again, 2026-10-24** (R1 inverted, `notebook-spec.md` §17). A second reader promotes
+/// **It names again, 2026-10-24** (R1 inverted, the notebook spec §17). A second reader promotes
 /// the block, which arrives nameless, and the application gives it one off the history
 /// (`App::drain_ownership_changes`, §4.3) — so an undo leaves that name standing, and the blocks
 /// named are kept in `invented` for the state comparisons to allow for. This is the pre-112
@@ -212,7 +212,7 @@ fn drain(doc: &mut Document, invented: &mut HashSet<BlockKey>) -> Vec<OwnershipC
 ///
 /// An id with no entry reads as free (spec §3). A `Nested` block has at least one reader, which is
 /// what I2's "the set of readers is exactly `{p}`" became when the parent stopped being stored
-/// (`notebook-spec.md` §12), readers counted as I2 counts them — in its own part for a node. The
+/// (the notebook spec §12), readers counted as I2 counts them — in its own part for a node. The
 /// last check is the one that says the edit settled at all: a settle run now must find nothing to
 /// adopt and nothing to release.
 ///
@@ -422,7 +422,7 @@ fn repoint_edit(rng: &mut Lcg, born: &Born, graph: &mut Graph, curves: &[CurveId
 /// found, and each redo to the one it left — the maps entry for entry — which is the exactness of
 /// spec §4.3 over every sequence rather than over three.
 ///
-/// **A variable is asked for here, never wired into being** (`notebook-spec.md` §12, R5). The
+/// **A variable is asked for here, never wired into being** (the notebook spec §12, R5). The
 /// generator used to make one by giving a block a second reader, since settling promoted it; a
 /// second reader makes a shared instance now, so the only thing that writes a `Variable` is the act
 /// that asks for one — and the shared instance the wiring makes instead is a case of its own below.
@@ -563,7 +563,7 @@ fn every_edit_leaves_the_invariants_holding() {
                                 let cmd = SetOwnership::new(block, variable, Some(&name));
                                 entry = Some((false, Box::new(cmd)));
                             }
-                            // **Refused for two or more readers** (`notebook-spec.md` §6.6 as
+                            // **Refused for two or more readers** (the notebook spec §6.6 as
                             // amended 2026-10-24, §17): there is no shared instance for the block
                             // to become, so the gesture declines and the walk takes a different
                             // step rather than asserting a command nobody can run. With no
@@ -1036,7 +1036,7 @@ fn the_curve_an_opened_loop_s_extrude_names_comes_out_by_its_v_and_goes_back() {
         .expect("breaks the joint");
 
     // Every block each row is drawn inside, since a nested row is drawn in every block that reads
-    // it (`notebook-spec.md` R1) and `curve_owners_of` is where the single `owner_of_curve` went.
+    // it (the notebook spec R1) and `curve_owners_of` is where the single `owner_of_curve` went.
     // One reader here either way, so each list holds one id or none.
     let rows = |doc: &Document| {
         let nesting = doc.nesting_in(&doc.parts[&part].graph);
@@ -1061,7 +1061,7 @@ fn the_curve_an_opened_loop_s_extrude_names_comes_out_by_its_v_and_goes_back() {
     stack.redo(&mut doc).expect("one redo");
     assert_eq!(rows(&doc), on_their_own, "redone, out again");
 
-    // One reader, so it goes back inside it; two or more would refuse (`notebook-spec.md` §6.6
+    // One reader, so it goes back inside it; two or more would refuse (the notebook spec §6.6
     // as amended 2026-10-24).
     let back = doc.put_back_target(key).expect("one reader");
     assert_eq!(back, Ownership::Nested);

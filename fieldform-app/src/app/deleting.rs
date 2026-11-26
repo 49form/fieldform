@@ -247,7 +247,13 @@ impl App {
                 graph.node_mut(*node).is_some_and(|n| {
                     // Every curve asked, not the first that answers: a loft may pass through
                     // two rows' worth of them.
-                    curves.iter().fold(false, |any, curve| n.stop_building_on(*curve) || any)
+                    {
+            // Every curve is told, so `any` would stop too soon: the fold asks each and keeps
+            // the answer, which is what this needs.
+            #[allow(clippy::unnecessary_fold)]
+            let told = curves.iter().fold(false, |any, curve| n.stop_building_on(*curve) || any);
+            told
+        }
                 })
             })
             .collect();

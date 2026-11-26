@@ -84,8 +84,8 @@ fn cases() -> Vec<Case> {
 fn main() {
     let only = std::env::args().nth(1);
     println!(
-        "{:<16} {:<9} {:<8} {:>8} {:>8} {:>6} {:>6} {:>6} {:>6} {:>9} {:>9} {:>6}  {}",
-        "shape", "detail", "passes", "tris", "chord", "off", "off99", "unc", "unc99", "vol err", "slack", "time", "faults"
+        "{:<16} {:<9} {:<8} {:>8} {:>8} {:>6} {:>6} {:>6} {:>6} {:>9} {:>9} {:>6}  faults",
+        "shape", "detail", "passes", "tris", "chord", "off", "off99", "unc", "unc99", "vol err", "slack", "time"
     );
     for case in cases() {
         if only.as_deref().is_some_and(|o| !case.name.contains(o)) {

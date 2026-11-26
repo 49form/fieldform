@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! The command registry: every user-visible action, once (`interaction-spec.md` §2).
+//! The command registry: every user-visible action, once (the interaction spec §2).
 //!
 //! **One table, read six ways.** The menu bar, the console's words, the default keymap, the help
 //! window's list of keys, the palette and the marking menu are all generated from [`COMMANDS`].
@@ -215,7 +215,6 @@ pub struct Ctx {
     pub floating_panel: bool,
     pub idle_occlusion: bool,
     pub idle_reflections: bool,
-    pub draft_on: bool,
     pub grid_on: bool,
     /// The blocks panel shows the graph rather than the notebook.
     pub graph_shown: bool,
@@ -748,6 +747,27 @@ fn build() -> Vec<Command> {
             .hint("How thin the part gets, where, and how much of its surface is below that — \
                    read from the field rather than the mesh. Reported in the console. \
                    `thickness min=0.8` names the threshold."),
+        op("evaluate.isophotes", "isophotes", "Isophotes").menu(EVALUATE, 2).aliases(&["isophote"])
+            .hint("A block that paints a body flat grey with a black line wherever its surface makes \
+                   one of evenly spaced angles with a direction, while every other body is lit. A seam \
+                   that keeps its tangent but not its curvature kinks the lines; one that loses its \
+                   tangent breaks them. `isophotes body=<block> lines=32 x=0 y=0 z=1 invert=0`."),
+        // **In no menu** (the owner, 2026-11-22: too like isophotes to offer beside them). Kept for
+        // anyone who types it, and the palette lists it as a console command.
+        op("evaluate.highlights", "highlights", "Highlight lines").aliases(&["highlight"])
+            .hint("A block that paints a body flat grey with a black line wherever its surface's \
+                   normal, carried on, meets one of a row of straight lights hung over it. A flat face \
+                   carries straight lines; a seam that keeps its tangent but not its curvature kinks \
+                   them. `highlights body=<block> lines=16 x=0 y=0 z=1 along=1,0,0 height=80 fit`."),
+        op("evaluate.curvature", "curvature", "Curvature colour").menu(EVALUATE, 2)
+            .hint("A block that colours a body by its curvature on a fixed scale -- blue below \
+                   nought, green at nought, red above -- with a legend in the viewport. Gaussian, \
+                   mean, maximum or minimum. `curvature body=<block> measure=mean limit=0.05`."),
+        op("evaluate.draft", "draft", "Draft analysis").menu(EVALUATE, 2)
+            .hint("A block that tints a body by whether each face has enough draft to leave a \
+                   mould: blue where it does, red where it does not -- vertical, or undercut -- \
+                   while every other body is lit as usual. Flip it for the other half. \
+                   `draft body=<block> angle=3 tolerance=1 x=0 y=0 z=1 flip=0`."),
         op("evaluate.comb", "comb", "Curvature comb").menu(EVALUATE, 2)
             .hint("Draws the selected curve's curvature along it: at each sample a tooth the \
                    curvature long, the tips joined. A smooth envelope is a fair curve; a step is a \
@@ -777,10 +797,6 @@ fn build() -> Vec<Command> {
                    reflects the rest of the model: one more ray traced through the field from every \
                    pixel, refined with the still. A matte part costs nothing. Turn it off if a \
                    settled chrome part takes too long on this machine."),
-        op("view.draft", "draft", "Draft analysis").menu(VIEW, 2).checked(|c| c.draft_on)
-            .hint("Colour each face by whether it has enough draft to leave a mould. The pull \
-                   direction, angle and tolerance are under Display in the part panel, or \
-                   `draft angle=3 tolerance=1 vector=<curve>`."),
         op("view.grid", "grid", "Grid on the drawing plane").menu(VIEW, 2).checked(|c| c.grid_on)
             .hint("A grid on the plane you are drawing on, shown in an orthographic view, as fine \
                    as the zoom allows in steps of 1, 2 and 5 mm. Hold Shift while dragging a \
@@ -834,7 +850,7 @@ fn build() -> Vec<Command> {
         op("view.frame_all", "frameall", "Frame all").menu(VIEW, 6)
             .keys(&["A", "Home"])
             .hint("Fits the view to everything, in the viewport or in the graph."),
-        // The blocks panel's second view (`notebook-graph-view-spec.md` §2). One setting with two
+        // The blocks panel's second view (the notebook graph view spec §2). One setting with two
         // values, so grouped like the display modes. The console has no bare word, so it is
         // `view show=graph` rather than the spec's `view graph`.
         op("view.panel", "view", "Blocks as")
@@ -981,7 +997,7 @@ fn build() -> Vec<Command> {
 
         // -------------------------------------------------------------------------- Modify
         // **On offer with nothing to act on**: each makes its block with the slot empty and
-        // waiting (`App::target_operand`, `notebook-spec.md` §7.2), so a part can be laid out
+        // waiting (`App::target_operand`, the notebook spec §7.2), so a part can be laid out
         // top-down. Greyed with "Needs a body", they could only ever be added last. Split is the
         // one still gated: it cuts a body that is there and leaves no block waiting for one.
         op("create.boolean", "boolean", "Boolean").menu(MODIFY, 0).keys(&["B"])
@@ -1396,7 +1412,7 @@ mod tests {
     }
 
     /// **T2, first half: every entry has a console form, and typing it runs that entry**
-    /// (`interaction-spec.md` §2.2, §11). The line is read by the console's own grammar, its verb
+    /// (the interaction spec §2.2, §11). The line is read by the console's own grammar, its verb
     /// resolves to the entry's operation, its arguments are the entry's fixed ones, and the key
     /// table refuses none of them -- so a menu row and its typed line cannot mean two things.
     #[test]
@@ -1418,6 +1434,38 @@ mod tests {
             assert_eq!(args, c.fixed_args(), "{}: `{line}` reads other arguments", c.id);
             assert_eq!(crate::console_keys::refusal(&verb, op, &args), None, "{}: `{line}` is refused", c.id);
         }
+    }
+
+    /// **Every registered operation has a row in the key table, so none passes a key unread.**
+    ///
+    /// `console_keys::refusal` answers nothing for an operation the table does not hold, and for
+    /// a long while that was fifty-three of them: `refine bogus=1` refined the cage, `draft
+    /// bogus=1` turned draft analysis on, and `tessellate target=ball` -- a key its verb did not
+    /// read at all -- tessellated whatever was selected. A verb that takes no keys says so with
+    /// an empty row; the one whose keys cannot be listed is `set`, and says who checks them.
+    #[test]
+    fn every_registered_verb_declares_its_keys() {
+        use crate::console_keys::{Keys, verb};
+        // The ones this build has: a command behind a feature is no console word without it, and
+        // the key table's own test refuses a row for a word the console does not know.
+        for c in built() {
+            let row = verb(c.op).unwrap_or_else(|| {
+                panic!("{} runs {}, which has no row in console_keys::VERBS: every key typed after `{}` would pass unchecked", c.id, c.op, c.console_name)
+            });
+            if let Keys::Undeclared(why) = &row.keys {
+                assert_eq!(c.op, "curve.set_points", "{}: only `set` reads keys the table cannot list ({why})", c.op);
+            }
+        }
+        // And the table says no to a key nothing reads, for a verb with keys and for one without.
+        let bogus = Args::new().with("bogus", fieldform_ops::Value::Int(1));
+        assert_eq!(
+            crate::console_keys::refusal("refine", "cage.refine", &bogus).as_deref(),
+            Some("`refine` doesn't read `bogus` — it reads cage")
+        );
+        assert_eq!(
+            crate::console_keys::refusal("measure", "view.measure", &bogus).as_deref(),
+            Some("`measure` doesn't read `bogus` — it takes no keys")
+        );
     }
 
     /// **T2, second half: every menu item resolves to a registry id**, and each id is one entry.
@@ -1583,7 +1631,7 @@ mod tests {
         assert!(km.lookup(&Shortcut::new("Slash", m(false, false))).is_none(), "F replaced /");
     }
 
-    /// **Fifteen modelling bindings at most** (`interaction-spec.md` §9.1): a key on every tool is a
+    /// **Fifteen modelling bindings at most** (the interaction spec §9.1): a key on every tool is a
     /// keyboard nobody can learn, and the palette is what reaches the rest. Counted over what makes
     /// or changes geometry, since the owner ruled the cap is about those (§15.3).
     #[test]
@@ -1626,7 +1674,9 @@ mod tests {
             ("measure", "view.measure"), ("estimate", "view.estimate"), ("thickness", "view.thickness"),
             ("hide", "view.toggle_visibility"), ("mode", "view.cycle_mode"),
             ("material", "part.set_material"), ("critical", "part.critical"), ("verify", "part.verify"),
-            ("environment", "view.environment"), ("draft", "view.draft"), ("grid", "view.grid"),
+            ("environment", "view.environment"), ("grid", "view.grid"),
+            ("isophotes", "evaluate.isophotes"), ("highlights", "evaluate.highlights"),
+            ("curvature", "evaluate.curvature"), ("draft", "evaluate.draft"),
             ("perf", "view.perf"), ("display", "view.display"), ("tpms", "create.tpms"),
             ("expression", "create.expression"),
             ("point", "create.point"), ("plane", "create.plane"), ("sphere", "create.sphere"),

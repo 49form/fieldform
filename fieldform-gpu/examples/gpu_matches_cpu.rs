@@ -60,7 +60,7 @@ const TOLERANCE_MM: f64 = 0.25;
 /// and exited 0 whatever they said, so the correctness anchor for the whole GPU path could only
 /// fail by being read.
 ///
-/// The figures it is set against: `attractor-curve-spec.md` §"measured" records mean 0.0112 mm
+/// The figures it is set against: the attractor curve spec §"measured" records mean 0.0112 mm
 /// and 99th percentile 0.0130 mm for the suite, and says the percentile "is the same 0.013 mm
 /// every other scene in that suite reports, which is the marcher's own resolution". So the floor
 /// under any honest budget is about a hundredth of a millimetre, and a disagreement worth the
@@ -84,13 +84,13 @@ const TOLERANCE_MM: f64 = 0.25;
 ///
 /// **The floor is now measured rather than cited.** Fifty of the sixty scenes land between 0.0130
 /// and 0.0135 mm — half a micron of spread across every boolean, lattice, pattern, extrude and
-/// revolve here — which confirms empirically the 0.013 mm `attractor-curve-spec.md` calls "the
+/// revolve here — which confirms empirically the 0.013 mm the attractor curve spec calls "the
 /// marcher's own resolution". 0.05 mm is about 3.7× that: room for another adapter's `f32`
 /// rounding, and none at all for a boolean taken the wrong way.
 ///
 /// Three groups keep more, now for measured reasons rather than guessed ones:
 ///
-/// - **`Attracted`** measures 0.8478 mm here against the 0.8555 mm `attractor-curve-spec.md`
+/// - **`Attracted`** measures 0.8478 mm here against the 0.8555 mm the attractor curve spec
 ///   records, so that account holds on real hardware: "the polyline has a corner at x = −300: it
 ///   is the cut locus above, where the field genuinely jumps and the two marchers stop a step
 ///   apart. Not a shader disagreement — the same discontinuity, seen twice." A cut locus is a
@@ -116,8 +116,10 @@ fn failure_budget_of(scene: Scene) -> f64 {
         Scene::Attracted => 1.5,
         // The medial axis of the closest-point map rather than the transcription — left loose.
         Scene::ConformalInfill | Scene::ConformalShell => 1.0,
-        // The 0.25 mm band the cage is baked at, which all five of these peak just inside.
-        Scene::CageOnly
+        // The 0.25 mm band the cage is baked at, which all five of these peak just inside; and
+        // the imported mesh, baked the same way.
+        Scene::ImportedMesh
+        | Scene::CageOnly
         | Scene::Difference
         | Scene::Blend
         | Scene::BlendedDifference
@@ -126,13 +128,24 @@ fn failure_budget_of(scene: Scene) -> f64 {
         | Scene::ChamferBlend
         | Scene::ChamferedDifference
         | Scene::TwoBodies => 0.40,
-        // Both sit ~10× the floor where the plain `Swept` does not. Not diagnosed, so the budget
-        // covers what was measured rather than pretending to a reason.
-        Scene::SweptFlush | Scene::SweptParallel => 0.30,
-        // The law'd sweeps, measured rather than assumed: a scaled or turned section reads
-        // where its own frame puts it, and the two sides sample the spine's polyline at the
-        // same places but land a hair apart on a section that is moving.
-        Scene::SweptScaled | Scene::SweptDrafted | Scene::SweptTwistedWindow => 0.30,
+        // **Diagnosed, and it was not the shader.** Four of these read up to 0.36 under a
+        // budget of 0.30 that had been set to what was measured: the field itself stepped at
+        // the joints of the path, by up to 2 mm, because a point was slid from its nearest
+        // place instead of read in the section that contains it, and a pixel landed on a step
+        // read the step. Landed on its own plane, a turned section reads 0.025, a scaled one
+        // 0.031, a drafted one 0.019 and a parallel one 0.013. Held at 0.06 so the fault cannot
+        // come back unseen: the old budget would pass a step of a quarter of a millimetre.
+        //
+        // **And a section started flush with them**, at 0.013 and 0.038 as a draft. Its budget
+        // of 0.30 covered what had been measured with no reason given, and was wide enough to
+        // pass 0.41 and then 0.099 while its own landing was being built: a search that stepped
+        // over the plane a point was in, and then one that went on to a far plane past where a
+        // bend's planes close in, 4 mm outside the square's corner.
+        Scene::SweptFlush
+        | Scene::SweptParallel
+        | Scene::SweptScaled
+        | Scene::SweptDrafted
+        | Scene::SweptTwistedWindow => 0.06,
         // The tapering sweep's own budget, for its own reason; the rim adds nothing measured
         // (0.0833 against the bare sweep's 0.0837, at the same point).
         Scene::ChamferRimmedTaper => 0.30,
@@ -253,6 +266,7 @@ fn main() {
         Scene::VaryingOffset,
         Scene::ProtectedBore,
         Scene::PipeOnly,
+        Scene::ImportedMesh,
         Scene::TwoBodies,
         Scene::Primitives,
         Scene::RoundedBoxCut,
@@ -328,6 +342,8 @@ fn main() {
         Scene::ChamferRimmedTaper,
         Scene::LoftedG0,
         Scene::LoftedDerived,
+        Scene::ThinLofted,
+        Scene::ThinLoftedOpen,
         Scene::ThinSweptScaled,
         Scene::SpokedPipes,
         Scene::BlendedSpokedPipes,
@@ -385,25 +401,32 @@ fn main() {
         // A graph can reference no cage at all — "Pipe only" does — so this follows what the
         // shader asked for rather than assuming there is one.
         let levels = fieldform_field::levels_for_tolerance(CAGE_MM * 3f64.sqrt(), tolerance_of(scene));
-        let cage_fields: Vec<fieldform_field::CageField> = program
+        let cage_fields: Vec<Box<dyn fieldform_field::ScalarField + Sync>> = program
             .baked
             .iter()
-            .map(|leaf| match leaf {
-                fieldform_gpu::BakedLeaf::Cage(id) => {
-                    fieldform_field::CageField::from_cage(doc.cage(*id).unwrap(), levels)
-                        .expect("the cage builds")
+            .map(|leaf| -> Box<dyn fieldform_field::ScalarField + Sync> {
+                match leaf {
+                    fieldform_gpu::BakedLeaf::Cage(id) => Box::new(
+                        fieldform_field::CageField::from_cage(doc.cage(*id).unwrap(), levels)
+                            .expect("the cage builds"),
+                    ),
+                    // As the application bakes an imported mesh: its exact distance, from the
+                    // document's own triangles.
+                    fieldform_gpu::BakedLeaf::Mesh(id) => {
+                        let data = &doc.meshes[id];
+                        let positions = data.positions.iter().map(|p| Point3::new(p[0], p[1], p[2])).collect();
+                        Box::new(
+                            fieldform_field::MeshField::from_mesh(positions, data.triangles.clone())
+                                .expect("the mesh is closed"),
+                        )
+                    }
                 }
-                // No scene here imports one, and a silent empty field would be a worse way to
-                // find that out than a panic naming it.
-                fieldform_gpu::BakedLeaf::Mesh(id) => panic!("no scene here uses mesh {id}"),
             })
             .collect();
 
         let bounds = bake_bounds();
-        let baked: Vec<(&(dyn fieldform_field::ScalarField + Sync), _)> = cage_fields
-            .iter()
-            .map(|f| (f as &(dyn fieldform_field::ScalarField + Sync), bounds))
-            .collect();
+        let baked: Vec<(&(dyn fieldform_field::ScalarField + Sync), _)> =
+            cage_fields.iter().map(|f| (f.as_ref(), bounds)).collect();
         // **Baked the way the field bakes**, at the same tolerance, because otherwise this
         // measurement would be reporting a difference in method rather than a mistake: a
         // profile answered from a grid on one side and from its boundary on the other differs
@@ -658,6 +681,15 @@ fn main() {
                 return;
             }
         };
+        // The widest margin among the bakes that list their outline's segments -- the ones a
+        // still reads exactly and a draft reads off the grid. Nought where there is none, which
+        // is every scene whose two frames are one.
+        let outline_margin = curves
+            .iter()
+            .filter_map(|(_, bake)| bake.as_ref())
+            .filter(|bake| !bake.for_shader().segs.is_empty())
+            .map(|bake| bake.margin())
+            .fold(0.0f64, f64::max);
 
         // Parameter values, in the order the shader asked for them.
         let values: Vec<f32> = program
@@ -696,33 +728,63 @@ fn main() {
             renderer.build_skip_grid(centre - reach, radius * 2.0, cells, masks);
         }
 
-        let mut worst_angle = (0.0f64, 0.0f64, 0.0f64);
-        let mut worst_place = (Point3::origin(), 0.0f64);
-        for step in 0..12 {
-            let yaw = step as f64 / 12.0 * std::f64::consts::TAU;
-            let pitch = 0.45f64;
-            let dir = nalgebra::Vector3::new(
-                yaw.cos() * pitch.cos(),
-                yaw.sin() * pitch.cos(),
-                pitch.sin(),
-            );
-            let eye = centre + dir * (radius / half_h) * 1.05;
-            let camera = Camera::looking_at(
-                eye,
-                centre,
-                nalgebra::Vector3::z(),
-                (centre, radius),
-                45.0,
-                width as f64 / height as f64,
-            );
-            let hits = renderer
-                .render(&camera, width, height, 512)
-                .expect("the render succeeds");
-            let (worst, hit_count, at, signed) = residual(&cpu, &camera, &hits, width, height);
-            if worst > worst_angle.1 {
-                worst_angle = (yaw.to_degrees(), worst, hit_count as f64);
-                worst_place = (at, signed);
+        // **As a still draws it, which is the frame that claims the field's surface.** The field
+        // reads a baked profile exactly near its outline, and a still finishes there too
+        // (`Camera::exact_finish`); a draft reads the grid a margin down and draws the body that
+        // much fat, which is a bound and not a disagreement. This swept the draft alone until
+        // the field's own read became exact, and from then on four scenes measured a bake's
+        // margin and called it the shader's error. Where no bake lists an outline the flag
+        // changes nothing, so every other scene is the sweep it always was.
+        let sweep = |exact_finish: bool| {
+            let mut worst_angle = (0.0f64, 0.0f64, 0.0f64);
+            let mut worst_place = (Point3::origin(), 0.0f64);
+            for step in 0..12 {
+                let yaw = step as f64 / 12.0 * std::f64::consts::TAU;
+                let pitch = 0.45f64;
+                let dir = nalgebra::Vector3::new(
+                    yaw.cos() * pitch.cos(),
+                    yaw.sin() * pitch.cos(),
+                    pitch.sin(),
+                );
+                let eye = centre + dir * (radius / half_h) * 1.05;
+                let mut camera = Camera::looking_at(
+                    eye,
+                    centre,
+                    nalgebra::Vector3::z(),
+                    (centre, radius),
+                    45.0,
+                    width as f64 / height as f64,
+                );
+                camera.exact_finish = exact_finish;
+                let hits = renderer
+                    .render(&camera, width, height, 512)
+                    .expect("the render succeeds");
+                let (worst, hit_count, at, signed) = residual(&cpu, &camera, &hits, width, height);
+                if worst > worst_angle.1 {
+                    worst_angle = (yaw.to_degrees(), worst, hit_count as f64);
+                    worst_place = (at, signed);
+                }
             }
+            (worst_angle, worst_place)
+        };
+        let (worst_angle, worst_place) = sweep(true);
+        // **And as a draft draws it, where that is a different frame**, held to what a draft
+        // claims: the surface found on the grid, which stands outside the outline by the bake's
+        // margin at most. So the budget is the scene's and that margin, read off the bake rather
+        // than chosen -- and a draft that came out further off than its own margin, or a grid
+        // read gone wrong, still fails here.
+        if outline_margin > 0.0 {
+            let (draft, place) = sweep(false);
+            println!(
+                "  as a draft draws it, off the grid: worst {:.4} mm ({:+.4} mm by the field), its bake's margin {:.4} mm",
+                draft.1, place.1, outline_margin
+            );
+            measured.push((
+                Box::leak(format!("{}, as a draft", scene.label()).into_boxed_str()),
+                draft.1,
+                draft.2 as usize,
+                failure_budget_of(scene) + outline_margin,
+            ));
         }
         println!(
             "  swept 12 views: worst surface error {:.4} mm at yaw {:.0} deg ({} hits)",
@@ -744,6 +806,8 @@ fn main() {
         }
 
         let mut camera = Camera::framing(model_bounds(), width as f64 / height as f64);
+        // The frame reported is the one swept: a still's.
+        camera.exact_finish = true;
         // A sweep, so the hit threshold's effect on the reported error is measured rather than
         // assumed. `FIELDFORM_EPSILON_SWEEP=1` prints the whole curve for each scene.
         if std::env::var("FIELDFORM_EPSILON_SWEEP").is_ok() {
@@ -820,7 +884,7 @@ fn main() {
 /// reports the absence of evidence as evidence of absence.
 fn verdict(measured: &[(&str, f64, usize, f64)]) {
     println!("\n=== worst surface error by scene ===");
-    println!("{:<44} {:>10} {:>10}  {}", "scene", "worst mm", "budget", "hits");
+    println!("{:<44} {:>10} {:>10}  hits", "scene", "worst mm", "budget");
     for (label, worst, hits, budget) in measured {
         let mark = if hits == &0 {
             " NO HITS"
@@ -882,6 +946,10 @@ enum Scene {
     /// shader that reads a curve and never touches the cage atlas. Every other scene here has
     /// a cage in it, which is exactly the shape of gap that has hidden four bugs already.
     PipeOnly,
+    /// An imported triangle mesh alone: an octahedron, which the field reads as an exact
+    /// distance to its triangles and the shader reads from its bake, as it reads a cage's. The
+    /// one kind of leaf no other scene here holds, so the bake's other path went unchecked.
+    ImportedMesh,
     /// A cube with a sphere cut out of it, and no cage or curve anywhere.
     ///
     /// The closed-form leaves: exact everywhere, and the only nodes whose whole definition is
@@ -965,7 +1033,7 @@ enum Scene {
     /// **It read 8.35 mm for five days and that was not a disagreement.** Both sides carried the
     /// same discontinuity: past the panel's rim the signed distance flips sign across the
     /// surface's extension while still millimetres from the edge, the lattice's third argument
-    /// jumped with it, and the marcher stepped across. `conformal-cell-map-spec.md` section 9.2
+    /// jumped with it, and the marcher stepped across. The conformal cell map spec section 9.2
     /// has the measurement and the fix; the scene reads 0.24 mm now, mean 0.010. It also used to
     /// leave its confining slab in the graph as a stray body, which is why its image was blank.
     /// What had been ruled out was ruled out correctly -- the arithmetic *was* identical -- and
@@ -996,7 +1064,7 @@ enum Scene {
     /// two transcriptions of the same fold into one sextant -- and the one whose walls are exact.
     HoneycombInfill,
     /// A tube cored with a Voronoi foam, and one with its edge beams -- both in the awkward
-    /// configuration `voronoi-lattice-spec.md` §4.7 names, and awkward in three ways at once.
+    /// configuration the voronoi lattice spec §4.7 names, and awkward in three ways at once.
     ///
     /// **Cylindrical**, so the hash index has to wrap on the angular axis or the pattern tears
     /// down the seam -- and the wrap is arithmetic neither side can borrow from the other, since
@@ -1069,12 +1137,12 @@ enum Scene {
     Symmetric,
     /// The same, drafted, so the profile is the widest section and the walls open both ways.
     SymmetricDrafted,
-    /// **Section 2.3 of `extrude-revolve-options-spec.md`**: two sides of different depths,
+    /// **Section 2.3 of the extrude revolve options spec**: two sides of different depths,
     /// drafted differently, begun a tenth of the cage off the plane, along a typed lean. Every
     /// one of the six depth slots doing something, and the lean on top, so the shader's
     /// `extrude_over` is held to the kernel's `plane_and_slab` on every arm at once.
     TwoSidedBegun,
-    /// **`round-chamfer-spec.md` §4's rims**, each a scene above with its rims set and nothing
+    /// **the round chamfer spec §4's rims**, each a scene above with its rims set and nothing
     /// else changed (`Scene::rimmed`): the drafted square rounded at G1, where the section's
     /// gradient leans out of square with the slab's; the two-sided, begun, leaning one rounded
     /// at G2, every depth slot and the lean at once; and the thin extrude's wall chamfered, the
@@ -1102,7 +1170,7 @@ enum Scene {
     EdgedCones,
     /// The same two at G2: the family's join at each corner, a bound.
     G2Cones,
-    /// `round-chamfer-spec.md` §6's own scene: a two-sided drafted extrude with its rims rounded,
+    /// The round chamfer spec §6's own scene: a two-sided drafted extrude with its rims rounded,
     /// blended at G2 to a chamfered box.
     RimmedBlendedToChamferedBox,
     /// The two-sided leaning extrude with side one's face alone rounded at G2: a rim on one end,
@@ -1228,7 +1296,7 @@ enum Scene {
     SweptScaled,
     SweptDrafted,
     SweptTwistedWindow,
-    /// **Four dissimilar sections along a cubic bending in two planes, G1** -- `loft-spec.md`
+    /// **Four dissimilar sections along a cubic bending in two planes, G1** -- the loft spec
     /// §9's scene: a square, a circle, a rounded rectangle and a weighted quadratic ellipse,
     /// each centred on the path and drawn flat, so every one is tilted to the path and
     /// projected square at its own station. Everything the shader reads -- the centerline,
@@ -1245,6 +1313,11 @@ enum Scene {
     /// build, uploaded as `CurveUse::LoftSpine`, and a loft of exactly two sections, where the
     /// span loop runs no times and both end slopes are one-sided.
     LoftedDerived,
+    /// The same two rings as walls, one-sided and thickening from one to the other, so the
+    /// band's fold and its two slots a section are measured.
+    ThinLofted,
+    /// Two open half-rings as a centred sheet with round ends: `loft_open_distance`.
+    ThinLoftedOpen,
     /// The same law on an open section, where a wall is scaled whole rather than keeping its
     /// thickness -- the one place the two kinds of wall part company under a taper.
     ThinSweptScaled,
@@ -1349,14 +1422,14 @@ enum Scene {
     /// reaches across the axis and comes back as radii on this side. **The one scene that
     /// takes the second reading**, at `(-r, z)`: without it the middle of this solid is a hole.
     ThinRevolvedAcross,
-    /// **Section 3.3 of `extrude-revolve-options-spec.md`**: the thin revolve's S, square-ended
+    /// **Section 3.3 of the extrude revolve options spec**: the thin revolve's S, square-ended
     /// and to the left, turned 135 degrees two ways -- 90 one way and 45 the other -- so both
     /// caps, the wedge's inside and the reading past a cap are all in the picture.
     ThinRevolvedWedge,
     /// The rectangle a thick revolve turns into a tube, turned 200 degrees one way: a wedge
     /// past a half turn, where which cap is nearer changes along the way round.
     RevolvedWedge,
-    /// **The spec's acceptance case** (`outline-wall-spec.md` section 7): a square-ended wall
+    /// **The spec's acceptance case** (the outline wall spec section 7): a square-ended wall
     /// to the left of an S with one sharp corner, carried along a spine that bends in two
     /// planes. An open section, which a sweep could not take at all, with every awkward thing
     /// a wall has in it and a frame that has to turn it out of the plane it was drawn in.
@@ -1396,13 +1469,13 @@ enum Scene {
     /// a field on the op there, so this is the scene that catches the two computing it apart.
     MorphedDriven,
     /// A sphere into a block, filleted by a radius that follows a ramp up Z
-    /// (`round-chamfer-spec.md` §9.1). The radius is the ramp's own expression in the shader and
+    /// (the round chamfer spec §9.1). The radius is the ramp's own expression in the shader and
     /// an op the field reads; the divisor is `driven_blend_divisor` on both sides, and this is
     /// the scene that would show the two parting.
     BlendDriven,
     /// The same sphere into the same block, chamfered with two legs -- further along the block
     /// than the sphere -- and an upright extrude whose rims are a two-legged chamfer
-    /// (`round-chamfer-spec.md` §9.2): the operands scaled before the join on both sides, and
+    /// (the round chamfer spec §9.2): the operands scaled before the join on both sides, and
     /// the rim's second leg riding in the vector's exponent slot.
     TwoLegChamfers,
     /// The two-sided extrude with rims that are a two-legged chamfer, by the rimmed-twin table.
@@ -1637,7 +1710,7 @@ enum Scene {
     /// from the wrong shape factor shows here and would not on a linear one.
     VaryingOffset,
     /// A filleted body with a bore marked critical, so every fillet tapers to nothing at it
-    /// (`blend-integrity-spec.md` §6).
+    /// (the blend integrity spec §6).
     ///
     /// **The body's own blends sit under a placement and the bore does not.** The gap a fillet
     /// tapers by is pointwise in *world* space, and a blend under a rotation only ever holds a
@@ -1680,6 +1753,7 @@ impl Scene {
             Scene::InfilledJoined => "the same, the core rounded into the skin",
             Scene::Difference => "cage minus pipe",
             Scene::PipeOnly => "pipe alone",
+            Scene::ImportedMesh => "an imported mesh alone",
             Scene::TwoBodies => "cage and pipe, unjoined",
             Scene::Primitives => "box minus sphere",
             Scene::RoundedBoxCut => "box minus sphere, the box's edges rounded at G1",
@@ -1797,6 +1871,8 @@ impl Scene {
             Scene::Lofted => "four unlike sections lofted smoothly along a path bending in two planes",
             Scene::LoftedG0 => "the same loft, straight from each section to the next",
             Scene::LoftedDerived => "two offset rings lofted along a centerline of the loft's own",
+            Scene::ThinLofted => "the same rings as a one-sided wall thickening from one to the other",
+            Scene::ThinLoftedOpen => "two offset half-rings lofted as a sheet with round ends",
             Scene::SweptTwistedWindow => {
                 "the same sweep, turned a right angle over the middle of its path"
             }
@@ -1896,6 +1972,25 @@ impl Scene {
     fn build(self) -> (Document, Graph, Vec<Vec<Point3<f64>>>) {
         if let Some(twin) = self.walked_twin() {
             return twin.build();
+        }
+        if matches!(self, Scene::ImportedMesh) {
+            // Inside the bake's box, wound outward, as an importer leaves a mesh.
+            let r = CAGE_MM * 0.45;
+            let positions = vec![[r, 0.0, 0.0], [-r, 0.0, 0.0], [0.0, r, 0.0], [0.0, -r, 0.0], [0.0, 0.0, r], [0.0, 0.0, -r]];
+            let triangles = vec![[0, 2, 4], [2, 1, 4], [1, 3, 4], [3, 0, 4], [2, 0, 5], [1, 2, 5], [3, 1, 5], [0, 3, 5]];
+            let mut doc = Document::new();
+            let id = doc.add_mesh(fieldform_scene::MeshData {
+                name: "octahedron".into(),
+                positions,
+                triangles,
+                tolerance_mm: None,
+                open_edges: 0,
+                source: None,
+                edges: Vec::new(),
+            });
+            let mut graph = Graph::empty();
+            graph.add(Node::Mesh(id));
+            return (doc, graph, Vec::new());
         }
         {
             let edge = |reach: f64, continuity: Continuity| fieldform_scene::Fillet {
@@ -2011,11 +2106,8 @@ impl Scene {
                 .collect();
             assert!(!solids.is_empty(), "{}: a rimmed scene rims a profile solid", self.label());
             for id in solids {
-                match graph.node_mut(id) {
-                    Some(Node::Extrude { rims, .. } | Node::Loft { rims, .. } | Node::Sweep { rims, .. } | Node::Revolve { rims, .. }) => {
-                        *rims = set
-                    }
-                    _ => {}
+                if let Some(Node::Extrude { rims, .. } | Node::Loft { rims, .. } | Node::Sweep { rims, .. } | Node::Revolve { rims, .. }) = graph.node_mut(id) {
+                    *rims = set
                 }
             }
             return (doc, graph, curves);
@@ -2841,11 +2933,26 @@ impl Scene {
             return (doc, graph, handed);
         }
 
-        if matches!(self, Scene::LoftedDerived) {
+        if matches!(self, Scene::LoftedDerived | Scene::ThinLofted | Scene::ThinLoftedOpen) {
+            let open = matches!(self, Scene::ThinLoftedOpen);
             // Two rings of one radius, level, a quarter of the cube apart in height and offset
             // sideways by nearly as much, so the centerline the loft derives is an S setting
             // off square to each -- and the section is read in the S's own frame.
             let ring = |centre: Point3<f64>, r: f64| -> Vec<Point3<f64>> {
+                if open {
+                    // Moved down by where a half-ring's points gather, 2r/π, so it is stationed
+                    // where the closed ring is; and smaller, since its ends reach further from
+                    // that middle than a ring's points do and the S is to stay as gentle.
+                    let lift = 2.0 * r / std::f64::consts::PI;
+                    let r = 0.7 * r;
+                    let lift = 0.7 * lift;
+                    return (0..=32)
+                        .map(|i| {
+                            let a = std::f64::consts::PI * i as f64 / 32.0;
+                            centre + nalgebra::Vector3::new(r * a.cos(), r * a.sin() - lift, 0.0)
+                        })
+                        .collect();
+                }
                 (0..64)
                     .map(|i| {
                         let a = std::f64::consts::TAU * i as f64 / 64.0;
@@ -2856,18 +2963,28 @@ impl Scene {
             let (low, high) = (CurveId::new(), CurveId::new());
             doc.curves.insert(
                 low,
-                Curve::polyline(low, "Low", ring(Point3::new(-0.12 * s, 0.0, -0.25 * s), 0.10 * s), true)
-                    .expect("closed"),
+                Curve::polyline(low, "Low", ring(Point3::new(-0.12 * s, 0.0, -0.25 * s), 0.10 * s), !open)
+                    .expect("drawn"),
             );
             doc.curves.insert(
                 high,
-                Curve::polyline(high, "High", ring(Point3::new(0.12 * s, 0.0, 0.25 * s), 0.10 * s), true)
-                    .expect("closed"),
+                Curve::polyline(high, "High", ring(Point3::new(0.12 * s, 0.0, 0.25 * s), 0.10 * s), !open)
+                    .expect("drawn"),
             );
-            let sections = vec![
-                fieldform_scene::Outline::closed(low),
-                fieldform_scene::Outline::closed(high),
-            ];
+            use fieldform_scene::{Outline, WallEnds, WallSide};
+            let wall = |curve: CurveId, t: f64| Outline::Wall {
+                curve: curve.into(),
+                thickness: ParamRef::Literal(t * s),
+                side: if open { WallSide::Centre } else { WallSide::Left },
+                ends: WallEnds::Round,
+            };
+            let sections = match self {
+                Scene::LoftedDerived => vec![
+                    fieldform_scene::Outline::closed(low),
+                    fieldform_scene::Outline::closed(high),
+                ],
+                _ => vec![wall(low, 0.015), wall(high, 0.04)],
+            };
             let mut graph = Graph::empty();
             let node = graph.add(Node::Loft { rims: Default::default(),
                 sections: sections.clone(),
@@ -3414,7 +3531,7 @@ impl Scene {
             // middle corner. A corner is a tie between two segments, the CPU breaks it in f64
             // and the shader in f32, and the two branches read the section at frames 43 mm
             // apart along the curve. That is the field's own seam at a sharp corner (recorded
-            // in `sweep-spec.md` section 9), and it is what this example must not be measuring:
+            // in the sweep spec section 9), and it is what this example must not be measuring:
             // on a smooth spine flattened to the tolerance, the joints are the tolerance apart.
             let path = CurveId::new();
             let bend = Curve::new(
@@ -4476,7 +4593,7 @@ impl Scene {
                     // an edge. A shell of 160 mm around a 50 mm rise is mostly rim, and the
                     // scene then measures that rather than the shader: 8.3 mm against 0.7 for
                     // the unconfined arm. This one hugs the surface.
-                    thickness: shelled.then(|| ParamRef::Literal(CAGE_MM * 0.05)),
+                    thickness: shelled.then_some(ParamRef::Literal(CAGE_MM * 0.05)),
                 },
                 phase: LatticePhase::sheet(ParamRef::Literal(CAGE_MM * 0.02)),
             });
@@ -4862,6 +4979,7 @@ impl Scene {
             | Scene::ThinSweptScaled
             | Scene::SharpDraft
             | Scene::DraftedWallSweep
+            | Scene::ImportedMesh
             | Scene::CageOnly
             | Scene::ConformalInfill
             | Scene::ConformalShell
@@ -4937,6 +5055,8 @@ impl Scene {
             | Scene::Lofted
             | Scene::LoftedG0
             | Scene::LoftedDerived
+            | Scene::ThinLofted
+            | Scene::ThinLoftedOpen
             | Scene::Hollow
             | Scene::Infilled
             | Scene::InfilledJoined

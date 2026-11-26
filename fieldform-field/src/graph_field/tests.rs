@@ -219,7 +219,7 @@
             options: Default::default(),
             input: body.into(),
             count: fieldform_scene::ParamRef::Literal(f64::from(count)),
-            kind: kind.clone(),
+            kind,
             join: true,
             fillet: Fillet::of(lit(k)),
         });
@@ -397,7 +397,7 @@
                 rotation: [lit(0.0), lit(0.0), lit(360.0 * f64::from(i) / f64::from(count))],
                 scale: lit(1.0),
                 about: fieldform_scene::Place::At([lit(at_x), lit(0.0), lit(0.0)]),
-            }).into());
+            }));
         }
         spelled.add(Node::Boolean {
                 op: BooleanOp::Union,
@@ -925,7 +925,7 @@
     /// One ramp drives two sockets at once, and both read it.
     ///
     /// **The case a ramp living inside the row it drove could not express**, which is why
-    /// `ramp-decision.md` §7.2 makes it a placeable block and why this is worth asserting rather
+    /// the ramp decision note §7.2 makes it a placeable block and why this is worth asserting rather
     /// than assuming. It falls out of `ParamRef::Field` naming a node — nothing here is new — so
     /// what the test guards is that nothing downstream quietly assumes one driver per ramp: the
     /// slot map, the divisor each consumer computes, and the op list all have to cope with a
@@ -1675,7 +1675,7 @@
     /// at `x = −k` and the face `x = 0` at `y = −k`, and between them is the straight bevel
     /// `x + y = −k` — the corner cut at 45°, which is what a drawing means by a chamfer of `k`.
     /// Against the true distance to that cut quadrant, measured by sampling its boundary, the
-    /// value never claims more room than there is (`round-chamfer-spec.md` §6).
+    /// value never claims more room than there is (the round chamfer spec §6).
     #[test]
     fn a_chamfer_cuts_each_square_face_back_its_leg_and_never_overstates() {
         let k = 5.0;
@@ -3607,7 +3607,7 @@
             },
         ] {
             let mut graph = Graph::empty();
-            graph.add(Node::Extrude { rims: Default::default(), outline: fieldform_scene::Outline::closed(id), sweep: sweep.clone(), height: lit(20.0), draft: lit(0.0), start: lit(0.0), sides: fieldform_scene::Sides::One, corners: Default::default() });
+            graph.add(Node::Extrude { rims: Default::default(), outline: fieldform_scene::Outline::closed(id), sweep, height: lit(20.0), draft: lit(0.0), start: lit(0.0), sides: fieldform_scene::Sides::One, corners: Default::default() });
             let field = GraphField::compile_graph(&doc, &graph, 1e-3)
                 .unwrap_or_else(|e| panic!("{sweep:?} should compile, got {e}"));
             // Twenty deep *from* the plane, so the middle of the solid is ten along X and the
@@ -3747,7 +3747,7 @@
     /// a direction forty-five degrees off its normal rises `20 / √2` and no further. The box
     /// carried it to a height of twenty: too long for a plain lean, which nothing reports, and
     /// with a draft too short behind — the flare was padded where the far end was not, so the
-    /// real far end's trailing wall stood outside (`tile-mask-design-01941c5.md` §1.8 R4).
+    /// real far end's trailing wall stood outside (the tile mask design note §1.8 R4).
     ///
     /// `extent_holds_profile_solids` says no solid point is outside the box. This says the
     /// other half, in closed form: the box is the one the two ends make, and no bigger.
@@ -4385,7 +4385,7 @@
         // Mid-wall, and the same all the way round — which is the whole claim of a revolve.
         for (x, y) in [(15.0, 0.0), (0.0, 15.0), (-15.0, 0.0), (10.6, 10.6)] {
             let d = field.distance(Point3::new(x, y, 0.0));
-            let r = (x as f64).hypot(y);
+            let r = x.hypot(y);
             let expect = -(4.0f64).min((r - 10.0).min(20.0 - r));
             assert!((d - expect).abs() < 1e-3, "at ({x}, {y}) got {d}, wanted {expect}");
         }
@@ -5209,7 +5209,7 @@
     /// keeps anything downstream from inheriting a claim, while the list is what puts
     /// `= approximate` beside a radius -- and a radius the block cannot apply at all is not a
     /// radius to annotate. What the panel says about this blend is that the slot is empty
-    /// (`notebook-spec.md` 7.2).
+    /// (the notebook spec 7.2).
     #[test]
     fn a_blend_with_an_empty_operand_is_never_called_exact() {
         let doc = Document::new();
@@ -5530,7 +5530,7 @@
             ends: fieldform_scene::WallEnds::Square,
         };
         let mut graph = Graph::empty();
-        graph.add(Node::Sweep { rims: Default::default(), outline: wall.clone(), spine: spine.into(), section: Default::default(), law: Default::default() });
+        graph.add(Node::Sweep { rims: Default::default(), outline: wall, spine: spine.into(), section: Default::default(), law: Default::default() });
         let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("compiles");
         // The path starts in the section's plane, so nothing carries the solid off it.
         let offset = sweep_offset(&doc, &wall, spine).expect("a section");
@@ -5630,12 +5630,12 @@
         for (what, law, expected) in laws {
             let mut graph = Graph::empty();
             graph.add(Node::Sweep { rims: Default::default(),
-                outline: outline.clone(),
+                outline,
                 spine: spine.into(),
                 section: Default::default(),
                 law: law.clone(),
             });
-            let over_the_graph = sweep_stretch(&doc, &outline, spine, &law);
+            let over_the_graph = sweep_stretch(&doc, &outline, spine, &Default::default(), &law);
             assert!(
                 (over_the_graph - expected).abs() < 1e-9,
                 "{what}: the graph says {over_the_graph}, the law's own arithmetic {expected}"
@@ -5661,7 +5661,7 @@
 
     /// **A square section under the plain law reads its walls truly round a bend, and every
     /// reader of the graph knows it.** The leaf reads the section as it is inside the spine's
-    /// tube (`sweep-spec.md` §4); `sweep_tube` tells the shader the same tube; the shading is
+    /// tube (the sweep spec §4); `sweep_tube` tells the shader the same tube; the shading is
     /// told the reading needs no scaling; and the step budget still buys the stretch, which the
     /// caps read from inside are divided by. A section held at an angle keeps dividing all of
     /// it, on every side.
@@ -5701,10 +5701,10 @@
         let law = fieldform_scene::SweepLaw::default();
         let sweep = |section| {
             let mut graph = Graph::empty();
-            graph.add(Node::Sweep { rims: Default::default(), outline: outline.clone(), spine: spine.into(), section, law: law.clone() });
+            graph.add(Node::Sweep { rims: Default::default(), outline, spine: spine.into(), section, law: law.clone() });
             graph
         };
-        let stretch = sweep_stretch(&doc, &outline, spine, &law);
+        let stretch = sweep_stretch(&doc, &outline, spine, &Default::default(), &law);
         assert!(stretch > 1.1, "a 20 mm square round a bend of 100 costs {stretch}");
 
         let square_held = sweep(fieldform_scene::Section::Square);
@@ -5727,19 +5727,29 @@
         let read = field.distance(beside);
         assert!(read <= 5.0 && read > 5.0 - 2e-3, "5 mm out from the wall reads {read}");
 
-        // Held at an angle, everything is divided, as it was.
+        // Held at an angle, everything is divided -- by a flush section's own divisor, which
+        // reads the bend within each leg and the frame's lean off it where the square section
+        // under the plain law reads the bend at its joints.
         let skewed = sweep(fieldform_scene::Section::Skewed);
         assert!(sweep_tube(&doc, &outline, spine, &fieldform_scene::Section::Skewed, &law).is_none());
         assert!(!sweep_reads_true(&doc, &outline, spine, &fieldform_scene::Section::Skewed, &law));
+        let flush = sweep_stretch(&doc, &outline, spine, &fieldform_scene::Section::Skewed, &law);
+        assert!((flush / stretch - 1.0).abs() < 0.05, "a flush section's divisor {flush} beside the square one's {stretch}");
         // The shading's scale is the stretch over the lean, which here is next to none: the
         // profile lies square to where the path sets off, within the half a degree the flattened
         // bend's first leg turns.
         let lean = sweep_lean(&doc, &outline, spine, &fieldform_scene::Section::Skewed);
         assert!((lean - 1.0).abs() < 1e-3, "a profile square to the path's start leans {lean}");
-        assert!((value_scale_with(&doc, &skewed, &[]) - stretch / lean).abs() < 1e-9);
+        assert!((value_scale_with(&doc, &skewed, &[]) - flush / lean).abs() < 1e-9);
+        // And a point 5 mm outside the wall is divided by a little more than the solid is,
+        // since the divisor is worked out where the point stands: never more than 5 mm claimed.
         let field = GraphField::compile_graph(&doc, &skewed, 1e-3).expect("compiles");
         let read = field.distance(beside);
-        assert!((read * stretch - 5.0).abs() < 1e-3, "held at an angle, 5 mm reads {read}");
+        assert!(
+            read * flush <= 5.0 + 1e-3 && read * flush > 4.0,
+            "held at an angle, 5 mm reads {read}, which its divisor of {flush} makes {}",
+            read * flush
+        );
     }
 
     /// **A section held at an angle reads its square faces short by the lean, and the shading's
@@ -5781,7 +5791,7 @@
         assert!((lean - 0.5).abs() < 1e-3, "sixty degrees leans {lean}");
         assert!((sweep_lean(&doc, &outline, spine, &fieldform_scene::Section::Square) - 1.0).abs() < 1e-12);
         let mut graph = Graph::empty();
-        graph.add(Node::Sweep { outline: outline.clone(), spine: spine.into(), section, law, rims: Default::default() });
+        graph.add(Node::Sweep { outline, spine: spine.into(), section, law, rims: Default::default() });
         let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("compiles");
         // Five above the top face, halfway along.
         let above = Point3::new(-50.0, -86.6, 7.0);
@@ -5842,7 +5852,8 @@
             "the step budget charges the loft's own divisor"
         );
 
-        // A wall as a section is refused, naming which section.
+        // A wall beside a profile is refused, naming which section: a loft is solid or thin
+        // all through.
         let mut graph = Graph::empty();
         graph.add(Node::Loft { rims: Default::default(),
             sections: vec![
@@ -5859,7 +5870,86 @@
         });
         assert!(matches!(
             GraphField::compile_graph(&doc, &graph, 1e-3),
-            Err(CompileError::WallAsLoftSection(1))
+            Err(CompileError::MixedLoftSections(1))
+        ));
+    }
+
+    /// **A thin loft compiles from walls**: round closed curves a tube whose band is each
+    /// section's own wall's, along open curves a centred sheet -- and what cannot be lofted
+    /// thin is refused by name: a loop beside an open curve, a one-sided open wall, open walls
+    /// that end differently. The box grows by the band.
+    #[test]
+    fn a_thin_loft_compiles_from_walls_and_refuses_what_it_cannot_carry_by_name() {
+        use fieldform_scene::{Outline, WallEnds, WallSide};
+        let mut doc = Document::new();
+        let arc = |r: f64, z: f64, closed: bool| -> Vec<Point3<f64>> {
+            let n = if closed { 96 } else { 48 };
+            let whole = if closed { std::f64::consts::TAU } else { std::f64::consts::PI };
+            (0..n + usize::from(!closed))
+                .map(|i| {
+                    let a = whole * i as f64 / n as f64;
+                    Point3::new(r * a.cos(), r * a.sin(), z)
+                })
+                .collect()
+        };
+        let mut add = |points: Vec<Point3<f64>>, closed: bool| {
+            let curve = fieldform_scene::Curve::polyline(fieldform_scene::CurveId::new(), "c", points, closed)
+                .expect("drawn");
+            let id = curve.id;
+            doc.curves.insert(id, curve);
+            id
+        };
+        let (a, b) = (add(arc(20.0, 0.0, true), true), add(arc(20.0, 60.0, true), true));
+        let (c, d) = (add(arc(20.0, 0.0, false), false), add(arc(20.0, 60.0, false), false));
+        let wall = |curve: fieldform_scene::CurveId, side: WallSide, ends: WallEnds| Outline::Wall {
+            curve: curve.into(),
+            thickness: ParamRef::Literal(2.0),
+            side,
+            ends,
+        };
+        let loft = |sections: Vec<Outline>| {
+            let mut graph = Graph::empty();
+            let node = graph.add(Node::Loft {
+                rims: Default::default(),
+                sections,
+                spine: None,
+                smooth: fieldform_scene::LoftSmooth::G0,
+            });
+            (graph, node)
+        };
+
+        let (graph, node) = loft(vec![wall(a, WallSide::Centre, WallEnds::Square), wall(b, WallSide::Centre, WallEnds::Square)]);
+        let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("a thin loft of rings compiles");
+        assert!(field.distance(Point3::new(20.0, 0.0, 30.0)) < -0.9, "in the wall");
+        assert!(field.distance(Point3::new(0.0, 0.0, 30.0)) > 15.0, "the bore is empty");
+        assert!(field.distance(Point3::new(22.0, 0.0, 30.0)) > 0.9, "outside the wall");
+        let (lo, hi) = graph_extent(&doc, &graph, node).as_box().expect("bounded");
+        assert!(hi.x >= 21.0 && lo.x <= -21.0, "the box holds the band: {lo:?}..{hi:?}");
+
+        // One-sided round a loop: the band is the wall's own, so Inside is inside on each.
+        let inside = crate::loft_section_inside(&doc, a, None).expect("a ring has an inside");
+        let (graph, _) = loft(vec![wall(a, inside, WallEnds::Square), wall(b, crate::loft_section_inside(&doc, b, None).expect("ring"), WallEnds::Square)]);
+        let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("an inside wall compiles");
+        assert!(field.distance(Point3::new(19.0, 0.0, 30.0)) < -0.9, "an inside wall is inside the ring");
+        assert!(field.distance(Point3::new(21.0, 0.0, 30.0)) > 0.9, "and not outside it");
+
+        let (graph, _) = loft(vec![wall(c, WallSide::Centre, WallEnds::Round), wall(d, WallSide::Centre, WallEnds::Round)]);
+        let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("a thin loft of open arcs compiles");
+        assert!(field.distance(Point3::new(0.0, 20.0, 30.0)) < -0.9, "in the sheet");
+        assert!(field.distance(Point3::new(0.0, -20.0, 30.0)) > 15.0, "the open side is empty");
+
+        let refused = |sections: Vec<Outline>| GraphField::compile_graph(&doc, &loft(sections).0, 1e-3).err();
+        assert!(matches!(
+            refused(vec![wall(a, WallSide::Centre, WallEnds::Square), wall(d, WallSide::Centre, WallEnds::Square)]),
+            Some(CompileError::MixedLoftChains(1))
+        ));
+        assert!(matches!(
+            refused(vec![wall(c, WallSide::Left, WallEnds::Square), wall(d, WallSide::Left, WallEnds::Square)]),
+            Some(CompileError::OneSidedOpenLoftWall(0))
+        ));
+        assert!(matches!(
+            refused(vec![wall(c, WallSide::Centre, WallEnds::Square), wall(d, WallSide::Centre, WallEnds::Round)]),
+            Some(CompileError::LoftWallEnds(1))
         ));
     }
 
@@ -5945,6 +6035,55 @@
         doc.curves.insert(profile, square);
         doc.curves.insert(spine, path);
         (doc, profile, spine)
+    }
+
+    /// **A flush sweep whose planes close in inside its own section is refused by name**, and
+    /// the same section held square along the same path is built. The path turns twice by
+    /// forty-five degrees either side of a leg a millimetre and a half long, which a 20 mm
+    /// square goes round held square; started flush, its planes turn those forty-five degrees
+    /// along that one leg and cross under 2 mm from the path. The graph's own reading of the
+    /// sweep agrees, since the shader's divisor is written from it: nothing to divide by.
+    #[test]
+    fn a_flush_sweep_whose_planes_close_in_inside_it_is_refused_by_name() {
+        let (mut doc, profile, _) = sweep_document(40.0);
+        let path = fieldform_scene::Curve::polyline(
+            fieldform_scene::CurveId::new(),
+            "Dogleg",
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(0.0, 0.0, 40.0),
+                Point3::new(0.0, 1.0, 41.0),
+                Point3::new(0.0, 41.0, 41.0),
+            ],
+            false,
+        )
+        .expect("open");
+        let spine = path.id;
+        doc.curves.insert(spine, path);
+        let outline = fieldform_scene::Outline::closed(profile);
+        let swept = |section: fieldform_scene::Section| {
+            let mut graph = Graph::empty();
+            graph.add(Node::Sweep {
+                rims: Default::default(),
+                outline,
+                spine: spine.into(),
+                section,
+                law: Default::default(),
+            });
+            GraphField::compile_graph(&doc, &graph, 1e-3).map(|_| ())
+        };
+        match swept(fieldform_scene::Section::Skewed) {
+            Err(CompileError::BadSweep(named, crate::SweepError::FlushSectionFoldsThroughItself { reach, closes })) => {
+                assert_eq!(named, spine, "the refusal names the path");
+                assert!(closes < 2.0 && reach > 14.0, "reaching {reach}, its planes close in {closes} mm out");
+            }
+            other => panic!("expected the fold to be refused by name, got {other:?}"),
+        }
+        assert!(swept(fieldform_scene::Section::Square).is_ok(), "held square, the same sweep is built");
+        let law = fieldform_scene::SweepLaw::default();
+        let flush = fieldform_scene::Section::Skewed;
+        assert_eq!(sweep_stretch(&doc, &outline, spine, &flush, &law), 1.0);
+        assert_eq!(crate::sweep_leaning_rate(&doc, &outline, spine, &flush, &law), None);
     }
 
     /// **The refusal has a name, and it fires at the fold and not before.** The square reaches
@@ -7315,7 +7454,7 @@
                 g
             }),
             // **A wall is a distance in its own plane**, so there is no wall here that is a
-            // bound by itself — which is what `outline-wall-spec.md` first expected this list
+            // bound by itself — which is what the outline wall spec first expected this list
             // to hold. What makes a thin extrude a bound is what makes a thick one a bound: a
             // lean and a draft. Both at once, so the wall's reading goes through the shear and
             // the slope together, on a chain with a mitre and a round end in it.
@@ -7809,7 +7948,7 @@
     }
 
     /// Two boxes meeting at a right angle along x = y = 0, their seam filleted by a radius that
-    /// follows a ramp up Z: `k_lo` at z = -20, `k_hi` at z = +20 (`round-chamfer-spec.md` §9.1).
+    /// follows a ramp up Z: `k_lo` at z = -20, `k_hi` at z = +20 (the round chamfer spec §9.1).
     ///
     /// Chosen so the answer is a closed form: just off the seam both boxes read their own face's
     /// distance, `x` and `y`, so along the diagonal `x = y = t` every form's zero set is at
@@ -7995,7 +8134,7 @@
     }
 
     /// A chamfer's two legs are where its bevel leaves each face: `s_a` from the second face
-    /// along the first, `s_b` from the first along the second (`round-chamfer-spec.md` §9.2).
+    /// along the first, `s_b` from the first along the second (the round chamfer spec §9.2).
     /// The first box's face is the plane x = 0, read by `x`; the second's is y = 0, read by
     /// `y`. So on the first face (x just outside nought) the bevel begins `s_a` out in `y`, and
     /// on the second `s_b` out in `x`; bisected along each face for where material ends.
@@ -9570,8 +9709,8 @@
     /// **A ramp with nothing to read is not an error on its own.** It is an error only when
     /// something reads it, which the test above holds.
     ///
-    /// The state a ramp has been in since `ramp-decision.md` 7.2 and every slot can be in since
-    /// `notebook-spec.md` 7.2: placed, and not yet told what to read. A ramp is never a body
+    /// The state a ramp has been in since the ramp decision note 7.2 and every slot can be in since
+    /// the notebook spec 7.2: placed, and not yet told what to read. A ramp is never a body
     /// (`Node::is_body`), so nothing draws it and nothing needs it to evaluate -- and the skip
     /// that leaves it out of the op list must not take the part's real body with it.
     ///

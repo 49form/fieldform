@@ -30,14 +30,17 @@ use nalgebra::Point3;
 /// Why a mesh could not be written.
 #[derive(Debug, thiserror::Error)]
 pub enum StlError {
+    /// Writing the partial file or moving it into place failed; the partial file is removed.
     #[error("could not write the file: {0}")]
     Io(#[from] std::io::Error),
+    /// The mesh has no triangles, so no file is written.
     #[error("there is no geometry to export")]
     Empty,
     /// Stopped by its block before it finished. Not a failure of the file or the mesh, and
     /// nothing was left behind: see [`write_stl_cancellable`].
     #[error("the export was stopped")]
     Cancelled,
+    /// More triangles than binary STL's 32-bit count can hold; the number is how many.
     #[error(
         "STL counts its triangles in 32 bits and this mesh has {0} — export a coarser mesh, or \
          a part of it"

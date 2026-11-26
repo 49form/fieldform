@@ -20,34 +20,65 @@ use crate::id::CurveId;
 use nalgebra::Point3;
 use serde::{Deserialize, Serialize};
 
+/// Why a curve was not built: what [`Curve::new`] and [`Curve::with_degree`] refuse.
 #[derive(thiserror::Error, Debug, PartialEq)]
 pub enum CurveError {
+    /// A degree of nought, the degree given.
     #[error("degree must be at least 1, got {0}")]
     DegreeTooLow(usize),
+    /// Fewer control points than one span of the degree takes.
     #[error("a degree-{degree} curve needs at least {needed} control points, got {got}")]
     TooFewControlPoints {
+        /// The degree asked for.
         degree: usize,
+        /// The fewest control points that degree takes, one more than the degree.
         needed: usize,
+        /// How many were given.
         got: usize,
     },
+    /// A knot vector of the wrong length for its control points and degree.
     #[error("expected {expected} knots for {points} control points of degree {degree}, got {got}")]
     KnotCount {
+        /// The length it must be: the control points and the degree, plus one.
         expected: usize,
+        /// The length it was.
         got: usize,
+        /// How many control points were given.
         points: usize,
+        /// The degree asked for.
         degree: usize,
     },
+    /// A knot smaller than the one before it.
     #[error("knot vector must be non-decreasing; knot {index} goes backwards")]
-    KnotsNotSorted { index: usize },
+    KnotsNotSorted {
+        /// The first knot that is smaller than its predecessor.
+        index: usize,
+    },
+    /// Not one weight per control point.
     #[error("expected {expected} weights, one per control point, got {got}")]
-    WeightCount { expected: usize, got: usize },
+    WeightCount {
+        /// How many control points there are.
+        expected: usize,
+        /// How many weights were given.
+        got: usize,
+    },
+    /// A change of degree asked of a curve with interior knots: only a single span, a Bézier,
+    /// changes degree here.
     #[error(
         "the curve has interior knots, so it is more than one span — changing the degree of \
          one is a different problem from elevating a Bézier and is not done here"
     )]
     NotSingleSpan,
+    /// A weight of nought or less, which leaves a span with no curve or puts a pole in it.
     #[error("weight {index} is {value}; weights must be positive")]
-    NonPositiveWeight { index: usize, value: f64 },
+    NonPositiveWeight {
+        /// Which control point's weight.
+        index: usize,
+        /// The weight it was given.
+        value: f64,
+    },
+    /// Knots that leave no parameter range: `knots[degree]` is not below the knot at the
+    /// control points' count.
     #[error("the knot vector leaves an empty parameter domain")]
     EmptyDomain,
 }
@@ -59,7 +90,9 @@ pub enum CurveError {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(into = "CurveData", try_from = "CurveData")]
 pub struct Curve {
+    /// Its stable identity, which every block that reads the curve names it by.
     pub id: CurveId,
+    /// The name its row shows.
     pub name: String,
     degree: usize,
     control_points: Vec<Point3<f64>>,
@@ -100,9 +133,13 @@ pub struct Curve {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CurveData {
+    /// The curve's stable identity.
     pub id: CurveId,
+    /// The name its row shows.
     pub name: String,
+    /// The polynomial degree, at least 1.
     pub degree: usize,
+    /// The control points as `[x, y, z]` in millimetres.
     pub control_points: Vec<[f64; 3]>,
     /// Which control points sit on a block, as `[point index, block]` pairs.
     ///
@@ -111,8 +148,11 @@ pub struct CurveData {
     /// which is every file written before this existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on_point: Vec<(usize, crate::NodeId)>,
+    /// One positive weight per control point.
     pub weights: Vec<f64>,
+    /// The knot vector, non-decreasing, as long as the control points and the degree plus one.
     pub knots: Vec<f64>,
+    /// Whether the curve closes on itself, as [`Curve::is_closed`] reads it.
     pub closed: bool,
 }
 
@@ -210,7 +250,7 @@ impl Curve {
     ///
     /// **The rational curve's actual derivatives, not the control polygon's.** For a weighted
     /// curve the end tangent direction ignores the weights and the second derivative does not
-    /// (`sketcher-spec.md` §15.4), so a G2 joint derived from the polygon alone is wrong the
+    /// (the sketcher spec §15.4), so a G2 joint derived from the polygon alone is wrong the
     /// moment a conic is on either side. Derivatives of the homogeneous curve are exact for a
     /// clamped B-spline from its first two knot spans, and the rational ones follow from them:
     /// `R' = (Aw' - w' R)/w`, `R'' = (Aw'' - 2 w' R' - w'' R)/w`.
@@ -334,10 +374,13 @@ impl Curve {
         Self::new(id, name, 1, points, vec![1.0; n], knots, closed)
     }
 
+    /// The polynomial degree of each span, at least 1; a degree-1 curve is a polyline.
     pub fn degree(&self) -> usize {
         self.degree
     }
 
+    /// The control points in millimetres, in order. A point that sits on a block holds where
+    /// that block was when [`Curve::apply_places`] last ran.
     pub fn control_points(&self) -> &[Point3<f64>] {
         &self.control_points
     }
@@ -430,14 +473,19 @@ impl Curve {
         }
     }
 
+    /// One weight per control point, every one positive; all of them 1 is a polynomial curve.
     pub fn weights(&self) -> &[f64] {
         &self.weights
     }
 
+    /// The knot vector: non-decreasing, one longer than the control points and the degree
+    /// together, with the domain between `knots[degree]` and `knots[control points]`.
     pub fn knots(&self) -> &[f64] {
         &self.knots
     }
 
+    /// Whether the curve closes on itself: a loop of its own, so it needs nothing else to make
+    /// a profile and has no ends for anything to join or a rim to sit on.
     pub fn is_closed(&self) -> bool {
         self.closed
     }
@@ -809,6 +857,58 @@ impl Curve {
                 out.push((i - 1, i + m - 1, value));
             }
             i += m;
+        }
+        out
+    }
+
+    /// Where the curve itself turns a corner: each interior knot at which its direction steps,
+    /// and, on a closed curve, where it meets itself if it arrives there in another direction
+    /// than it left -- or at all, if its two ends do not meet and are joined by a straight leg.
+    ///
+    /// **What a walk of the curve cannot tell from its own points.** A sweep reads its section
+    /// from a cubic through the walk's joints, so that its walls turn smoothly where the walk
+    /// cut the curve into legs; a joint that is the curve's own corner must stay a corner, and
+    /// the walk alone only sees an angle, which a corner and a tight bend cut coarsely share.
+    /// Only a knot can be a corner: between knots a curve is as smooth as its degree, and a knot
+    /// repeated fewer times than the degree leaves its direction continuous. The direction is read
+    /// a millionth of the domain either side, which a smooth join turns by far less than the
+    /// threshold, a hundredth of a degree.
+    pub fn corners(&self) -> Vec<Point3<f64>> {
+        let (lo, hi) = self.domain();
+        if !(hi > lo) {
+            return Vec::new();
+        }
+        let step = (hi - lo) * 1e-6;
+        let turns = |before: Point3<f64>, at: Point3<f64>, after: Point3<f64>| {
+            match ((at - before).try_normalize(1e-300), (after - at).try_normalize(1e-300)) {
+                (Some(a), Some(b)) => a.dot(&b) < 1.0 - 1.5e-8,
+                _ => true,
+            }
+        };
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.knots.len() {
+            let k = self.knots[i];
+            let mut m = 1;
+            while i + m < self.knots.len() && self.knots[i + m] == k {
+                m += 1;
+            }
+            if k > lo && k < hi && (self.degree <= 1 || m >= self.degree) {
+                let at = self.evaluate(k);
+                if turns(self.evaluate(k - step), at, self.evaluate(k + step)) {
+                    out.push(at);
+                }
+            }
+            i += m;
+        }
+        if self.closed {
+            let (start, end) = (self.evaluate(lo), self.evaluate(hi));
+            if (end - start).norm() > 1e-9 {
+                out.push(start);
+                out.push(end);
+            } else if turns(self.evaluate(hi - step), start, self.evaluate(lo + step)) {
+                out.push(start);
+            }
         }
         out
     }
@@ -1344,6 +1444,49 @@ mod tests {
         assert!((p - Point3::new(10.0, 0.0, 0.0)).norm() < 1e-12 && (q - p).norm() < 1e-12);
         assert!(d_in.normalize().x > 0.999 && d_out.normalize().y > 0.999, "{d_in} then {d_out}");
         assert!(test_curve().breaks().is_empty(), "a single span has none");
+    }
+
+    /// **A curve's corners are the knots where its direction steps, and only those.** A polyline
+    /// turns at every inner point and none where it runs straight on; a smooth cubic has none; a
+    /// closed polyline turns where it meets itself as well; and two cubic pieces meeting at a full
+    /// knot with the same direction either side are not a corner however their knot is repeated.
+    #[test]
+    fn a_curves_corners_are_the_knots_where_its_direction_steps() {
+        let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let bent = Curve::polyline(CurveId::new(), "bent", vec![p(0.0, 0.0), p(10.0, 0.0), p(20.0, 0.0), p(20.0, 10.0)], false)
+            .unwrap();
+        assert_eq!(bent.corners(), vec![p(20.0, 0.0)], "the straight-on point is no corner");
+        assert!(test_curve().corners().is_empty(), "a smooth cubic has none");
+        let square = Curve::polyline(CurveId::new(), "square", vec![p(0.0, 0.0), p(10.0, 0.0), p(10.0, 10.0), p(0.0, 10.0)], true)
+            .unwrap();
+        let corners = square.corners();
+        assert!(corners.contains(&p(0.0, 0.0)), "where it closes: {corners:?}");
+        for q in [p(10.0, 0.0), p(10.0, 10.0), p(0.0, 10.0)] {
+            assert!(corners.contains(&q), "{q:?} in {corners:?}");
+        }
+        // Two quadratic pieces through (10, 0) along +x either side, joined at a double knot.
+        let joined = Curve::new(
+            CurveId::new(),
+            "joined",
+            2,
+            vec![p(0.0, 5.0), p(5.0, 0.0), p(10.0, 0.0), p(15.0, 0.0), p(20.0, 5.0)],
+            vec![1.0; 5],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0],
+            false,
+        )
+        .unwrap();
+        assert!(joined.corners().is_empty(), "tangent either side of its knot: {:?}", joined.corners());
+        let kinked = Curve::new(
+            CurveId::new(),
+            "kinked",
+            2,
+            vec![p(0.0, 5.0), p(5.0, 0.0), p(10.0, 0.0), p(15.0, 3.0), p(20.0, 5.0)],
+            vec![1.0; 5],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0],
+            false,
+        )
+        .unwrap();
+        assert_eq!(kinked.corners(), vec![p(10.0, 0.0)]);
     }
 }
 

@@ -53,7 +53,7 @@
     /// **A hard rim is the text it always was, byte for byte; a rounded one is the `_rim_` call
     /// with its reach as one more slot, last, and its shape as a literal** -- for a thick extrude,
     /// a mitred one, a wall and a mitred wall round a loop, the four extrude calls there are. The
-    /// spec's own acceptance (`round-chamfer-spec.md` §5) asks for the first; the two passes
+    /// spec's own acceptance (the round chamfer spec §5) asks for the first; the two passes
     /// counting the same slots is what keeps the reach in the slot it was pushed to.
     #[test]
     fn a_hard_rim_is_the_text_it_always_was_and_a_rounded_one_is_one_slot_more() {
@@ -79,7 +79,7 @@
         for (what, outline, draft, name) in cases {
             let build = |rims: Rims| {
                 let mut graph = Graph::empty();
-                graph.add(extrude(outline.clone(), draft, rims));
+                graph.add(extrude(outline, draft, rims));
                 generate(&doc, &graph)
             };
             let hard = build(Rims::hard()).expect(what);
@@ -171,7 +171,7 @@
         for (what, outline, law, name) in cases {
             let build = |rims: Rims| {
                 let mut graph = Graph::empty();
-                graph.add(Node::Sweep { outline: outline.clone(), spine: path.into(), section: Default::default(), law: law.clone(), rims });
+                graph.add(Node::Sweep { outline, spine: path.into(), section: Default::default(), law: law.clone(), rims });
                 generate(&doc, &graph).expect(what)
             };
             let hard = build(Rims::hard());
@@ -309,7 +309,7 @@
             let build = |angle: f64, rims: Rims| {
                 let mut graph = fieldform_scene::Graph::empty();
                 graph.add(Node::Revolve {
-                    outline: outline.clone(),
+                    outline,
                     frame: fieldform_scene::Frame::default(),
                     angle: lit(angle),
                     sides: fieldform_scene::AngleSides::One,

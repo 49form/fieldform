@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) 2026 49form
 //! A field written as arithmetic: the Expression block's text and what it claims -- backlog
-//! item 40, `expression-field-spec.md`.
+//! item 40, the expression field spec.
 //!
 //! **The text is structure.** Its tree is what both compilers lower, so editing it recompiles
 //! the shader; the parameters it names are slots, so dragging one does not. The tree holds
@@ -16,7 +16,7 @@ use crate::expression::{Expression, ParseError};
 use crate::id::ParamId;
 use serde::{Deserialize, Serialize};
 
-/// What a written field says about its value (`expression-field-spec.md` §3.1).
+/// What a written field says about its value (the expression field spec §3.1).
 ///
 /// `LowerBound` is the safe default: booleans are exact under it, tracing and pruning are safe
 /// under it, and a blend that uses it announces itself. `Distance` is the opt-in that buys an
@@ -24,11 +24,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WrittenClaim {
+    /// The value is the true Euclidean distance to the surface, so a blend against it is exact.
     Distance,
+    /// The value never overestimates the distance to the surface: the safe default.
     LowerBound,
 }
 
 impl WrittenClaim {
+    /// The word the console's `claim=` key writes for it.
     pub fn word(self) -> &'static str {
         match self {
             WrittenClaim::Distance => "distance",
@@ -36,6 +39,8 @@ impl WrittenClaim {
         }
     }
 
+    /// The claim a typed word names, ignoring case and surrounding space: `distance` or `exact`,
+    /// and `bound`, `lower_bound`, `lowerbound` or `lower`. `None` for any other word.
     pub fn from_word(word: &str) -> Option<Self> {
         match word.trim().to_ascii_lowercase().as_str() {
             "distance" | "exact" => Some(WrittenClaim::Distance),

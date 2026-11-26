@@ -36,16 +36,21 @@ use rayon::prelude::*;
 
 /// A triangle mesh with per-vertex normals, in canonical millimetres.
 pub struct FieldMesh {
+    /// The vertices, millimetres.
     pub positions: Vec<Point3<f64>>,
+    /// One unit outward normal per vertex, from the field's gradient, parallel to `positions`.
     pub normals: Vec<Vector3<f64>>,
+    /// Indices into `positions`, three a triangle, wound counter-clockwise seen from outside.
     pub triangles: Vec<[u32; 3]>,
 }
 
 impl FieldMesh {
+    /// Whether there are no triangles, which is what a surface that never crossed the box gives.
     pub fn is_empty(&self) -> bool {
         self.triangles.is_empty()
     }
 
+    /// How many triangles the mesh holds.
     pub fn triangle_count(&self) -> usize {
         self.triangles.len()
     }
@@ -78,6 +83,30 @@ pub fn mesh_field(
     field: &(dyn ScalarField + Sync),
     bounds: (Point3<f64>, Point3<f64>),
     resolution: usize,
+) -> FieldMesh {
+    mesh_field_by(field, bounds, resolution, Crossings::Shared)
+}
+
+/// How a cell comes by the crossings on its edges.
+#[derive(Clone, Copy)]
+enum Crossings {
+    /// Each crossing of the grid worked out once, and read by every cell round its edge.
+    Shared,
+    /// Each cell works its own out, as every cell did before they were shared. Kept for the test
+    /// that holds the two to the same mesh, and compiled for nothing else.
+    #[cfg(test)]
+    EachCellItsOwn,
+}
+
+/// How many corners of the grid one count of the crossings before them covers. A crossing's place
+/// among the others is that count and a walk over at most this many corners less one.
+const RANKED: usize = 16;
+
+fn mesh_field_by(
+    field: &(dyn ScalarField + Sync),
+    bounds: (Point3<f64>, Point3<f64>),
+    resolution: usize,
+    crossings: Crossings,
 ) -> FieldMesh {
     let (lo, hi) = bounds;
     let extent = hi - lo;
@@ -220,11 +249,132 @@ pub fn mesh_field(
             }
         });
 
+    // --- every crossing of the grid, worked out once ---
+    //
+    // An edge of the grid that changes sign is crossed by the surface, and where it crosses and
+    // which way the surface faces there -- the "Hermite data" dual contouring is named for -- is
+    // what each cell round the edge places its vertex by. **There are four cells round an edge,
+    // and each used to work the crossing out for itself**: a dozen readings to find it and, for a
+    // field with no normal of its own, six more to difference one, four times over. Counted on a
+    // gyroid wall at 128 cells, 27.3 of the 30.0 million readings a mesh asked of the field were
+    // crossings asked four times (`examples/kernel_audit.rs`, `uniform`).
+    //
+    // It is the same crossing each time, to the bit, which is what lets it be shared. The grid's
+    // corners are laid out from whole numbers, so the four cells hold the same two end points and
+    // the same two sampled values; and though each read the field shortened to its own block, a
+    // shortened field drops only what cannot be the answer anywhere in its box, so two of them
+    // agree wherever their boxes overlap -- and an edge and the half cell a normal is differenced
+    // over lie inside the box of every block whose cells touch it. A test holds the two ways to
+    // the same mesh.
+    //
+    // Kept by rank rather than in a slot for every edge of the grid, which would be three more
+    // numbers a corner on a grid that is nearly all not surface: the crossings along each axis are
+    // one list in the order of their corners, and a count of how many come before each run of
+    // `RANKED` corners of a row says where in it an edge's own is.
+    let stride = [1usize, corners[0], corners[0] * corners[1]];
+    let runs_in_a_row = corners[0].div_ceil(RANKED);
+    // Whether the edge leaving corner `c` -- which is corner `(i, j, k)` -- along `axis` is one
+    // the surface crosses.
+    let crosses = |c: usize, at: [usize; 3], axis: usize| -> bool {
+        at[axis] < dims[axis] && (values[c] <= 0.0) != (values[c + stride[axis]] <= 0.0)
+    };
+    // The field shortened to the block a corner or a cell lies in, or the whole field where the
+    // kind of field being meshed has no branches to drop.
+    //
+    // **And the crossings are where the shortening pays** -- backlog item 17, at the place it
+    // matters. Sampling a corner is one reading; working a crossing out is a search along its
+    // edge and then a normal differenced at it, and only ever on the shell. Wiring the shortened
+    // field into the corner pass alone moved nothing that could be measured.
+    let field_at = |i: usize, j: usize, k: usize| -> &(dyn ScalarField + Sync) {
+        let (_, shortened) = &blocks[block_index(
+            (i / BLOCK).min(block_counts[0] - 1),
+            (j / BLOCK).min(block_counts[1] - 1),
+            (k / BLOCK).min(block_counts[2] - 1),
+        )];
+        match shortened {
+            Some(local) => local.as_ref(),
+            None => field,
+        }
+    };
+    // The crossing on the edge leaving corner `(i, j, k)` along `axis`, read off `field`: where,
+    // and which way the surface faces there.
+    let work_out = |field: &(dyn ScalarField + Sync), [i, j, k]: [usize; 3], axis: usize| {
+        let c = corner_index(i, j, k);
+        let pa = at(i, j, k);
+        let pb = match axis {
+            0 => at(i + 1, j, k),
+            1 => at(i, j + 1, k),
+            _ => at(i, j, k + 1),
+        };
+        let p = refine_crossing(field, pa, pb, values[c], values[c + stride[axis]]);
+        (p, surface_normal(field, p, h))
+    };
+    let shared = match crossings {
+        Crossings::Shared => {
+            // One pass over the corners to find the edges that cross, a slab of the grid at a
+            // time: three comparisons a corner, which is what the pass over the cells below
+            // costs too, so a grid that is nearly all empty pays for the sharing next to nothing.
+            type Found = ([Vec<u32>; 3], [Vec<[usize; 3]>; 3]);
+            let slabs: Vec<Found> = (0..corners[2])
+                .into_par_iter()
+                .map(|k| {
+                    let mut counts: [Vec<u32>; 3] =
+                        std::array::from_fn(|_| vec![0u32; corners[1] * runs_in_a_row]);
+                    let mut found: [Vec<[usize; 3]>; 3] = Default::default();
+                    for j in 0..corners[1] {
+                        // A row against itself one corner along, against the row beside it and
+                        // against the row above it: three walks of two runs of numbers, which is
+                        // all this pass is on the nine tenths of a grid that hold no surface.
+                        let row = corner_index(0, j, k);
+                        let here = &values[row..row + corners[0]];
+                        let ends = [dims[0], corners[0], corners[0]];
+                        let reaches = [true, j < dims[1], k < dims[2]];
+                        for axis in 0..3 {
+                            if !reaches[axis] {
+                                continue;
+                            }
+                            let there = &values[row + stride[axis]..row + stride[axis] + ends[axis]];
+                            for (i, (a, b)) in here.iter().zip(there).enumerate() {
+                                if (*a <= 0.0) != (*b <= 0.0) {
+                                    counts[axis][j * runs_in_a_row + i / RANKED] += 1;
+                                    found[axis].push([i, j, k]);
+                                }
+                            }
+                        }
+                    }
+                    (counts, found)
+                })
+                .collect();
+            let mut before: [Vec<u32>; 3] = Default::default();
+            let mut crossed: [Vec<[usize; 3]>; 3] = Default::default();
+            let mut running = [0u32; 3];
+            for (counts, found) in slabs {
+                for axis in 0..3 {
+                    for count in &counts[axis] {
+                        before[axis].push(running[axis]);
+                        running[axis] += count;
+                    }
+                    crossed[axis].extend_from_slice(&found[axis]);
+                }
+            }
+            // And each of them worked out, once, on whichever core is free.
+            let worked_out: [Vec<(Point3<f64>, Vector3<f64>)>; 3] = std::array::from_fn(|axis| {
+                crossed[axis]
+                    .par_iter()
+                    .map(|&[i, j, k]| work_out(field_at(i, j, k), [i, j, k], axis))
+                    .collect()
+            });
+            Some((worked_out, before))
+        }
+        #[cfg(test)]
+        Crossings::EachCellItsOwn => None,
+    };
+
     // --- one vertex per cell the surface crosses ---
     //
     // Parallel across cells, because a cell's vertex depends only on the sampled corners around
-    // it and on the field's normal at its own crossings — nothing a neighbouring cell decides.
-    // The compaction afterwards is sequential only to keep vertex numbering deterministic.
+    // it and on the crossings of its own edges — nothing a neighbouring cell decides. The
+    // compaction afterwards is sequential only to keep vertex numbering deterministic.
     let cell_count = dims[0] * dims[1] * dims[2];
     let candidates: Vec<Option<Point3<f64>>> = (0..cell_count)
         .into_par_iter()
@@ -244,38 +394,38 @@ pub fn mesh_field(
                 return None; // wholly outside or wholly inside: no surface here
             }
 
-            // **And this pass is where the evaluations are** -- backlog item 17, at the place it
-            // actually pays. Sampling the corners is one reading each; placing a vertex bisects
-            // every crossing edge and then differences a normal at it, which is a dozen readings
-            // per cell and only ever on the shell. So the shortened field matters more here than
-            // it does above, and measurably: wiring only the corner pass moved nothing.
-            let (_, shortened) = &blocks[block_index(
-                (i / BLOCK).min(block_counts[0] - 1),
-                (j / BLOCK).min(block_counts[1] - 1),
-                (k / BLOCK).min(block_counts[2] - 1),
-            )];
-            let field: &(dyn ScalarField + Sync) = match shortened {
-                Some(local) => local.as_ref(),
-                None => field,
-            };
-
             // Each sign-changing edge contributes one point on the surface and the surface's
-            // orientation there — the "Hermite data" dual contouring is named for. The mean of
-            // the points is kept too, as the fallback for directions the planes leave free.
+            // orientation there. The mean of the points is kept too, as the fallback for
+            // directions the planes leave free.
             let mut a = Matrix3::zeros();
             let mut b = Vector3::zeros();
             let mut mass = Vector3::zeros();
             let mut count = 0.0;
-            for &(ea, eb) in CELL_EDGES.iter() {
+            for (e, &(ea, eb)) in CELL_EDGES.iter().enumerate() {
                 let (va, vb) = (corner_values[ea], corner_values[eb]);
                 if (va <= 0.0) == (vb <= 0.0) {
                     continue;
                 }
-                let pa = at(i + (ea & 1), j + ((ea >> 1) & 1), k + ((ea >> 2) & 1));
-                let pb = at(i + (eb & 1), j + ((eb >> 1) & 1), k + ((eb >> 2) & 1));
-                let p = refine_crossing(field, pa, pb, va, vb);
-
-                let n = surface_normal(field, p, h);
+                // The edge leaves the lower of its two corners along its own axis, and the
+                // twelve are listed four to an axis.
+                let lower = [i + (ea & 1), j + ((ea >> 1) & 1), k + ((ea >> 2) & 1)];
+                let axis = e / 4;
+                let (p, n) = match &shared {
+                    Some((worked_out, before)) => {
+                        // How many crossings come before this one: those before its run of the
+                        // row, and those in the run up to it.
+                        let [li, lj, lk] = lower;
+                        let row = corner_index(0, lj, lk);
+                        let run = li / RANKED;
+                        let rank = before[axis][(lk * corners[1] + lj) * runs_in_a_row + run] as usize
+                            + (run * RANKED..li)
+                                .filter(|&ii| crosses(row + ii, [ii, lj, lk], axis))
+                                .count();
+                        worked_out[axis][rank]
+                    }
+                    // Every cell for itself, off the field shortened to its own block.
+                    None => work_out(field_at(i, j, k), lower, axis),
+                };
                 a += n * n.transpose();
                 b += n * n.dot(&p.coords);
                 mass += p.coords;
@@ -302,6 +452,7 @@ pub fn mesh_field(
             ))
         })
         .collect();
+    drop(shared);
 
     let mut cell_vertex = vec![u32::MAX; cell_count];
     let mut positions: Vec<Point3<f64>> = Vec::new();
@@ -476,8 +627,17 @@ pub fn mesh_field(
 /// to sharpen.
 ///
 /// Regula falsi from the interpolated guess, keeping the sign change bracketed throughout, so
-/// this can only improve on the guess and never wander off the edge. Twelve iterations: enough
-/// for the pinned-then-rising shape above, where the first few only walk the bracket in.
+/// this can only improve on the guess and never wander off the edge. Twelve readings at most:
+/// enough for the pinned-then-rising shape above, where the first few only walk the bracket in.
+///
+/// **And no more of them than the answer needs.** Once two estimates in a row agree to
+/// [`SETTLED`] of the edge the search has found what it was going to find, and it stops there
+/// (ruled 2026-11-20). It used to take all twelve, every time, unless one landed on an exact
+/// nought; counted over 1.6 million crossings on four bodies, a curved surface settles in 5.35
+/// readings and a flat one in 2.2, and the point it stops at is within 3 parts in ten thousand
+/// million of the edge from where the twelfth would have left it -- less than a nanometre on a
+/// millimetre cell (`examples/kernel_audit.rs`, `crossings`). Crossings are six tenths of what
+/// the adaptive mesher's tree asks of a curved field, so this is a third of its readings.
 pub(crate) fn refine_crossing(
     field: &(dyn ScalarField + Sync),
     a: Point3<f64>,
@@ -487,9 +647,15 @@ pub(crate) fn refine_crossing(
 ) -> Point3<f64> {
     let (mut lo, mut hi) = (0.0f64, 1.0f64);
     let (mut v_lo, mut v_hi) = (va, vb);
+    // The estimate before this one. There is none before the first, which no estimate is near.
+    let mut last = f64::INFINITY;
 
     for _ in 0..12 {
         let t = lo + (hi - lo) * secant(v_lo, v_hi);
+        if (t - last).abs() <= SETTLED {
+            return a + (b - a) * t;
+        }
+        last = t;
         let v = field.distance(a + (b - a) * t);
         if v == 0.0 {
             return a + (b - a) * t;
@@ -505,6 +671,10 @@ pub(crate) fn refine_crossing(
 
     a + (b - a) * (lo + (hi - lo) * secant(v_lo, v_hi))
 }
+
+/// How nearly two estimates of a crossing in a row have to agree, as a fraction of the edge, for
+/// the search to stop: a thousand-millionth. See [`refine_crossing`].
+const SETTLED: f64 = 1e-9;
 
 /// Where a straight line from `v_lo` to `v_hi` crosses zero, as a fraction of the interval.
 fn secant(v_lo: f64, v_hi: f64) -> f64 {
@@ -586,6 +756,57 @@ mod tests {
     impl ScalarField for Sphere {
         fn distance(&self, p: Point3<f64>) -> f64 {
             p.coords.norm() - self.radius
+        }
+    }
+
+    /// **A crossing worked out once is the crossing each cell round its edge would have worked
+    /// out**, so sharing it moves no vertex and changes no triangle. Held on a ball, on a cube
+    /// whose creases lie along grid planes, on a field that fills its box to the boundary, and on
+    /// a part of several bodies, where the cells round an edge between two blocks each read the
+    /// field shortened to their own block -- the case the sharing leans on.
+    #[test]
+    fn a_crossing_worked_out_once_places_every_vertex_where_each_cell_would_have() {
+        use fieldform_scene::{Document, Graph, Node, ParamRef, Place};
+        let lit = ParamRef::Literal;
+        let doc = Document::new();
+        let mut graph = Graph::empty();
+        for n in 0..9 {
+            let (x, y) = (f64::from(n % 3) * 11.0 - 11.0, f64::from(n / 3) * 9.0 - 9.0);
+            graph.add(Node::Sphere {
+                centre: Place::At([lit(x), lit(y), lit(f64::from(n) - 4.0)]),
+                radius: lit(4.0 + f64::from(n) * 0.3),
+            });
+        }
+        graph.add(Node::Cuboid {
+            edge: Default::default(),
+            centre: Place::At([lit(0.5), lit(-0.25), lit(0.0)]),
+            size: [lit(30.0), lit(3.0), lit(12.0)],
+            turn: fieldform_scene::no_turn(),
+        });
+        let part = crate::GraphField::compile_graph(&doc, &graph, 0.01).expect("compiles");
+
+        let fields: [(&str, &(dyn ScalarField + Sync), f64, usize); 4] = [
+            ("a ball", &Sphere { radius: 10.0 }, 15.0, 40),
+            ("a cube creased along the grid", &SlabCube, 16.0, 48),
+            ("slabs to the boundary", &Slabs, 1.0, 33),
+            ("a part of ten bodies", &part, 21.0, 72),
+        ];
+        for (name, field, r, resolution) in fields {
+            let bounds = (Point3::new(-r, -r, -r), Point3::new(r, r, r));
+            let shared = mesh_field_by(field, bounds, resolution, Crossings::Shared);
+            let own = mesh_field_by(field, bounds, resolution, Crossings::EachCellItsOwn);
+            assert!(!shared.is_empty(), "{name} should mesh to something");
+            assert_eq!(shared.triangles, own.triangles, "{name}: the triangles");
+            let bits = |m: &FieldMesh| -> Vec<[u64; 6]> {
+                m.positions
+                    .iter()
+                    .zip(&m.normals)
+                    .map(|(p, n)| {
+                        [p.x.to_bits(), p.y.to_bits(), p.z.to_bits(), n.x.to_bits(), n.y.to_bits(), n.z.to_bits()]
+                    })
+                    .collect()
+            };
+            assert!(bits(&shared) == bits(&own), "{name}: a vertex or its normal moved");
         }
     }
 
@@ -917,6 +1138,24 @@ mod tests {
     /// Manifold-ness, stated as the property that actually matters downstream: every triangle
     /// edge is shared by exactly two triangles. Surface Nets gives this by construction, so a
     /// failure here means the edge-walk or the winding is wrong.
+    ///
+    /// This is the *closed* mesh invariant, and a sphere is the only surface here that is one.
+    /// A surface clipped by the sampling box is manifold with a boundary: its rim edges are
+    /// used once, deliberately, because the edge walk skips edges without four cells around
+    /// them. Pointing this test at a boundary-touching field would fail it, and the test would
+    /// be the thing that is wrong — `a_clipped_surface_is_left_open_where_it_leaves_the_box`
+    /// states the weaker property that holds for both.
+    ///
+    /// KNOWN OPEN ISSUE, deliberately not addressed: no consumer has been checked for an
+    /// assumption of watertightness. The failure mode has *moved* rather than appeared —
+    /// before the edge guards bounded all three axes, a boundary-touching field panicked in
+    /// the mesher and never reached a consumer at all, so a lattice or a plane now tessellates
+    /// and may misbehave further on instead. Two were looked at when this note was written:
+    /// measurement already declines an unbounded body rather than measuring whatever falls
+    /// inside an arbitrary box, so it is not at risk; STL export is, because the format has no
+    /// watertightness requirement of its own and will write an open sheet as a valid file that
+    /// a slicer then has to guess at. Whether that matters in practice is unmeasured, and the
+    /// honest reading of this note is that nobody has yet asked a consumer the question.
     #[test]
     fn every_interior_edge_is_shared_by_exactly_two_triangles() {
         let mesh = sphere_mesh(10.0, 20);

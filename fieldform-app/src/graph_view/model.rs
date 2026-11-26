@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use fieldform_scene::{CurveId, Family, NodeId};
+use fieldform_scene::{CombId, CurveId, Family, NodeId, ReadId};
 
 /// What a node stands for. Curves, profiles and surfaces are not graph nodes of the part but the
 /// notebook lists them as blocks, so the graph draws them as nodes too and the click that selects
@@ -28,6 +28,11 @@ pub(crate) enum Kind {
     /// A closed loop of curves, folded into one row as the notebook folds it; keyed by its first.
     Profile(CurveId),
     Surface,
+    /// A surface read -- isophotes, highlight lines, curvature colour, draft -- on the body it is
+    /// wired from: a record of the document, not a node of the part.
+    Read(ReadId),
+    /// A curvature comb on the curve, profile or body's section it is wired from.
+    Comb(CombId),
 }
 
 /// One block as the notebook reads it. The adapter in `mod.rs` fills these from the document.
@@ -43,6 +48,11 @@ pub(crate) struct Source {
     pub(crate) children: Vec<NodeId>,
     /// The variables this one reads (`Nesting::references_of`): each is a chip in the notebook.
     pub(crate) references: Vec<NodeId>,
+    /// What a row is called where the block knows the slot it fills -- a draft read's `Angle`
+    /// rather than the name of the variable in it; several slots one variable fills, all of them.
+    /// A row not named here takes the name of what feeds it, which is all a node of the part can
+    /// say: its `param_refs` carry no slot.
+    pub(crate) slots: Vec<(NodeId, String)>,
     /// Whether the block is drawn in the viewport, for the eye; `None` for a block with no eye
     /// (a ramp is a number, not a shape).
     pub(crate) eye: Option<bool>,
@@ -163,12 +173,16 @@ pub(crate) fn build(sources: &[Source]) -> GraphModel {
     let mut model = GraphModel::default();
     let mut seen: HashSet<(NodeId, NodeId, bool)> = HashSet::new();
     for s in sources {
+        let row_label = |from: NodeId, src: &Source| -> String {
+            let named: Vec<&str> = s.slots.iter().filter(|(id, _)| *id == from).map(|(_, n)| n.as_str()).collect();
+            if named.is_empty() { src.label.clone() } else { named.join(", ") }
+        };
         let mut rows: Vec<Row> = Vec::new();
         for c in &s.children {
             if let Some(src) = by_id.get(c)
                 && seen.insert((*c, s.id, true))
             {
-                rows.push(Row { from: *c, label: src.label.clone(), kind: WireKind::Owned });
+                rows.push(Row { from: *c, label: row_label(*c, src), kind: WireKind::Owned });
                 model.wires.push(Wire { from: *c, to: s.id, kind: WireKind::Owned });
             }
         }
@@ -176,7 +190,7 @@ pub(crate) fn build(sources: &[Source]) -> GraphModel {
             if let Some(src) = by_id.get(v)
                 && seen.insert((*v, s.id, false))
             {
-                rows.push(Row { from: *v, label: src.label.clone(), kind: WireKind::Chip });
+                rows.push(Row { from: *v, label: row_label(*v, src), kind: WireKind::Chip });
                 model.wires.push(Wire { from: *v, to: s.id, kind: WireKind::Chip });
             }
         }
@@ -212,6 +226,7 @@ mod tests {
             owners: vec![],
             children: vec![],
             references: vec![],
+            slots: vec![],
             eye: None,
             number: None,
             status: Status::Ok,

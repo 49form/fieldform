@@ -97,8 +97,9 @@ const BLOCK: usize = 8;
 /// either way -- and its look-ahead and settle stay about as close. Listed to twice that, a block's
 /// list answers every one of them exactly: a point whose nearest listed segment is within this of
 /// it can have no nearer unlisted one, since everything unlisted is further than this from the
-/// whole block. Beyond it the baked reading stands, a bound where nothing is drawn. The shader's
-/// `LIST_REACH` is the same number, and `cpu_march` pins the two together.
+/// whole block. Beyond it the baked reading stands, a bound where nothing is drawn. The shader
+/// is handed the reach this makes, per bake, rather than a copy of the number, and `cpu_march`
+/// pins the line that reads it.
 pub const LIST_REACH: f64 = 4.0;
 
 /// No fine data for this block; read the coarse level instead.
@@ -130,10 +131,11 @@ pub struct BakedProfile {
     /// a bake of anything that is not an outline, such as a wall's folded distance.
     segs: Vec<u32>,
     seglist: Vec<u32>,
-    /// How far from its block a segment is listed: [`LIST_REACH`] margins, which is what the
-    /// shader reads to, and as far again as the bake is read off its outline -- a drafted wall
-    /// or a fillet asks for contours millimetres away, and an exact read on this side has to
-    /// reach them. A longer list is still a right one for the shader, which stops at its own.
+    /// How far from its block a segment is listed: [`LIST_REACH`] margins, and as far again as
+    /// the bake is read off its outline -- a drafted wall or a fillet asks for contours
+    /// millimetres away, and an exact read has to reach them. The shader reads to the same
+    /// distance ([`ShaderBake::list_reach`]): it stopped at the four margins alone once, and a
+    /// still then drew a drafted wall from the grid, a margin proud of the field read here.
     list_reach: f64,
     /// Whether the outline turns anticlockwise, which is what the exact read's sign is taken from.
     ccw: bool,
@@ -195,21 +197,47 @@ impl Bakes for crate::Wall {
 
 /// A baked profile laid out for a shader, which cannot follow a structure of its own.
 pub struct ShaderBake<'a> {
+    /// The grid's lower corner in the profile's own plane, in millimetres.
     pub lo: Point2<f64>,
+    /// The spacing between fine samples, in millimetres; a block is `block` of these across.
     pub cell: f64,
+    /// Fine samples across, counting both edges: `blocks_wide · block + 1`.
     pub wide: usize,
+    /// Fine samples up, counting both edges: `blocks_high · block + 1`.
     pub high: usize,
+    /// Fine cells along the edge of one block.
     pub block: usize,
+    /// Blocks across the grid.
     pub blocks_wide: usize,
+    /// Blocks up the grid.
     pub blocks_high: usize,
+    /// The margin a fine reading is lowered by, in millimetres: the bake's accuracy near the
+    /// surface.
     pub margin: f64,
+    /// The coarse level's wider margin, in millimetres, taken toward nought off whichever sign
+    /// the reading has.
     pub coarse_margin: f64,
+    /// One signed sample at every block corner, in millimetres before its margin, row by row:
+    /// `(blocks_wide + 1) · (blocks_high + 1)` of them.
     pub coarse: &'a [f32],
+    /// One entry per block, row by row: where its samples start in `fine`, or `u32::MAX` for a
+    /// block the surface does not pass through, which reads `coarse` instead.
     pub page: &'a [u32],
+    /// `(block + 1)²` signed samples per stored block, row by row within it and the blocks end
+    /// to end, in millimetres before their margin.
     pub fine: &'a [f32],
     /// Per block cell, (start, count) into `seglist`; see `BakedProfile::index_segments`.
     pub segs: &'a [u32],
+    /// The segment lists `segs` points into, end to end: each entry is the index `i` of the
+    /// outline segment from point `i` to point `i + 1`, wrapping at the end. Empty for a bake
+    /// of something that is not an outline.
     pub seglist: &'a [u32],
+    /// How far from a block its segments are listed, in millimetres: an exact read answers
+    /// within this of the outline and nowhere else. The shader reads the same number, so a
+    /// still finishes on a drafted wall's own contour as the field on this side does.
+    pub list_reach: f64,
+    /// Whether the outline turns anticlockwise, which is what the exact read's sign is taken
+    /// from.
     pub ccw: bool,
 }
 
@@ -556,6 +584,7 @@ impl BakedProfile {
             fine: &self.fine,
             segs: &self.segs,
             seglist: &self.seglist,
+            list_reach: self.list_reach,
             ccw: self.ccw,
         }
     }
@@ -656,6 +685,153 @@ impl BakedProfile {
             here + self.coarse_margin
         } else {
             here - self.coarse_margin
+        }
+    }
+}
+
+
+/// A grid laid out and its band chosen, before the expensive part.
+///
+/// Separate from filling it because the choice of how fine to be depends on how many blocks the
+/// band comes to, and that is only known once the coarse level has been walked. Walking the
+/// coarse level is one sample per block corner; filling the fine level is eighty-one per block,
+/// so trying a layout costs a small fraction of committing to it.
+struct Plan {
+    lo: Point2<f64>,
+    cell: f64,
+    wide: usize,
+    high: usize,
+    blocks_wide: usize,
+    blocks_high: usize,
+    coarse: Vec<f32>,
+    page: Vec<u32>,
+    kept: Vec<usize>,
+    margin: f64,
+    coarse_margin: f64,
+}
+
+impl Plan {
+    fn lay_out(
+        bounds: (Point2<f64>, Point2<f64>),
+        distance: &(impl Fn(Point2<f64>) -> f64 + Sync),
+        cells: usize,
+        reads: (f64, f64),
+    ) -> Self {
+        let (lo, hi) = bounds;
+        let span = (hi - lo).max().max(1e-6);
+        let pad = bake_padding(span, reads);
+        // The same rounding the padding used, so the band and the box it sits in are laid out
+        // from one number rather than two that agree until they do not.
+        let (want_lo, want_hi) = band_range(span, reads);
+        let lo = Point2::new(lo.x - pad, lo.y - pad);
+        let hi = Point2::new(hi.x + pad, hi.y + pad);
+
+        let cells = cells.max(2);
+        let cell = ((hi - lo).max()) / cells as f64;
+        let blocks_wide = (((hi.x - lo.x) / cell).ceil() as usize).div_ceil(BLOCK).max(1);
+        let blocks_high = (((hi.y - lo.y) / cell).ceil() as usize).div_ceil(BLOCK).max(1);
+        let wide = blocks_wide * BLOCK + 1;
+        let high = blocks_high * BLOCK + 1;
+
+        let at = |i: usize, j: usize| Point2::new(lo.x + i as f64 * cell, lo.y + j as f64 * cell);
+
+        // The coarse level first: one sample per block corner, over the whole box.
+        //
+        // **In parallel, because every sample is an independent walk of the boundary** and the
+        // walk is linear in the segment count -- so a tessellated curve makes this the whole
+        // cost of a bake. Measured on a 500-segment loop at the finest display setting: 2445 ms
+        // in one thread. Nothing here reads another sample, so there is no order to keep.
+        let across = blocks_wide + 1;
+        let mut coarse = vec![0.0f32; across * (blocks_high + 1)];
+        coarse.par_iter_mut().enumerate().for_each(|(k, v)| {
+            *v = distance(at((k % across) * BLOCK, (k / across) * BLOCK)) as f32;
+        });
+
+        let margin = cell * std::f64::consts::SQRT_2 * 0.5;
+        let coarse_margin = margin * BLOCK as f64;
+
+        // Then the fine level, only where a contour the caller reads can pass. A block's own
+        // corners settle that exactly: every point in a block is within one diagonal of a
+        // corner, so a block whose values all sit a diagonal clear of the wanted range cannot
+        // contain any of it. Tight rather than generous, and it can be, because these samples
+        // are the boundary walked exactly -- `coarse_margin` is what interpolating *between*
+        // them costs at read time and has no business in this test. Adding it here made the
+        // band two-thirds of the box.
+        let reach = (BLOCK as f64 * cell) * std::f64::consts::SQRT_2;
+        let per_block = (BLOCK + 1) * (BLOCK + 1);
+        let mut page = vec![NO_BLOCK; blocks_wide * blocks_high];
+        let mut kept: Vec<usize> = Vec::new();
+        for bj in 0..blocks_high {
+            for bi in 0..blocks_wide {
+                let corners = [
+                    coarse[bj * across + bi] as f64,
+                    coarse[bj * across + bi + 1] as f64,
+                    coarse[(bj + 1) * across + bi] as f64,
+                    coarse[(bj + 1) * across + bi + 1] as f64,
+                ];
+                let low = corners.iter().fold(f64::INFINITY, |a, v| a.min(*v));
+                let high = corners.iter().fold(f64::NEG_INFINITY, |a, v| a.max(*v));
+                if low - reach > want_hi || high + reach < want_lo {
+                    continue;
+                }
+                page[bj * blocks_wide + bi] = (kept.len() * per_block) as u32;
+                kept.push(bj * blocks_wide + bi);
+            }
+        }
+
+        Self {
+            lo,
+            cell,
+            wide,
+            high,
+            blocks_wide,
+            blocks_high,
+            coarse,
+            page,
+            kept,
+            margin,
+            coarse_margin,
+        }
+    }
+
+    fn fill(self, distance: &(impl Fn(Point2<f64>) -> f64 + Sync)) -> BakedProfile {
+        let stride = BLOCK + 1;
+        let per_block = stride * stride;
+        let at = |i: usize, j: usize| {
+            Point2::new(self.lo.x + i as f64 * self.cell, self.lo.y + j as f64 * self.cell)
+        };
+        // One sample past the block's own edge in each direction, so interpolating inside a
+        // block never has to reach into the next one.
+        let mut fine = vec![0.0f32; self.kept.len() * per_block];
+        let blocks_wide = self.blocks_wide;
+        fine.par_chunks_mut(per_block).zip(self.kept.par_iter()).for_each(
+            |(block, at_block)| {
+                let (bi, bj) = (at_block % blocks_wide, at_block / blocks_wide);
+                for j in 0..=BLOCK {
+                    for i in 0..=BLOCK {
+                        block[j * stride + i] =
+                            distance(at(bi * BLOCK + i, bj * BLOCK + j)) as f32;
+                    }
+                }
+            },
+        );
+
+        BakedProfile {
+            lo: self.lo,
+            cell: self.cell,
+            wide: self.wide,
+            high: self.high,
+            blocks_wide: self.blocks_wide,
+            blocks_high: self.blocks_high,
+            coarse: self.coarse,
+            page: self.page,
+            fine,
+            segs: Vec::new(),
+            seglist: Vec::new(),
+            list_reach: 0.0,
+            ccw: true,
+            margin: self.margin,
+            coarse_margin: self.coarse_margin,
         }
     }
 }
@@ -873,151 +1049,5 @@ mod tests {
             stored * 5 < total,
             "stored {stored} blocks of {total}: the band is not a band",
         );
-    }
-}
-
-/// A grid laid out and its band chosen, before the expensive part.
-///
-/// Separate from filling it because the choice of how fine to be depends on how many blocks the
-/// band comes to, and that is only known once the coarse level has been walked. Walking the
-/// coarse level is one sample per block corner; filling the fine level is eighty-one per block,
-/// so trying a layout costs a small fraction of committing to it.
-struct Plan {
-    lo: Point2<f64>,
-    cell: f64,
-    wide: usize,
-    high: usize,
-    blocks_wide: usize,
-    blocks_high: usize,
-    coarse: Vec<f32>,
-    page: Vec<u32>,
-    kept: Vec<usize>,
-    margin: f64,
-    coarse_margin: f64,
-}
-
-impl Plan {
-    fn lay_out(
-        bounds: (Point2<f64>, Point2<f64>),
-        distance: &(impl Fn(Point2<f64>) -> f64 + Sync),
-        cells: usize,
-        reads: (f64, f64),
-    ) -> Self {
-        let (lo, hi) = bounds;
-        let span = (hi - lo).max().max(1e-6);
-        let pad = bake_padding(span, reads);
-        // The same rounding the padding used, so the band and the box it sits in are laid out
-        // from one number rather than two that agree until they do not.
-        let (want_lo, want_hi) = band_range(span, reads);
-        let lo = Point2::new(lo.x - pad, lo.y - pad);
-        let hi = Point2::new(hi.x + pad, hi.y + pad);
-
-        let cells = cells.max(2);
-        let cell = ((hi - lo).max()) / cells as f64;
-        let blocks_wide = (((hi.x - lo.x) / cell).ceil() as usize).div_ceil(BLOCK).max(1);
-        let blocks_high = (((hi.y - lo.y) / cell).ceil() as usize).div_ceil(BLOCK).max(1);
-        let wide = blocks_wide * BLOCK + 1;
-        let high = blocks_high * BLOCK + 1;
-
-        let at = |i: usize, j: usize| Point2::new(lo.x + i as f64 * cell, lo.y + j as f64 * cell);
-
-        // The coarse level first: one sample per block corner, over the whole box.
-        //
-        // **In parallel, because every sample is an independent walk of the boundary** and the
-        // walk is linear in the segment count -- so a tessellated curve makes this the whole
-        // cost of a bake. Measured on a 500-segment loop at the finest display setting: 2445 ms
-        // in one thread. Nothing here reads another sample, so there is no order to keep.
-        let across = blocks_wide + 1;
-        let mut coarse = vec![0.0f32; across * (blocks_high + 1)];
-        coarse.par_iter_mut().enumerate().for_each(|(k, v)| {
-            *v = distance(at((k % across) * BLOCK, (k / across) * BLOCK)) as f32;
-        });
-
-        let margin = cell * std::f64::consts::SQRT_2 * 0.5;
-        let coarse_margin = margin * BLOCK as f64;
-
-        // Then the fine level, only where a contour the caller reads can pass. A block's own
-        // corners settle that exactly: every point in a block is within one diagonal of a
-        // corner, so a block whose values all sit a diagonal clear of the wanted range cannot
-        // contain any of it. Tight rather than generous, and it can be, because these samples
-        // are the boundary walked exactly -- `coarse_margin` is what interpolating *between*
-        // them costs at read time and has no business in this test. Adding it here made the
-        // band two-thirds of the box.
-        let reach = (BLOCK as f64 * cell) * std::f64::consts::SQRT_2;
-        let per_block = (BLOCK + 1) * (BLOCK + 1);
-        let mut page = vec![NO_BLOCK; blocks_wide * blocks_high];
-        let mut kept: Vec<usize> = Vec::new();
-        for bj in 0..blocks_high {
-            for bi in 0..blocks_wide {
-                let corners = [
-                    coarse[bj * across + bi] as f64,
-                    coarse[bj * across + bi + 1] as f64,
-                    coarse[(bj + 1) * across + bi] as f64,
-                    coarse[(bj + 1) * across + bi + 1] as f64,
-                ];
-                let low = corners.iter().fold(f64::INFINITY, |a, v| a.min(*v));
-                let high = corners.iter().fold(f64::NEG_INFINITY, |a, v| a.max(*v));
-                if low - reach > want_hi || high + reach < want_lo {
-                    continue;
-                }
-                page[bj * blocks_wide + bi] = (kept.len() * per_block) as u32;
-                kept.push(bj * blocks_wide + bi);
-            }
-        }
-
-        Self {
-            lo,
-            cell,
-            wide,
-            high,
-            blocks_wide,
-            blocks_high,
-            coarse,
-            page,
-            kept,
-            margin,
-            coarse_margin,
-        }
-    }
-
-    fn fill(self, distance: &(impl Fn(Point2<f64>) -> f64 + Sync)) -> BakedProfile {
-        let stride = BLOCK + 1;
-        let per_block = stride * stride;
-        let at = |i: usize, j: usize| {
-            Point2::new(self.lo.x + i as f64 * self.cell, self.lo.y + j as f64 * self.cell)
-        };
-        // One sample past the block's own edge in each direction, so interpolating inside a
-        // block never has to reach into the next one.
-        let mut fine = vec![0.0f32; self.kept.len() * per_block];
-        let blocks_wide = self.blocks_wide;
-        fine.par_chunks_mut(per_block).zip(self.kept.par_iter()).for_each(
-            |(block, at_block)| {
-                let (bi, bj) = (at_block % blocks_wide, at_block / blocks_wide);
-                for j in 0..=BLOCK {
-                    for i in 0..=BLOCK {
-                        block[j * stride + i] =
-                            distance(at(bi * BLOCK + i, bj * BLOCK + j)) as f32;
-                    }
-                }
-            },
-        );
-
-        BakedProfile {
-            lo: self.lo,
-            cell: self.cell,
-            wide: self.wide,
-            high: self.high,
-            blocks_wide: self.blocks_wide,
-            blocks_high: self.blocks_high,
-            coarse: self.coarse,
-            page: self.page,
-            fine,
-            segs: Vec::new(),
-            seglist: Vec::new(),
-            list_reach: 0.0,
-            ccw: true,
-            margin: self.margin,
-            coarse_margin: self.coarse_margin,
-        }
     }
 }

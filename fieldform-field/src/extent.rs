@@ -40,7 +40,12 @@ pub enum Extent {
     ///
     /// Enclosing rather than tight: a rotated box is not axis-aligned, and a conservative
     /// answer costs bake resolution where an optimistic one clips the model.
-    Bounded { lo: Point3<f64>, hi: Point3<f64> },
+    Bounded {
+        /// The box's least corner, millimetres.
+        lo: Point3<f64>,
+        /// The box's greatest corner, millimetres.
+        hi: Point3<f64>,
+    },
     /// The surface is not confined to any box — a half-space, or anything built on one.
     Unbounded,
 }
@@ -84,6 +89,7 @@ impl Extent {
         }
     }
 
+    /// Whether the surface is confined to no box at all — `false` for an empty extent too.
     pub fn is_unbounded(self) -> bool {
         matches!(self, Extent::Unbounded)
     }

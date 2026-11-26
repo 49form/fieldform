@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The notebook drawn as a graph (`notebook-graph-view-spec.md`, V1: look, don't touch).
+//! The notebook drawn as a graph (the notebook graph view spec, V1: look, don't touch).
 //!
 //! **One document, two views.** Nothing here owns part of the model. [`sources`] reads the same
 //! `Nesting` the block list is drawn from, [`model::build`] turns it into nodes and wires, and
@@ -41,6 +41,16 @@ pub(crate) fn number_id(p: ParamId) -> NodeId {
 /// The id a curve stands under among the blocks, made the way [`number_id`] is and for the same
 /// reason: it is never handed to anything that selects a block.
 pub(crate) fn curve_id(c: CurveId) -> NodeId {
+    NodeId::from_hex(&format!("{:016x}", c.raw())).expect("sixteen hex digits")
+}
+
+/// The id a surface read stands under among the blocks, made as [`number_id`] is.
+pub(crate) fn read_id(r: fieldform_scene::ReadId) -> NodeId {
+    NodeId::from_hex(&format!("{:016x}", r.raw())).expect("sixteen hex digits")
+}
+
+/// The id a curvature comb stands under among the blocks, made as [`number_id`] is.
+pub(crate) fn comb_id(c: fieldform_scene::CombId) -> NodeId {
     NodeId::from_hex(&format!("{:016x}", c.raw())).expect("sixteen hex digits")
 }
 
@@ -103,6 +113,185 @@ pub(crate) fn parameter_status(doc: &Document, id: fieldform_scene::ParamId) -> 
     }
 }
 
+/// What each thing a block reads is called in it, by the id that fills it: the name of the field
+/// it fills, read off the block's own written form -- whose names are the console's keys -- so a
+/// row says `Radius` rather than the name of the variable in it (the owner, 2026-11-22).
+///
+/// `centre` written as three numbers is `Centre X`, `Centre Y` and `Centre Z`, and a variable in
+/// all three is `Centre`; an operand in a list is `Input 2`; the variant a frame or a pair of ends
+/// is written in is left out, so a frame's origin is `Origin X` and the frame taken from a block is
+/// `Frame`. Keyed by the id's own text, which is the same for a block, a named number and a curve
+/// as for the node the graph draws it under.
+pub(crate) fn slot_labels(node: &Node) -> HashMap<String, Vec<String>> {
+    enum Step {
+        Key(String),
+        /// A place in a list, and whether the list is three numbers -- an axis -- or a list of things.
+        Index(usize, bool),
+    }
+    fn is_number(v: &serde_json::Value) -> bool {
+        v.as_object().is_some_and(|o| {
+            o.len() == 1 && o.keys().all(|k| matches!(k.as_str(), "literal" | "named" | "field"))
+        })
+    }
+    fn is_id(s: &str) -> bool {
+        s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+    fn words(k: &str) -> String {
+        k.replace('_', " ")
+    }
+    fn label(path: &[Step]) -> String {
+        let wrapper = |i: usize| matches!(path.get(i), Some(Step::Key(k)) if k == "frame" || k == "ends");
+        let mut out: Vec<String> = Vec::new();
+        for (i, step) in path.iter().enumerate() {
+            match step {
+                // A number's own form, not a field of the block.
+                Step::Key(k) if matches!(k.as_str(), "named" | "field" | "literal") => {}
+                // A frame or a pair of ends, and the variant it is written in: their fields are
+                // the block's, as the console reads them.
+                Step::Key(_) if wrapper(i) || (i > 0 && wrapper(i - 1)) => {}
+                Step::Key(k) => {
+                    let listed = matches!(path.get(i + 1), Some(Step::Index(_, false)));
+                    let name = if listed && k.len() > 1 { k.strip_suffix('s').unwrap_or(k) } else { k.as_str() };
+                    out.push(words(name));
+                }
+                Step::Index(n, true) => out.push(["X", "Y", "Z"][(*n).min(2)].to_string()),
+                Step::Index(n, false) => out.push((n + 1).to_string()),
+            }
+        }
+        // The frame taken from another block is the frame itself.
+        if out.is_empty() || out == ["node"] {
+            out = match path.first() {
+                Some(Step::Key(k)) => vec![words(k)],
+                _ => vec!["input".to_string()],
+            };
+        }
+        let text = out.join(" ");
+        let mut chars = text.chars();
+        match chars.next() {
+            Some(first) => first.to_uppercase().chain(chars).collect(),
+            None => text,
+        }
+    }
+    fn walk(value: &serde_json::Value, path: &mut Vec<Step>, out: &mut HashMap<String, Vec<String>>) {
+        match value {
+            serde_json::Value::String(s) if is_id(s) && !path.is_empty() => {
+                let name = label(path);
+                let names = out.entry(s.clone()).or_default();
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (k, v) in map {
+                    if k == "kind" {
+                        continue;
+                    }
+                    path.push(Step::Key(k.clone()));
+                    walk(v, path, out);
+                    path.pop();
+                }
+            }
+            serde_json::Value::Array(items) => {
+                let axis = items.len() == 3 && items.iter().all(is_number);
+                for (i, v) in items.iter().enumerate() {
+                    path.push(Step::Index(i, axis));
+                    walk(v, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = HashMap::new();
+    if let Ok(value) = serde_json::to_value(node) {
+        walk(&value, &mut Vec::new(), &mut out);
+    }
+    // One variable in all three numbers of a point or a size is that point or size.
+    for names in out.values_mut() {
+        let mut whole: Vec<String> = Vec::new();
+        for name in names.iter() {
+            if let Some(stem) = name.strip_suffix(" X")
+                && names.contains(&format!("{stem} Y"))
+                && names.contains(&format!("{stem} Z"))
+            {
+                whole.push(stem.to_string());
+            }
+        }
+        if !whole.is_empty() {
+            names.retain(|n| {
+                !whole.iter().any(|w| [" X", " Y", " Z"].iter().any(|a| *n == format!("{w}{a}")))
+            });
+            names.extend(whole);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+    use fieldform_scene::{Fillet, Place};
+
+    /// **Every block, every id in it named by a field and never by itself**: over a sample of every
+    /// kind with every field set, each block, curve and surface a block reads is called by a word,
+    /// and no row carries a number's own form (`literal`, `named`).
+    #[test]
+    fn everything_a_block_reads_is_called_by_the_field_it_fills() {
+        for node in crate::console_keys::tests::samples() {
+            let labels = slot_labels(&node);
+            let mut ids: Vec<String> = node.inputs().iter().map(|i| i.to_string()).collect();
+            ids.extend(node.curves().iter().map(|c| c.to_string()));
+            for id in ids {
+                let names = labels.get(&id).unwrap_or_else(|| panic!("{node:?}: {id} has no slot name"));
+                for name in names {
+                    assert!(!name.is_empty() && name.chars().next().is_some_and(char::is_uppercase), "{name:?}");
+                    assert!(!name.contains("literal") && !name.contains("named") && !name.contains(&id), "{name:?}");
+                }
+            }
+        }
+    }
+
+    /// The words a person reads: a radius is `Radius`, a size held by one variable `Size`, one axis
+    /// of it `Size Y`, a frame's origin `Origin X`, a list operand `Input 2`, a blend's two `A` and
+    /// `B`, and a curve the field it fills.
+    #[test]
+    fn a_row_is_called_what_its_field_is_called() {
+        let p = ParamId::new();
+        let q = ParamId::new();
+        let named = ParamRef::Named;
+        let lit = ParamRef::Literal;
+        let at = |of: &HashMap<String, Vec<String>>, id: String| of.get(&id).cloned().unwrap_or_default();
+
+        let sphere = Node::Sphere { centre: Place::At([lit(0.0); 3]), radius: named(p) };
+        assert_eq!(at(&slot_labels(&sphere), p.to_string()), vec!["Radius"]);
+
+        let block = Node::Cuboid {
+            centre: Place::At([lit(0.0), named(q), lit(0.0)]),
+            size: [named(p); 3],
+            turn: fieldform_scene::no_turn(),
+            edge: Fillet::default(),
+        };
+        let labels = slot_labels(&block);
+        assert_eq!(at(&labels, p.to_string()), vec!["Size"]);
+        assert_eq!(at(&labels, q.to_string()), vec!["Centre Y"]);
+
+        let (a, b) = (NodeId::new(), NodeId::new());
+        let union = Node::Boolean { op: fieldform_scene::BooleanOp::Union, inputs: vec![a.into(), b.into()] };
+        let labels = slot_labels(&union);
+        assert_eq!((at(&labels, a.to_string()), at(&labels, b.to_string())), (vec!["Input 1".to_string()], vec!["Input 2".to_string()]));
+
+        let twist = Node::Twist {
+            input: a.into(),
+            frame: fieldform_scene::Frame::At { origin: [named(p), lit(0.0), lit(0.0)], axis: [lit(0.0), lit(0.0), lit(1.0)] },
+            degrees_per_mm: named(q),
+        };
+        let labels = slot_labels(&twist);
+        assert_eq!(at(&labels, a.to_string()), vec!["Input"]);
+        assert_eq!(at(&labels, p.to_string()), vec!["Origin X"]);
+        assert_eq!(at(&labels, q.to_string()), vec!["Degrees per mm"]);
+    }
+}
+
 /// The notebook's rows as the graph reads them: one [`Source`] per node of the part, in row order.
 pub(crate) fn sources(
     doc: &Document,
@@ -127,6 +316,7 @@ pub(crate) fn sources(
             owners: Vec::new(),
             children: Vec::new(),
             references: Vec::new(),
+            slots: Vec::new(),
             eye: None,
             kind: Kind::Number,
             number: Some(Number {
@@ -157,6 +347,7 @@ pub(crate) fn sources(
             owners: nesting.curve_owners_of(c).to_vec(),
             children: Vec::new(),
             references: Vec::new(),
+            slots: Vec::new(),
             eye: None,
             number: None,
             status: Status::Ok,
@@ -172,6 +363,7 @@ pub(crate) fn sources(
             owners: Vec::new(),
             children: Vec::new(),
             references: Vec::new(),
+            slots: Vec::new(),
             eye: None,
             number: None,
             status: Status::Ok,
@@ -183,6 +375,7 @@ pub(crate) fn sources(
         .iter()
         .filter_map(|&id| {
             let node = graph.node(id)?;
+            let named = slot_labels(node);
             let mut children: Vec<NodeId> = Vec::new();
             for input in node.inputs() {
                 if nesting.owners_of(input).contains(&id) && !children.contains(&input) {
@@ -197,6 +390,19 @@ pub(crate) fn sources(
                     BlockKey::Curve(_) => None,
                 })
                 .collect();
+            // What each row is called, by the field it fills. A curve read through the loop it is
+            // folded into names the loop's row with its own field.
+            let mut slots: Vec<(NodeId, String)> = Vec::new();
+            let mut name_row = |row: NodeId, filled_by: String| {
+                for name in named.get(&filled_by).into_iter().flatten() {
+                    if !slots.iter().any(|(r, n)| *r == row && n == name) {
+                        slots.push((row, name.clone()));
+                    }
+                }
+            };
+            for input in node.inputs() {
+                name_row(input, input.to_string());
+            }
             // The curves it reads: nested in it when it is the only reader, a wire from the curve's
             // own node when the curve is a variable, exactly as the block's other inputs are. A
             // member of a folded loop is read through the node that heads the loop.
@@ -206,6 +412,7 @@ pub(crate) fn sources(
                     _ => c,
                 };
                 let target = curve_id(at);
+                name_row(target, c.to_string());
                 if nesting.curve_owners_of(c).contains(&id) {
                     if !children.contains(&target) {
                         children.push(target);
@@ -220,13 +427,18 @@ pub(crate) fn sources(
             {
                 references.push(surface_id(*surface));
             }
+            if let Node::Lattice { map: CellMap::Conformal { surface, .. }, .. } = node {
+                name_row(surface_id(*surface), surface.to_string());
+            }
             // The named numbers this block's own fields read.
             for r in node.param_refs() {
                 if let ParamRef::Named(p) = r
                     && doc.parameters.contains_key(p)
-                    && !references.contains(&number_id(*p))
                 {
-                    references.push(number_id(*p));
+                    if !references.contains(&number_id(*p)) {
+                        references.push(number_id(*p));
+                    }
+                    name_row(number_id(*p), p.to_string());
                 }
             }
             Some(Source {
@@ -236,6 +448,7 @@ pub(crate) fn sources(
                 owners: nesting.owners_of(id).to_vec(),
                 children,
                 references,
+                slots,
                 eye: eye(id),
                 number: None,
                 kind: Kind::Block,
@@ -253,6 +466,10 @@ pub(crate) struct Outcome {
     pub(crate) clicked: Option<NodeId>,
     /// A curve's node (or a loop's) was clicked: select it, as its row does.
     pub(crate) clicked_curve: Option<CurveId>,
+    /// A read's or a comb's node was clicked: select it, as its row does.
+    pub(crate) clicked_record: Option<crate::outputs::BlockRef>,
+    /// A read's or a comb's node was double-clicked: select it and show it in the notebook.
+    pub(crate) open_record: Option<crate::outputs::BlockRef>,
     /// A node was double-clicked: V1's "show in notebook".
     pub(crate) open_in_notebook: Option<NodeId>,
     /// An eye was clicked: the application turns that block's visibility over, as its row's eye does.
@@ -544,11 +761,18 @@ impl GraphView {
                 match n.kind {
                     Kind::Block => out.clicked = Some(n.id),
                     Kind::Curve(c) | Kind::Profile(c) => out.clicked_curve = Some(c),
+                    Kind::Read(r) => out.clicked_record = Some(crate::outputs::BlockRef::Read(r)),
+                    Kind::Comb(c) => out.clicked_record = Some(crate::outputs::BlockRef::Comb(c)),
                     Kind::Number | Kind::Surface => {}
                 }
             }
-            if response.double_clicked() && n.kind == Kind::Block {
-                out.open_in_notebook = Some(n.id);
+            if response.double_clicked() {
+                match n.kind {
+                    Kind::Block => out.open_in_notebook = Some(n.id),
+                    Kind::Read(r) => out.open_record = Some(crate::outputs::BlockRef::Read(r)),
+                    Kind::Comb(c) => out.open_record = Some(crate::outputs::BlockRef::Comb(c)),
+                    _ => {}
+                }
             }
 
             let picked = selected == Some(n.id);

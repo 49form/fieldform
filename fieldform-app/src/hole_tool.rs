@@ -90,7 +90,20 @@ impl App {
                 return;
             }
         };
+        let named = |key: &str| args.get(key).map(|v| v.text().trim().to_string()).filter(|s| !s.is_empty());
+        let (name, into) = (named("name"), named("into"));
         let mut graph = self.part_graph().clone();
+        // `into=` names a difference the line makes; a body that is one already takes the hole as
+        // one more cutter, and keeps the name it has. Refused before anything is made, so a
+        // script that meant a new body is told rather than given a different one.
+        if into.is_some() && is_difference(&graph, target) {
+            self.warn(format!(
+                "{} is already a difference, so the hole joins it: `into=` names the difference a hole \
+                 makes when it wraps a body that is not one. Leave `into=` out, or rename it",
+                self.body_label(target)
+            ));
+            return;
+        }
         let hole = graph.add(node);
         let body = wire_hole(&mut graph, target, hole);
         if let Some(why) = self.refuse_reason(&graph) {
@@ -99,12 +112,31 @@ impl App {
         }
         self.set_part_graph(graph);
         self.clear_hidden(target);
+        // The line's own name is the hole's, and `into=` the difference's: both before the
+        // selection moves, so neither lands on the wrong block.
+        if let Some(name) = name {
+            self.set_body_name(hole, &name);
+        }
+        if let Some(into) = into
+            && body != target
+        {
+            self.set_body_name(body, &into);
+        }
         self.select_body(Some(body));
         self.mark_changed();
         self.view.mode = ViewMode::Field;
         self.rebuild_render_resources();
-        self.say(format!("Cut a hole in {}", self.body_label(body)));
+        let what = self.body_name(hole).map(|n| format!("\u{201c}{n}\u{201d}")).unwrap_or_else(|| "a hole".to_string());
+        self.say(format!("Cut {what} in {}", self.body_label(body)));
     }
+}
+
+/// Whether `id` is a difference, hard or rounded: the body a hole joins rather than wraps.
+fn is_difference(graph: &Graph, id: NodeId) -> bool {
+    matches!(
+        graph.node(id),
+        Some(Node::Boolean { op: BooleanOp::Difference, .. } | Node::Blend { op: BooleanOp::Difference, .. })
+    )
 }
 
 /// Subtracts `hole` from `target` and answers the body that is the result: `target` itself when

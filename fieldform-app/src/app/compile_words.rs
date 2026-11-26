@@ -61,7 +61,7 @@ impl App {
             // **The other answer to a loop that does not close**, said beside the first. Until
             // a block could be built on a wall, joining the ends was the only way on; now
             // giving the curve a thickness is one too, and it is a checkbox on the block the
-            // refusal is about (`outline-wall-spec.md` §6).
+            // refusal is about (the outline wall spec §6).
             fieldform_field::CompileError::BadLoop(
                 _,
                 fieldform_field::LoopError::NotClosed { .. },

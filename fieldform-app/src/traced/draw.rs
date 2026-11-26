@@ -71,7 +71,7 @@ impl TracedView {
             // dearer to fill and a good deal better to march (`SKIP_CELLS_SETTLED`), and it is
             // kept for as long as the field stands -- an orbit afterwards marches it, since the
             // camera is not something a grid depends on.
-            let rested = self.view_changed_at.map_or(true, |t| t.elapsed() >= SETTLE_AFTER);
+            let rested = self.view_changed_at.is_none_or(|t| t.elapsed() >= SETTLE_AFTER);
             let cells = if rested { SKIP_CELLS_SETTLED } else { SKIP_CELLS };
             let current = self.skip_key.as_ref().is_some_and(|(id, seen, at, had)| {
                 *id == renderer.identity() && *seen == values && *at == cube && *had >= cells
@@ -129,7 +129,7 @@ impl TracedView {
             // clocked down. So the clocks are brought up while the hand is still travelling.
             // See `CLOCKS_HOLD` for what was measured and what this does not do.
             let now = Instant::now();
-            let cold = self.last_gpu_work.map_or(true, |t| now.duration_since(t) >= CLOCKS_HOLD);
+            let cold = self.last_gpu_work.is_none_or(|t| now.duration_since(t) >= CLOCKS_HOLD);
             let stirring =
                 ui.rect_contains_pointer(rect) && ui.ctx().input(|i| i.pointer.is_moving());
             // What a draft of this view is expected to cost with the clocks up. A view whose
@@ -225,10 +225,12 @@ impl TracedView {
         // reflections turn as you orbit, which is what makes a polished surface read as one.
         let mut look = offscreen::frame_look(&snapshot, &camera);
         look.selected = view.selected;
-        look.draft = view.draft;
         // Two screen pixels wide whatever the frame's scale: a 720-pixel drag frame shown
         // three times enlarged wants one texel, a full-size still wants two.
         look.outline_radius = (2.0 * shrink).round().clamp(1.0, 3.0) as u32;
+        // The same rule for a painted line, unrounded: its coverage is computed, so a drag
+        // frame's half-texel line is a faint one rather than none.
+        look.line_width = fieldform_gpu::Paint::SCREEN_WIDTH * shrink;
         let accumulated = if still { self.accumulated } else { 0 };
         if still {
             offscreen::still_frame(&mut camera, &look, &snapshot, accumulated);

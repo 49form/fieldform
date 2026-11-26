@@ -209,7 +209,7 @@
     }
 
     /// **A chamfer's second leg is one slot after the first in both passes, and scales the
-    /// operands the way the field does** (`round-chamfer-spec.md` §9.2): on a blend the join
+    /// operands the way the field does** (the round chamfer spec §9.2): on a blend the join
     /// reads `min` of the two legs over operands scaled by it, and on a rim the leg rides in the
     /// vector's exponent slot, negated, which `rim_shape` in the prelude reads back.
     #[test]
@@ -372,7 +372,7 @@
     /// **The normal fold keeps the hit body's seam scale and no other's.** Each body's normal
     /// starts from one, and only the body the fold takes hands its scale on, so a fillet in a
     /// body the ray passed over cannot brighten a pixel on a plain face of the body it hit
-    /// (`seam_scale` in the prelude, `round-chamfer-spec.md` §4.4).
+    /// (`seam_scale` in the prelude, the round chamfer spec §4.4).
     #[test]
     fn the_normal_fold_keeps_the_hit_bodys_seam_scale() {
         let lit = ParamRef::Literal;
@@ -412,7 +412,7 @@
     }
 
     /// **A varying fillet radius divides by the number the field divides by**, and reaches the
-    /// buffer as a divisor and not as a slot (`round-chamfer-spec.md` §9.1). The pipe's test
+    /// buffer as a divisor and not as a slot (the round chamfer spec §9.1). The pipe's test
     /// below, for the pipe's reason: the two paths lower the radius separately and the divisor
     /// is the one thing that can silently differ.
     #[test]
@@ -965,7 +965,7 @@
             graph.add(Node::Twist {
                 input: bar.into(),
                 degrees_per_mm: lit(rate),
-                frame: frame.clone(),
+                frame,
             });
 
             // The kernel's arithmetic, on the graph the kernel folds over.
@@ -1373,20 +1373,20 @@
             vec![CurveUse::Profile(sweep), CurveUse::Spine(spine), CurveUse::Frame(sweep)],
             "profile, spine, frame, in that order"
         );
-        let stretch = fieldform_field::sweep_stretch(&doc, &fieldform_scene::Outline::closed(profile), spine, &Default::default());
+        let stretch = fieldform_field::sweep_stretch(&doc, &fieldform_scene::Outline::closed(profile), spine, &Default::default(), &Default::default());
         assert!(stretch > 1.0, "a bent spine costs something: {stretch}");
         let (reach, tube) = fieldform_field::sweep_tube(&doc, &fieldform_scene::Outline::closed(profile), spine, &Default::default(), &Default::default())
             .expect("a 45 degree elbow is nowhere near closing the tube of a 20 mm square");
-        // Fourteen slots, all in the buffer and none in the source, so that reshaping the spine,
-        // moving the profile or changing how the section is held is a buffer write and not a
-        // shader: the spine is open; the bend is the graph's own number, with the section's
+        // Thirteen slots, all in the buffer and none in the source, so that reshaping the spine
+        // or moving the profile is a buffer write and not a shader: the spine is open; the bend
+        // is the graph's own number, with the section's
         // reach and the spine's tube beside it, since a square section under the plain law
-        // reads as it is within that tube (`sweep-spec.md` section 4); three say how far the
+        // reads as it is within that tube (the sweep spec section 4); three say how far the
         // solid is moved to start at its profile, nought here because this profile is drawn
-        // about the spine's start; and seven say how the section is held -- two axes and the
-        // code saying how it is held. The axes are the profile's own in the world -- the XY
-        // plane here, so `(1,0,0)` and `(0,1,0)` -- and `0` is square to the path, which ignores
-        // them.
+        // about the spine's start; and six are the section's two axes, the profile's own in the
+        // world -- the XY plane here, so `(1,0,0)` and `(0,1,0)`. **How the section is held is
+        // not among them**: it is written into the call, `0.0` for square to the path, so that
+        // which landing a sweep makes is decided when its shader is compiled.
         let moved = fieldform_field::sweep_offset(&doc, &fieldform_scene::Outline::closed(profile), spine).expect("both curves");
         assert!(moved.norm() < 1e-9, "this profile sits on its spine's start: {moved:?}");
         let (ua, vb) = fieldform_field::sweep_axes(&doc, &fieldform_scene::Outline::closed(profile), spine).expect("a planar profile");
@@ -1409,9 +1409,13 @@
                 ParamRef::Literal(0.0),
                 ParamRef::Literal(1.0),
                 ParamRef::Literal(0.0),
-                ParamRef::Literal(0.0),
             ],
-            "open, the stretch, the reach and the tube, the move to the profile, then the profile's axes and how the              section is held (0 = square)"
+            "open, the stretch, the reach and the tube, the move to the profile, then the profile's axes"
+        );
+        assert!(
+            field_body(&program.source).contains("), 0.0)"),
+            "and how the section is held, square, written last in the call: {}",
+            field_body(&program.source)
         );
         assert!(!program.source.contains(&format!("{stretch:?}")), "and not as a literal");
         validate(&program.source).expect("the sweep's shader parses and validates");
@@ -1464,9 +1468,9 @@
             let mut graph = Graph::empty();
             graph.add(Node::Sweep {
                 rims: Default::default(),
-                outline: outline.clone(),
+                outline,
                 spine: spine.into(),
-                section: section.clone(),
+                section,
                 law: law.clone(),
             });
             let program = generate(&doc, &graph).expect("a sweep generates a shader");
@@ -1495,7 +1499,7 @@
     }
 
     /// **A loft's stations are slots, and so is its smoothness, so neither a dragged section
-    /// nor the G0/G1 toggle rebuilds the shader** -- the owner's ruling over `loft-spec.md`
+    /// nor the G0/G1 toggle rebuilds the shader** -- the owner's ruling over the loft spec
     /// section 8, which had them as literals. Two slots per section, the station and the
     /// binding its projected section is read from, then the smoothness and the bound; the
     /// normal pass counts the same eight and names the same table, and the two smoothnesses
@@ -1558,8 +1562,9 @@
                 CurveUse::LoftSlope(smooth_node, 2),
             ]
         );
-        // The slots: `[station, binding, slopes]` per section, the smoothness, the bound.
-        assert_eq!(g0.params.len(), 11, "three per section, then the smoothness and the bound");
+        // The slots: `[station, binding, slopes, band low, band high]` per section, then the
+        // smoothness, the bound and what kind of wall the sections are.
+        assert_eq!(g0.params.len(), 18, "five per section, then the smoothness, the bound and the wall");
         let value = |program: &ShaderProgram, k: usize| match program.params[k] {
             ParamRef::Literal(v) => v,
             ref other => panic!("slot {k} is {other:?}, not a number"),
@@ -1568,20 +1573,22 @@
         // heights, and each names the binding of its own section -- and its slopes' at G1,
         // its own again at G0.
         for (k, height) in [0.0, 30.0, 60.0].into_iter().enumerate() {
-            assert!((value(&g0, 3 * k) - height).abs() < 1e-6, "station {k}: {}", value(&g0, 3 * k));
-            assert_eq!(value(&g0, 3 * k + 1) as usize, 2 + k, "section {k}'s binding");
-            assert_eq!(value(&g0, 3 * k + 2) as usize, 2 + k, "G0 names the section again");
-            assert_eq!(value(&g1, 3 * k + 1) as usize, 2 + 2 * k, "G1's section, beside its slopes");
-            assert_eq!(value(&g1, 3 * k + 2) as usize, 3 + 2 * k, "G1 names the slopes");
+            assert!((value(&g0, 5 * k) - height).abs() < 1e-6, "station {k}: {}", value(&g0, 5 * k));
+            assert_eq!(value(&g0, 5 * k + 1) as usize, 2 + k, "section {k}'s binding");
+            assert_eq!(value(&g0, 5 * k + 2) as usize, 2 + k, "G0 names the section again");
+            assert_eq!(value(&g1, 5 * k + 1) as usize, 2 + 2 * k, "G1's section, beside its slopes");
+            assert_eq!(value(&g1, 5 * k + 2) as usize, 3 + 2 * k, "G1 names the slopes");
+            assert_eq!((value(&g0, 5 * k + 3), value(&g0, 5 * k + 4)), (0.0, 0.0), "a solid loft has no band");
         }
-        assert_eq!((value(&g0, 9), value(&g1, 9)), (0.0, 1.0), "G0 then G1");
+        assert_eq!((value(&g0, 15), value(&g1, 15)), (0.0, 1.0), "G0 then G1");
         let stretch = fieldform_field::loft_stretch(&doc, &sections, None, LoftSmooth::G0);
-        assert_eq!(value(&g0, 10), stretch, "the bound the leaf divides by");
+        assert_eq!(value(&g0, 16), stretch, "the bound the leaf divides by");
         assert!(!g0.source.contains(&format!("{stretch:?}")), "and not as a literal");
+        assert_eq!(value(&g0, 17), 0.0, "and no wall");
 
         // Both passes read the table from the same slot with the same count, and the value
         // pass's call is the plain one.
-        let tail = ", 0u, 3u, params[9], params[10])";
+        let tail = ", 0u, 3u, params[15], params[16], params[17])";
         assert!(
             field_body(&g0.source).contains("loft_distance(0u, 1u, p")
                 && field_body(&g0.source).contains(tail),
@@ -1620,7 +1627,7 @@
         // table still starts at nought here -- what this holds is that the two passes agree
         // wherever the table lands, which is the claim; the sphere's slots follow the loft's.
         assert_eq!(from_the_table("loft_distance("), from_the_table("loft_value_normal_bake("));
-        assert_eq!(joined.params.len(), 15, "the loft's eleven and the sphere's four");
+        assert_eq!(joined.params.len(), 22, "the loft's eighteen and the sphere's four");
         validate(&joined.source).expect("the joined shader parses and validates");
     }
 
@@ -1678,7 +1685,7 @@
     }
 
     /// **A sweep that has not asked for a law compiles to the call it always was, byte for
-    /// byte** -- `sweep-v2-spec.md` section 8's first acceptance, and the same promise a full
+    /// byte** -- the sweep v2 spec section 8's first acceptance, and the same promise a full
     /// revolve makes. One that has asked is a different call with six more slots, so setting a
     /// law rebuilds the shader and dragging any of its numbers refills a buffer. Seven of them:
     /// the taper and its amount, the twist, the shape, the window's two ends, and whether a
@@ -1731,7 +1738,12 @@
                 && !field_body(&plain.source).contains("sweep_law_"),
             "the plain law must compile to the call it always was"
         );
-        assert_eq!(plain.params.len(), 14, "and to its fourteen slots");
+        assert_eq!(plain.params.len(), 13, "and to its thirteen slots");
+        assert!(
+            matches!(plain.params[1], ParamRef::Literal(v) if v >= 1.0),
+            "its divisor as it always was: {:?}",
+            plain.params[1]
+        );
 
         for (what, law, kind, amount, shape) in [
             ("a scale", SweepLaw { taper: Taper::Scale(lit(0.5)), ..Default::default() }, 1.0, 0.5, 0.0),
@@ -1756,7 +1768,15 @@
                     && under.source.contains("= sweep_law_value_normal_bake("),
                 "{what}: a law'd sweep calls the law'd functions"
             );
-            assert_eq!(under.params.len(), 21, "{what}: seven more slots than the plain fourteen");
+            assert_eq!(under.params.len(), 20, "{what}: seven more slots than the plain thirteen");
+            // **A section held square that a law moves is landed on its own plane, and its
+            // divisor goes up negative to say so**: the shader makes that landing where the sign
+            // says, so a law dragged to rest and back changes a number and not the shader.
+            assert!(
+                matches!(under.params[1], ParamRef::Literal(v) if v <= -1.0),
+                "{what}: a landed section's divisor, negated: {:?}",
+                under.params[1]
+            );
             // A law that moves the section does not read it as it is, so its whole reading is
             // divided -- and held to the spine's tube, which goes up negated to say so
             // (`sweep_held_to_tube`): the solid's reach under the law, then the tube.
@@ -1768,7 +1788,7 @@
                 ref other => panic!("{what}: the reach and the tube are literals, not {other:?}"),
             }
             // The six, in the order the shader's own `SweepLaw` reads them.
-            let six = &under.params[14..];
+            let six = &under.params[13..];
             assert_eq!(six[0], ParamRef::Literal(kind), "{what}: which taper");
             assert!(
                 matches!(six[1], ParamRef::Literal(v) if (v - amount).abs() < 1e-12),
@@ -1776,20 +1796,119 @@
                 six[1]
             );
             assert_eq!(six[3], ParamRef::Literal(shape), "{what}: the law's shape");
-            // The window is the whole path, in millimetres of arc rather than percent: this elbow
-            // is 40 mm up and then 40 each way, which flattens to 96.57 mm.
+            // The window is the whole path, in millimetres of arc rather than percent, from
+            // nought -- and its end, being the path's end, is sent as such (-1) for the shader to
+            // read off the path it walks (`law_on_path`), not as this flattening's 96.57 mm.
             assert_eq!(six[4], ParamRef::Literal(0.0));
-            assert!(
-                matches!(six[5], ParamRef::Literal(v) if (v - 96.568_542_494_923_8).abs() < 1e-9),
-                "{what}: the window's end is the path's length: {:?}",
-                six[5]
-            );
+            assert_eq!(six[5], ParamRef::Literal(-1.0), "{what}: the window runs to the path's end");
             assert!(
                 !field_body(&under.source).contains("90.0")
                     && !field_body(&under.source).contains("0.5,"),
                 "{what}: and none of them is a literal in the source"
             );
             validate(&under.source).expect("a law'd sweep's shader parses and validates");
+        }
+    }
+
+    /// **How a section is held is written into the call, and not sent as a number.** A compiler
+    /// cannot remove a branch on a buffer value, so while the hold was a slot every sweep carried
+    /// every landing in every call. Written, the three holds are three shaders with the same
+    /// slots.
+    #[test]
+    fn how_a_section_is_held_is_written_into_the_call_and_not_sent() {
+        use fieldform_scene::{Section, SweepLaw, Taper};
+        let lit = ParamRef::Literal;
+        let built = |section: Section, law: SweepLaw| {
+            let mut doc = fieldform_scene::Document::new();
+            let square = fieldform_scene::Curve::polyline(
+                CurveId::new(),
+                "Square",
+                vec![
+                    nalgebra::Point3::new(-5.0, -5.0, 0.0),
+                    nalgebra::Point3::new(5.0, -5.0, 0.0),
+                    nalgebra::Point3::new(5.0, 5.0, 0.0),
+                    nalgebra::Point3::new(-5.0, 5.0, 0.0),
+                ],
+                true,
+            )
+            .expect("closed");
+            let path = fieldform_scene::Curve::polyline(
+                CurveId::new(),
+                "Elbow",
+                vec![
+                    nalgebra::Point3::new(0.0, 0.0, 0.0),
+                    nalgebra::Point3::new(0.0, 0.0, 40.0),
+                    nalgebra::Point3::new(0.0, 40.0, 80.0),
+                ],
+                false,
+            )
+            .expect("open");
+            let (profile, spine) = (square.id, path.id);
+            doc.curves.insert(profile, square);
+            doc.curves.insert(spine, path);
+            let mut graph = Graph::empty();
+            graph.add(Node::Sweep {
+                rims: Default::default(),
+                outline: fieldform_scene::Outline::closed(profile),
+                spine: spine.into(),
+                section,
+                law,
+            });
+            generate(&doc, &graph).expect("a sweep generates a shader")
+        };
+        // **What the divisor's slot says, by its sign.** As it comes for a plain square section
+        // and for a parallel one. Negative and one exactly for a section started flush under no
+        // law: one more than how fast its law moves it, which is nought, since its divisor is
+        // worked out in the shader where each point stands.
+        //
+        // **A held section is written as a law even under none** (`written_as_a_law`), so its
+        // call carries the law's seven slots and moving any of them rebuilds nothing; a square
+        // one keeps the plain call it always had.
+        for (section, written, slots) in [
+            (Section::Square, "), 0.0)", 13),
+            (Section::Skewed, "), 1.0, SweepLaw(", 20),
+            (Section::Parallel, "), 2.0, SweepLaw(", 20),
+        ] {
+            let slot = (section == Section::Skewed).then_some(-1.0);
+            let program = built(section, SweepLaw::default());
+            assert!(
+                field_body(&program.source).contains(written),
+                "{section:?} is written {written}: {}",
+                field_body(&program.source)
+            );
+            assert_eq!(program.params.len(), slots, "{section:?}: {slots} slots");
+            if section != Section::Square {
+                let moved = SweepLaw { extent: [lit(0.1), lit(1.0)], twist: lit(30.0), ..Default::default() };
+                assert_eq!(
+                    built(section, moved).source,
+                    program.source,
+                    "{section:?}: moving its law refills a buffer and rebuilds no shader"
+                );
+            }
+            match (program.params[1], slot) {
+                (ParamRef::Literal(v), Some(expected)) => assert_eq!(v, expected, "{section:?}"),
+                (ParamRef::Literal(v), None) => assert!(v >= 1.0, "{section:?}: a divisor of {v}, as it comes"),
+                (ref other, _) => panic!("the divisor is a literal, not {other:?}"),
+            }
+            validate(&program.source).expect("the sweep's shader parses and validates");
+        }
+        // Under a law, a section held square is landed on its own plane and sends its divisor
+        // negated; one started flush sends one more than its law's rate, negated, which for
+        // this scale over this path is a little under minus one; a parallel one is landed by
+        // its height whatever the law, and is divided by the number as it comes.
+        let scaled = SweepLaw { taper: Taper::Scale(lit(0.5)), ..Default::default() };
+        for (section, negative) in [(Section::Square, true), (Section::Skewed, true), (Section::Parallel, false)] {
+            let program = built(section, scaled.clone());
+            match program.params[1] {
+                ParamRef::Literal(v) => {
+                    assert_eq!(v < 0.0, negative, "{section:?}: a divisor of {v}");
+                    if section == Section::Skewed {
+                        assert!(v < -1.0 && v > -1.5, "one more than the law's rate, negated: {v}");
+                    }
+                }
+                ref other => panic!("the divisor is a literal, not {other:?}"),
+            }
+            validate(&program.source).expect("a law'd sweep's shader parses and validates");
         }
     }
 
@@ -1854,7 +1973,7 @@
     /// to fill rather than the body at the top; a ramp with nothing to read is named when
     /// something drives a number from it, which is the case the ramp's own refusal used to cover
     /// on its own; and a holed block nothing reads is nobody's problem, which is what a block
-    /// placed and not yet wired has been since `ramp-decision.md` §7.2.
+    /// placed and not yet wired has been since the ramp decision note §7.2.
     #[test]
     fn the_shader_refuses_an_empty_slot_by_name() {
         let doc = fieldform_scene::Document::new();
@@ -2223,7 +2342,7 @@
             blends += 1;
         }
         assert_eq!(blends, 4);
-        assert_eq!(source.matches(", 2.0, 1.0))").count() >= 3, true, "the ratio was not written");
+        assert!(source.matches(", 2.0, 1.0))").count() >= 3, "the ratio was not written");
         // And at one, the blend's divisor is the spec's 2^(1+1/n) − 1.
         let d = 2f64.powf(0.5) + (2f64.powf(0.5) - 1.0) * 1.0;
         assert!((d - (2f64.powf(1.5) - 1.0)).abs() < 1e-12);
@@ -3139,7 +3258,7 @@
             if let Node::Extrude { rims: _, outline, sweep, start, height, sides, draft, corners: _ } = node {
                 inputs.push(graph.add(Node::Extrude { rims: Default::default(),
                     outline: *outline,
-                    sweep: sweep.clone(),
+                    sweep: *sweep,
                     height: *height,
                     start: *start,
                     sides: sides.clone(),
@@ -3202,7 +3321,7 @@
             if let Node::Extrude { rims: _, outline, sweep, start, height, sides, draft, corners: _ } = node {
                 ids.push(graph.add(Node::Extrude { rims: Default::default(),
                     outline: *outline,
-                    sweep: sweep.clone(),
+                    sweep: *sweep,
                     height: *height,
                     start: *start,
                     sides: sides.clone(),
@@ -3455,7 +3574,7 @@
     /// **Both sides ask the document, not the graph.** This used to assert that the order was
     /// `Graph::roots`' raw-id sort, which is stable between runs and is decided by nothing: a new
     /// body took a rank drawn uniformly among the existing ones and renamed the generated function
-    /// of every body it landed in front of. `body-order-decision.md` carries the ruling, and the
+    /// of every body it landed in front of. The body order decision note carries the ruling, and the
     /// test below it measures what it recovers.
     #[test]
     fn the_shader_numbers_its_bodies_the_way_the_document_does() {
@@ -3581,8 +3700,8 @@
     /// The reason the list's order and the compilers' order are two different things. A drag is
     /// presentation — it changes nothing about the model — so if it reached here it would rename
     /// every body function it moved past and rebuild the whole part, 1.1 s to 3.8 s cold. That is
-    /// the cost `body-order-decision.md` removed, and a row moved two places is a poor thing to
-    /// spend it on. `block-order-spec.md` §4 carries the argument.
+    /// the cost the body order decision note removed, and a row moved two places is a poor thing to
+    /// spend it on. The block order spec §4 carries the argument.
     ///
     /// Every permutation of four bodies, because the failure would be one arrangement leaking
     /// through rather than all of them.
@@ -3626,7 +3745,7 @@
 
     /// **Where a block sits in the list does not change one byte of the source.**
     ///
-    /// Spec test 18 (`block-ownership-spec.md` §2.2, §12). Making a block a variable lifts its row
+    /// Spec test 18 (the block ownership spec §2.2, §12). Making a block a variable lifts its row
     /// out of the block that reads it and putting it back puts the row back, and both write the
     /// block's stored ownership and nothing else. So neither may reach here: the ownership is a
     /// document annotation, the graph is exactly what it was, and a row that changed depth is a
@@ -3707,7 +3826,7 @@
         }
         for i in 0..k {
             permutations(order, k - 1, each);
-            if k % 2 == 0 {
+            if k.is_multiple_of(2) {
                 order.swap(i, k - 1);
             } else {
                 order.swap(0, k - 1);
@@ -4749,7 +4868,7 @@
             let mut graph = Graph::empty();
             graph.add(Node::Sweep { rims: Default::default(), outline: fieldform_scene::Outline::closed(profile), spine: spine.into(), section: Default::default(), law: Default::default() });
             let program = generate(&doc, &graph).expect("a sweep generates");
-            (program.source, fieldform_field::sweep_stretch(&doc, &fieldform_scene::Outline::closed(profile), spine, &Default::default()))
+            (program.source, fieldform_field::sweep_stretch(&doc, &fieldform_scene::Outline::closed(profile), spine, &Default::default(), &Default::default()))
         };
         let (gentle, a) = source_for(5.0);
         let (sharp, b) = source_for(25.0);
@@ -5184,7 +5303,7 @@
 
     /// **A node two bodies share is written into both, and the copies are the same line.**
     ///
-    /// `notebook-spec.md` §15's shared-instance bullet, and the detector it carries since that
+    /// The notebook spec §15's shared-instance bullet, and the detector it carries since that
     /// bullet was corrected on 2026-10-17. The bullet used to say the generated source evaluates a
     /// shared node once, which `e4b3b5f` made false: a node feeding two bodies is written into
     /// both, measured and kept. So what stops a shared instance diverging is not one evaluation --
@@ -5227,7 +5346,7 @@
         document.settle_ownership();
 
         // It really is one block two bodies read, or the rest of the test is about nothing. Which
-        // declares it (R1 inverted 2026-10-24, `notebook-spec.md` §17) — and that changes nothing
+        // declares it (R1 inverted 2026-10-24, the notebook spec §17) — and that changes nothing
         // here: what §15 is about is the *generated source*, where one node feeding two bodies is
         // written into both either way. The ownership is asserted only to pin the setup.
         assert_eq!(

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! The marking menu in the viewport (`interaction-spec.md` §7).
+//! The marking menu in the viewport (the interaction spec §7).
 //!
 //! **A right-click opens it; the navigation keeps the right-drag** (§9.2, §15.3). The menu's own
 //! gesture, press–drag–release on the right button, is the dolly here, and the navigation wins, so

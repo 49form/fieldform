@@ -20,6 +20,7 @@ use crate::graph::{ParamRef, RampShape};
 /// sweep along a straight path is the drafted extrude of the same section. Never both.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Taper {
+    /// No taper: the section keeps its drawn size the whole way.
     #[default]
     None,
     /// The section is this many times its drawn size where the path ends, following the law.
@@ -58,6 +59,7 @@ impl Taper {
 /// What a section does on its way along the path.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SweepLaw {
+    /// How the section grows or shrinks along the path, if at all.
     pub taper: Taper,
     /// Whether a draft taper rounds the section's corners or mitres them — the same type an
     /// extrude carries, because a drafted sweep along a straight path *is* the drafted

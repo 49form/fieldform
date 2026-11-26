@@ -135,9 +135,11 @@ pub fn into_material(field: &dyn ScalarField, at: Point3<f64>) -> Option<Vector3
 /// tapped.
 #[derive(Debug, Clone)]
 pub struct Hole {
+    /// Where the axis meets the body's surface, millimetres: the section's `z = 0`.
     pub entry: Point3<f64>,
     /// Unit, into the material.
     pub axis: Vector3<f64>,
+    /// The drilled profile in `(r, z)`, revolved about the axis, lead-in included.
     pub section: HoleSection,
     /// In the hole's own frame, about `+Z` from the entry, read through [`hole_basis`].
     pub thread: Option<Thread>,
@@ -235,6 +237,63 @@ mod tests {
             let z = depth + (radius - r) / (angle.to_radians() * 0.5).tan();
             assert!(s.distance(r, z).abs() < 1e-9, "at r {r}: {}", s.distance(r, z));
             assert!(s.distance(r, z - 0.01) < 0.0 && s.distance(r, z + 0.01) > 0.0);
+        }
+    }
+
+    /// **A plain hole is the true distance it claims** (`Normalization::Distance`), which every
+    /// field source is held to: a unit gradient everywhere off its surface, for a blind hole with
+    /// a drill point, a counterbore and a through hole, each on a tilted axis, inside and out --
+    /// and the overstep probe finds nowhere it reads steeper than one.
+    #[test]
+    fn a_plain_hole_has_unit_gradient_and_never_reads_steeper_than_one() {
+        let axis = Vector3::new(0.3, -0.4, 0.85).normalize();
+        let entry = Point3::new(2.0, -1.0, 5.0);
+        let point = |radius: f64, depth: f64| depth + radius / (118.0f64.to_radians() * 0.5).tan();
+        let wide = HoleSection::lead_in(5.5);
+        let sections = [
+            ("drilled", HoleSection { wall: vec![(3.0, -3.0), (3.0, 0.0), (3.0, 12.0)], tip: Some(point(3.0, 12.0)) }),
+            (
+                "counterbored",
+                HoleSection { wall: vec![(5.5, -wide), (5.5, 0.0), (5.5, 6.5), (3.3, 6.5), (3.3, 20.0)], tip: Some(point(3.3, 20.0)) },
+            ),
+            ("flat", HoleSection { wall: vec![(3.0, -3.0), (3.0, 0.0), (3.0, 12.0)], tip: Some(12.0) }),
+            ("through", HoleSection { wall: vec![(3.0, -3.0), (3.0, 0.0)], tip: None }),
+        ];
+        // A spread of points round the hole, and a second down its length where most of what is
+        // inside lies, the same every run.
+        let centre = entry + axis * 8.0;
+        let (e1, e2) = hole_basis(axis);
+        let fractions = |i: usize| {
+            let f = i as f64;
+            ((f * 0.618_034).fract() - 0.5, (f * 0.414_214).fract() - 0.5, (f * 0.732_051).fract() - 0.5)
+        };
+        let spread: Vec<Point3<f64>> = (0..6000)
+            .map(|i| {
+                let (a, b, c) = fractions(i);
+                centre + Vector3::new(a, b, c) * 34.0
+            })
+            .chain((0..3000).map(|i| {
+                let (a, b, c) = fractions(i);
+                entry + e1 * (a * 8.0) + e2 * (b * 8.0) + axis * (9.0 + c * 26.0)
+            }))
+            .collect();
+        for (name, section) in sections {
+            let hole = Hole { entry, axis, section, thread: None };
+            assert_eq!(hole.normalization(), Normalization::Distance, "{name}");
+            // Off the surface, and off the axis, where the inside's gradient turns round.
+            let away: Vec<Point3<f64>> = spread
+                .iter()
+                .copied()
+                .filter(|p| hole.distance(*p).abs() > 0.05 && hole.local(*p).coords.xy().norm() > 0.05)
+                .collect();
+            let inside = away.iter().filter(|p| hole.distance(**p) < 0.0).count();
+            assert!(away.len() > 8000 && inside > 500, "{name}: {} points, {inside} inside", away.len());
+            let worst = crate::gradient_deviation(&hole, &away, 1e-5);
+            assert!(worst < 1e-6, "{name}: the gradient is {worst} from unit");
+            let bounds = (centre - Vector3::repeat(17.0), centre + Vector3::repeat(17.0));
+            if let Some(over) = crate::find_overstep(&hole, bounds, 24) {
+                assert!(over.rate <= 1.0 + 1e-3, "{name}: rate {} at {:?}", over.rate, over.at);
+            }
         }
     }
 

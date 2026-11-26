@@ -54,8 +54,8 @@ impl App {
             ViewMode::Overlay => (true, true),
         };
 
-        if may_pick_field {
-            if let Some(field) = &self.pick_field {
+        if may_pick_field
+            && let Some(field) = &self.pick_field {
                 let eye = Point3::new(origin.x as f64, origin.y as f64, origin.z as f64);
                 let d = Vector3::new(dir.x as f64, dir.y as f64, dir.z as f64).normalize();
                 // Generous budget: a click happens once, and giving up early looks exactly
@@ -65,16 +65,14 @@ impl App {
                     return Some(Point3::new(hit.x as f32, hit.y as f32, hit.z as f32));
                 }
             }
-        }
 
         // Only if the cage is actually on screen. Hiding a body has to take it out of every
         // answer the viewport gives, not only the drawn one — a pivot landing on geometry that
         // is not there reads as the pivot being broken, which is how this was noticed.
-        if may_pick_cage && self.control_visible() {
-            if let Some((hit, _)) = self.cage_mesh.raycast(origin, dir) {
+        if may_pick_cage && self.control_visible()
+            && let Some((hit, _)) = self.cage_mesh.raycast(origin, dir) {
                 return Some(hit);
             }
-        }
 
         // No surface under the cursor: try the curves, which are drawn but have no solid to
         // hit. Screen-space, because that is how the user aimed at them.

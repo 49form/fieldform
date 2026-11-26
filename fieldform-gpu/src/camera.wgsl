@@ -33,7 +33,7 @@ struct Camera {
     // xyz: unit direction *toward* the key light, the one that casts the shadow.
     // w: 1 when this frame wants occlusion and shadows, 0 when it does not. A drag does not:
     // both cost field evaluations per pixel, and the interactive tier spends its budget on
-    // keeping up (shading-spec.md §9).
+    // keeping up (the shading spec §9).
     key_light: vec4<f32>,
     // x: how far out along the normal ambient occlusion looks, in world units.
     // y: how far toward the light the shadow march goes.

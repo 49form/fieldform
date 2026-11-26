@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! The command palette overlay (`interaction-spec.md` §5): Space, a few letters, Enter.
+//! The command palette overlay (the interaction spec §5): Space, a few letters, Enter.
 
 use crate::*;
 

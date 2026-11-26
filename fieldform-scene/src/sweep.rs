@@ -70,21 +70,24 @@ impl Section {
 /// The direction a profile is swept along.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum Sweep {
     /// Straight out of the profile's own plane. **Exact**, and the default.
+    #[default]
     Normal,
     /// Along a curve, end to end. The curve's position is irrelevant — only which way it runs —
     /// so it need not touch the profile or be anywhere near it.
-    Along { curve: CurveId },
+    Along {
+        /// The curve whose start-to-end direction it is.
+        curve: CurveId,
+    },
     /// A typed direction. Need not be unit; it is normalised where it is used.
-    Toward { xyz: [ParamRef; 3] },
+    Toward {
+        /// The direction's X, Y and Z, in world coordinates.
+        xyz: [ParamRef; 3],
+    },
 }
 
-impl Default for Sweep {
-    fn default() -> Self {
-        Self::Normal
-    }
-}
 
 impl Sweep {
     /// The curve this sweep reads, if it reads one.

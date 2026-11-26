@@ -85,7 +85,7 @@ impl App {
     /// at, so being a variable is that gesture said out loud rather than a decision taken for
     /// anybody. A plane nobody points at is a plane nobody asked for.
     ///
-    /// **Made one, not named into one** (`block-ownership-spec.md` §14 Q4). The name used to be
+    /// **Made one, not named into one** (the block ownership spec §14 Q4). The name used to be
     /// what made it a variable, when the list was laid out by names; it is a label now, so the
     /// plane is stored as a variable outright and keeps the name it always got. The first block
     /// aimed at it then refers to it rather than adopting it. The name is editable in the block
@@ -130,7 +130,7 @@ impl App {
         let at = self
             .part_graph()
             .node(id)
-            .and_then(|n| n.places().first().map(|p| (*p).clone()))
+            .and_then(|n| n.places().first().map(|p| *(*p)))
             .map(|place| self.resolve_place(&place))
             .unwrap_or_else(Point3::origin);
         self.plane_block(at, rotation)
@@ -247,7 +247,7 @@ impl App {
     ///
     /// **An empty slot rather than a refusal, which is what lets a script build a part
     /// top-down**: `shell` in a part with nothing in it makes the shell and leaves its slot
-    /// waiting, the same state the Create menu leaves a block in (`notebook-spec.md` §7.2). The
+    /// waiting, the same state the Create menu leaves a block in (the notebook spec §7.2). The
     /// verbs used to refuse with "Needs a body to shell", which made the block unreachable until
     /// something existed to put in it -- so a script had to be written bottom-up even where the
     /// part is easier to describe the other way round.
@@ -372,7 +372,7 @@ impl App {
     ///
     /// **A curve is not a node, so a ramp cannot name one.** `ParamRef::Field` names a graph
     /// node and a curve lives in the document — the same arrangement an extrude's profile has.
-    /// `ramp-decision.md` §7.1 gives the route: `Node::Pipe`, whose field *is* distance to the
+    /// The ramp decision note §7.1 gives the route: `Node::Pipe`, whose field *is* distance to the
     /// curve, less its radius. So picking a curve here builds that pipe at the smallest radius
     /// the panel allows and points the ramp at it, which is distance to the curve to within a
     /// micron.
@@ -478,7 +478,7 @@ impl App {
     /// origin arriving beside every ramp is litter when the part already holds one, and the
     /// second is indistinguishable from the first in the list.
     ///
-    /// A point first, then a plane: `ramp-decision.md` §7.1's own order, and the two whose
+    /// A point first, then a plane: the ramp decision note §7.1's own order, and the two whose
     /// reading is obvious before you have seen it — distance from a point is a radial falloff,
     /// and a plane's field *is* a signed coordinate. Anything else in the graph is a body, and
     /// reading a body to drive that same body is the cycle this has to avoid rather than the
@@ -515,7 +515,7 @@ impl App {
     /// A ramp nothing reads, which is the one to reach for before building another.
     ///
     /// **Because the switch and the delete rule have to be one design.** Turning "varies through
-    /// space" off leaves the ramp standing — `ramp-decision.md` §7.2 makes it a block, and
+    /// space" off leaves the ramp standing — the ramp decision note §7.2 makes it a block, and
     /// deleting a visible block as a side effect of a toggle is what the delete cascade was
     /// already changed to stop doing. But building a fresh one every time it is turned back on
     /// then piles up ramps and points that nothing reads, which is what was reported. Reaching
@@ -552,13 +552,13 @@ impl App {
 
     /// Which ramp drives this number, and which others it could use instead.
     ///
-    /// **One picker for every driveable socket** (`ramp-decision.md` §7), so the second socket
+    /// **One picker for every driveable socket** (the ramp decision note §7), so the second socket
     /// cannot grow a different way of choosing — the mistake D9 is about, and the one the
     /// row-embedded ramp would have made unavoidable by giving each row a ramp of its own.
     ///
     /// Offered only where §7 marks the socket driveable, which today is `Offset.distance`,
     /// `Morph.t`, `Pipe.radius`, a lattice phase's own number and, since
-    /// `round-chamfer-spec.md` §9.1, `Blend.radius`. `driven_refusal` stays the backstop underneath: a hand-edited file naming a
+    /// the round chamfer spec §9.1, `Blend.radius`. `driven_refusal` stays the backstop underneath: a hand-edited file naming a
     /// driver on a sphere's radius is refused by name whether or not any panel offered it.
     ///
     /// Returns the choice when it changed — `Some(None)` for "back to one number", and
@@ -651,7 +651,7 @@ impl App {
 
     /// Places a ramp: a block that reads one field and gives back a number.
     ///
-    /// **A block rather than something hidden inside the row it drives** — `ramp-decision.md`
+    /// **A block rather than something hidden inside the row it drives** — the ramp decision note
     /// §7.2. One that lives in a row cannot be selected, cannot be reused by a second socket,
     /// and cannot be found once the row is collapsed, which makes it a second kind of ramp.
     /// There is one kind, and this and the "varies through space" switch both produce it.
@@ -662,7 +662,7 @@ impl App {
         // **Nothing else is created.** It used to reach for a field to read and build a point
         // when it found none, so placing a ramp silently added a block nobody asked for — and a
         // point at the origin is rarely the one wanted anyway. A ramp with nothing to read is a
-        // legal state now that `Node::Ramp::input` says so, which is what `ramp-decision.md`
+        // legal state now that `Node::Ramp::input` says so, which is what the ramp decision note
         // §7.2 describes: a root that draws nothing until it is told what to read.
         let node = Node::Ramp {
             input: fieldform_scene::Operand::empty(),
@@ -808,7 +808,7 @@ impl App {
         };
         let offered = |cell: &LatticeCell| fieldform_field::CellKind::from(*cell).supported_bandings();
         let seed = |banding: Banding| seeded_phase(banding, DEFAULT_BODY_MM * 0.02);
-        let node = match console_keys::lattice_with_keys(node, args, &offered, &seed, &|t| self.lookup(t)) {
+        let node = match console_keys::lattice_with_keys_on(node, args, &offered, &seed, &|t| self.lookup(t), &|t| self.surface_named(t)) {
             Ok(node) => node,
             Err(why) => {
                 self.warn(why);
@@ -1512,7 +1512,7 @@ impl App {
                 *current = Some(picked);
             }
         });
-        // **And the block it reads, under the row that reads it** (`notebook-spec.md` §7.1, §17).
+        // **And the block it reads, under the row that reads it** (the notebook spec §7.1, §17).
         // This serves the five blocks still on [`Self::pick_input`] -- twist, mirror, shell,
         // offset and a placement's transform -- and an attractor's body, which is why the owner
         // saw a shell's block listed at the bottom while a boolean's were in their rows.
@@ -1590,7 +1590,7 @@ impl App {
     /// and a device.
     ///
     /// **An empty slot is not something to refuse.** It is a legal, savable state -- a block
-    /// waiting to be told what to read (`notebook-spec.md` §7.2) -- so the gate asks the two
+    /// waiting to be told what to read (the notebook spec §7.2) -- so the gate asks the two
     /// compilers about the part *without* the bodies that hold one, which is the same part the
     /// viewport draws: a holed body is pruned there and its siblings carry on, and a gate that
     /// refused the whole edit would have made the gesture that empties a slot impossible to
@@ -1725,9 +1725,58 @@ impl App {
             self.warn(why);
             return;
         }
+        // **And a number that breaks its block is refused too, with the block's own reason.**
+        // A direction typed along an extrude's profile left its part with nothing on screen,
+        // since a number edit was never asked whether it could be built. Asked of the bodies the
+        // edit reaches alone, on the processor, which a drag can afford; and refused only where
+        // the body built before the edit, so a block already broken can still be edited whole.
+        if !structural
+            && let Some(e) = self.number_edit_breaks(self.part_graph().clone(), &graph, id)
+        {
+            let why = self.explain_compile(&e);
+            // Beside the number that asked, where a draft the section has no room for is said.
+            if let fieldform_field::CompileError::DraftCrossesTheSection { node, .. } = e {
+                self.draft_refused = Some(node);
+            }
+            self.edit_refused = Some((id, why.clone()));
+            self.warn(why);
+            return;
+        }
+        self.edit_refused = None;
         self.set_part_graph(graph);
         self.mark_changed();
         self.rebuild_render_resources();
+    }
+
+    /// Why the last number edit of `id` was refused, while it is the last one that was.
+    pub(crate) fn edit_refused_for(&self, id: NodeId) -> Option<&str> {
+        self.edit_refused.as_ref().filter(|(of, _)| *of == id).map(|(_, why)| why.as_str())
+    }
+
+    /// What a number edit of `id` breaks: the kernel's refusal of the first body it reaches that
+    /// built before the edit and does not after -- or `None`.
+    fn number_edit_breaks(&mut self, before: Graph, after: &Graph, id: NodeId) -> Option<fieldform_field::CompileError> {
+        let roots = after.roots();
+        let mut reached: Vec<NodeId> = after.downstream_of(id).into_iter().chain([id]).filter(|n| roots.contains(n)).collect();
+        reached.sort();
+        reached.dedup();
+        let (lo, hi) = self.pick_bounds();
+        let tolerance = ((hi - lo).norm() * 1e-3).max(1e-4);
+        let alone = |graph: &Graph, body: NodeId| {
+            let mut one = graph.clone();
+            for other in graph.roots().into_iter().filter(|r| *r != body) {
+                one.remove_body_and_its_own(other);
+            }
+            one
+        };
+        for body in reached {
+            if let Err(e) = GraphField::compile_cached(&self.doc, &alone(after, body), tolerance, &mut self.leaves)
+                && GraphField::compile_cached(&self.doc, &alone(&before, body), tolerance, &mut self.leaves).is_ok()
+            {
+                return Some(e);
+            }
+        }
+        None
     }
 
     /// Turns a closed curve into a solid, extruded or revolved.
@@ -2054,7 +2103,7 @@ impl App {
         // the default depth, and the echo of an extrude driven by a variable could not replay.
         self.apply_options_to_made(
             args,
-            &["start", "depth", "draft", "symmetric", "two", "draft2", "corners", "rims", "rims_continuity", "rims_at", "rims_second"],
+            &["start", "depth", "draft", "symmetric", "two", "draft2", "corners", "rims", "rims_continuity", "rims_at", "rims_second", "sweep"],
             |n| matches!(n, Node::Extrude { .. }),
         );
     }
@@ -2240,13 +2289,24 @@ impl App {
                 return;
             }
         };
-        let mut graph = self.part_graph().clone();
-        let node = graph.add(Node::Loft {
+        let mut loft = Node::Loft {
             sections: sections.iter().copied().map(fieldform_scene::Outline::closed).collect(),
             spine,
             smooth,
             rims,
-        });
+        };
+        // A thin loft's keys are every section's, read as `set` reads them.
+        if ["wall", "thickness", "side", "ends"].iter().any(|k| args.get(k).is_some()) {
+            loft = match self.node_with_keys(loft, args) {
+                Ok(read) => read,
+                Err(why) => {
+                    self.warn(why);
+                    return;
+                }
+            };
+        }
+        let mut graph = self.part_graph().clone();
+        let node = graph.add(loft);
         if let Some(why) = self.refuse_reason(&graph) {
             // **Sections this picked for itself that cannot be lofted as they stand leave the
             // block, empty, and the reason.** Nothing named means "every closed curve in the
@@ -2369,7 +2429,7 @@ impl App {
                 // has no application to ask where the user is drawing.
                 for i in 0..curve.control_points().len() {
                     let local = curve.control_points()[i];
-                    curve.set_control_point(i, self.into_drawing_plane(local));
+                    curve.set_control_point(i, self.onto_drawing_plane(local));
                 }
                 // On a plane block, it is a sketch there: laid as it stands, which is on the plane.
                 if let Some((sketch, laid)) = self.sketching_on().and_then(|p| self.sketch_of(&curve, p)) {
@@ -2378,7 +2438,7 @@ impl App {
                 }
                 self.doc.curves.insert(id, curve);
                 // Placed now, as everything written past the history is
-                // (`block-ownership-spec.md` §4.1).
+                // (the block ownership spec §4.1).
                 self.doc.settle_ownership();
                 self.select_curve(id);
                 self.rebuild_curve_display();
@@ -2890,7 +2950,7 @@ impl App {
         // Long names as well as letters, since `-subtract` is what somebody writes when the
         // letter does not come to mind, and `op=subtract` for anyone who prefers the key form.
         //
-        // **And the operands by name, and a fillet by its radius** (`benchmark-suite-instructions.md`
+        // **And the operands by name, and a fillet by its radius** (the benchmark suite instructions
         // §2 A2, A3): `boolean -u in=box,ball r=2` joins the two named with a 2 mm fillet; with
         // no `in=` the pair is the one the tool would have picked, as it always was. A fillet
         // joins exactly two, so `r=` with three names is refused rather than chained.
@@ -2906,7 +2966,7 @@ impl App {
         }
 
         // Slots rather than blocks, because `in=none` is two of them waiting: a boolean a
-        // script made before it had the bodies to join (`notebook-spec.md` §7.2). The pair the
+        // script made before it had the bodies to join (the notebook spec §7.2). The pair the
         // tool would have picked is still what nothing typed means, and it is always two blocks
         // that exist.
         let guessed = asked.inputs.is_none();
@@ -2975,12 +3035,13 @@ impl App {
         self.mark_changed();
         self.view.mode = ViewMode::Field;
         self.rebuild_render_resources();
+        let blended = fillet.map_or(String::new(), |f| format!(" with a {} blend of {}", f.continuity.label(), self.said_mm(&f.radius)));
         self.say(match inputs.iter().any(|slot| slot.is_empty()) {
-            false => format!("{} applied", boolean_label(self.next.boolean_op)),
+            false => format!("{} applied{blended}", boolean_label(op)),
             // Made before its bodies: said as what it is, since nothing on screen changed.
             true => format!(
-                "Added a {}, waiting for its bodies — name them in the block; it is drawn once it has them",
-                boolean_label(self.next.boolean_op).to_lowercase()
+                "Added a {}{blended}, waiting for its bodies — name them in the block; it is drawn once it has them",
+                boolean_label(op).to_lowercase()
             ),
         });
         // **An approximate blend announces itself where its radius was typed** (the project notes on
@@ -2990,6 +3051,24 @@ impl App {
             && let Some(why) = self.approximate_join(inputs.iter().filter_map(|slot| slot.source()))
         {
             self.say(format!("\u{2248} {why}"));
+        }
+    }
+
+    /// A number a block holds, as a message says it: the millimetres typed, a parameter by its
+    /// name and what it comes to, a ramp by its block. **What the line made**, never the tool's
+    /// remembered number, which a parameter or a ramp leaves where it was: `offset distance=d`
+    /// with `d = 2` used to say "Offset by 1.000 mm" and make a 2 mm offset.
+    pub(crate) fn said_mm(&self, r: &ParamRef) -> String {
+        match r {
+            ParamRef::Literal(v) => format!("{v:.3} mm"),
+            ParamRef::Named(id) => {
+                let name = self.doc.parameters.get(id).map_or("a parameter", |p| p.name.as_str());
+                match self.doc.parameter_value(*id) {
+                    Some(v) => format!("{name} = {v:.3} mm"),
+                    None => format!("{name}, which has no value"),
+                }
+            }
+            ParamRef::Field(node) => format!("{}, which varies", self.body_label(*node)),
         }
     }
 
@@ -3022,6 +3101,10 @@ impl App {
             self.warn(why);
             return;
         }
+        let said = match graph.node(node) {
+            Some(Node::Offset { distance, .. }) => self.said_mm(distance),
+            _ => self.said_mm(&ParamRef::Literal(self.next.offset_distance)),
+        };
         self.set_part_graph(graph);
         // The body stopped being a body when the offset consumed it, so its eye goes with its
         // row for the reason `apply_boolean` gives. Nothing to do for an empty slot: there is no
@@ -3038,7 +3121,7 @@ impl App {
         self.say(if target.is_empty() {
             "An offset with an empty slot \u{2014} put a block in it".to_string()
         } else {
-            format!("Offset by {:.3} mm", self.next.offset_distance)
+            format!("Offset by {said}")
         });
     }
 
@@ -3515,6 +3598,10 @@ impl App {
         };
         self.next.mirror_axis = axis_asked;
         let joined = matches!(&node, Node::Mirror { join: true, .. });
+        let plane = match &node {
+            Node::Mirror { frame, .. } => mirror_plane_said(frame),
+            _ => axis_asked.label().to_string(),
+        };
         let mut graph = self.part_graph().clone();
         let node = graph.add(node);
         // The original is consumed by the mirror, so it is no longer a root -- and a block that
@@ -3550,12 +3637,9 @@ impl App {
             Some(target) => {
                 let original = self.body_label(target);
                 self.say(if joined {
-                    format!("Mirrored in {} — both halves in one block", self.next.mirror_axis.label())
+                    format!("Mirrored in {plane} — both halves in one block")
                 } else {
-                    format!(
-                        "Mirrored in {} — the reflection is its own block, and {original} is still beside it",
-                        self.next.mirror_axis.label(),
-                    )
+                    format!("Mirrored in {plane} — the reflection is its own block, and {original} is still beside it")
                 });
             }
         }
@@ -3680,6 +3764,10 @@ impl App {
         if let Node::Shell { thickness: ParamRef::Literal(t), .. } = &node {
             self.next.shell_thickness = *t;
         }
+        let wall = match &node {
+            Node::Shell { thickness, .. } => self.said_mm(thickness),
+            _ => self.said_mm(&ParamRef::Literal(self.next.shell_thickness)),
+        };
         let mut graph = self.part_graph().clone();
         let node = graph.add(node);
         self.set_part_graph(graph);
@@ -3693,7 +3781,7 @@ impl App {
         self.say(if target.is_empty() {
             "A shell with an empty slot \u{2014} put a block in it".to_string()
         } else {
-            format!("Shelled to a {:.3} mm wall", self.next.shell_thickness)
+            format!("Shelled to a wall of {wall}")
         });
     }
 
@@ -3955,7 +4043,7 @@ impl App {
 
         // **And a parameter this was driving, which settles to the number it currently reads.**
         //
-        // A ramp is a block like any other now (`ramp-decision.md` §7.2), so it can be selected
+        // A ramp is a block like any other now (the ramp decision note §7.2), so it can be selected
         // and deleted while a morph or an offset is reading it. `remove_cascading` below moves a
         // driver's edge as it moves any other and would hand that socket one of the block's
         // operands — a body's field driving an amount, which is refused at compile as
@@ -4035,6 +4123,25 @@ impl App {
     }
 }
 
+/// The plane a mirror's frame holds, as its message says it: the world axis it is square to where
+/// it is one, the direction typed where it is not, and where it is taken from otherwise.
+fn mirror_plane_said(frame: &fieldform_scene::Frame) -> String {
+    use fieldform_scene::Frame;
+    match frame {
+        Frame::At { axis, .. } => {
+            let literal: Option<Vec<f64>> = axis.iter().map(|c| if let ParamRef::Literal(v) = c { Some(*v) } else { None }).collect();
+            match literal {
+                Some(v) => match Axis::ALL.into_iter().find(|a| matches!(Frame::along(*a), Frame::At { axis: along, .. } if along.iter().zip(&v).all(|(p, q)| matches!(p, ParamRef::Literal(x) if x == q)))) {
+                    Some(a) => a.label().to_string(),
+                    None => format!("the plane square to {},{},{}", v[0], v[1], v[2]),
+                },
+                None => "the plane its parameters set".to_string(),
+            }
+        }
+        _ => "the plane its frame is taken from".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Spelled out rather than taken from the module's own glob: these tests hold a rule about
@@ -4063,7 +4170,7 @@ mod tests {
     /// **The edit gate stands down for incompleteness and for nothing else.**
     ///
     /// An empty slot is a legal, savable state, and it arises from a gesture — dragging a block
-    /// out of a slot (`notebook-spec.md` §7.2) — so a gate that refused the graph it leaves would
+    /// out of a slot (the notebook spec §7.2) — so a gate that refused the graph it leaves would
     /// make that gesture impossible to perform: the drag would be taken back the instant it was
     /// finished, with a message about a block that cannot be drawn. The viewport prunes the holed
     /// body and draws its siblings, and this is the same answer at the point of commit.

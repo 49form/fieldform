@@ -45,7 +45,7 @@ fn s_curve(
     for i in 1..(n - degree) {
         knots.push(i as f64);
     }
-    knots.extend(std::iter::repeat((n - degree) as f64).take(degree + 1));
+    knots.extend(std::iter::repeat_n((n - degree) as f64, degree + 1));
     let points: Vec<Point3<f64>> = control.iter().map(|&(x, y)| lift(x, y)).collect();
     let curve = Curve::new(CurveId::new(), "S", degree, points, vec![1.0; n], knots, false)
         .expect("a spline");
@@ -171,7 +171,7 @@ fn disagreement(
             }
         }
         // Keep clear of the ends, where square ends and the capsule-like brute force differ.
-        if at < 200 || at > 3800 {
+        if !(200..=3800).contains(&at) {
             continue;
         }
         let (ax, ay) = plane_xy(fine[at.saturating_sub(1)]);

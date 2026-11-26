@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
 //! The Expression block through a real `App` without a window (backlog item 40,
-//! `expression-field-spec.md` §12): the sphere case end to end, the one property most likely
+//! the expression field spec §12): the sphere case end to end, the one property most likely
 //! to regress silently -- a parameter's drag writes four bytes and recompiles nothing, while an
 //! edit to the text recompiles -- and what the verb refuses.
 

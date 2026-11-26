@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
 //! The one guard every file a console line names goes through while an agent is driving
-//! (`mcp-server-spec.md` §9.2).
+//! (the MCP server spec §9.2).
 //!
 //! **One function, asked of the arguments, not one check per verb.** It is called where a line's
 //! arguments are read, so a verb added tomorrow that takes `file=` is covered without anyone

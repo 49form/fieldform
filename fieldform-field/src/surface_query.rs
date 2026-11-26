@@ -22,11 +22,13 @@ pub const CREASE_ANGLE_DEG: f64 = 20.0;
 pub struct Crossing {
     /// Distance along the line from its origin.
     pub t: f64,
+    /// Where it crossed, millimetres: the origin plus `t` along the normalised direction.
     pub point: Point3<f64>,
     /// The value goes from positive to negative along the line here: the line enters material.
     pub entering: bool,
 }
 
+/// Why a search along a line gave no list.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SearchError {
     /// More samples or more crossings than a line may have. A partial list would be an answer

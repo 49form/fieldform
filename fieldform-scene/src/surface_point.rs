@@ -45,6 +45,7 @@ pub struct SurfacePoint {
 /// The surface's own directions at the point, which an axis or a plane on it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Solved {
+    /// The surface's unit normal at the point, in world, pointing out of the material.
     pub normal: [f64; 3],
     /// The roll about the normal: the frame's first across axis laid into the tangent plane.
     pub x: [f64; 3],
@@ -57,7 +58,10 @@ pub enum GuideFrame {
     /// The body's own frame, which moves and turns with it and depends on nothing of its extent.
     Body,
     /// A plane block's frame: its origin, its normal as Z, its own X as X.
-    Plane { node: NodeId },
+    Plane {
+        /// The plane block, by id.
+        node: NodeId,
+    },
 }
 
 /// The question a point asks of its body.
@@ -75,6 +79,7 @@ pub enum Guide {
     /// the face the point was put on. Neither needs an axis chosen or a U and a V typed, which is
     /// what the ray below asked of a click.
     Spot {
+        /// Where the point was put, in millimetres in the frame.
         #[serde(with = "seed_numbers::required")]
         at: [ParamRef; 3],
         /// Unit length, in the frame. Written once by the gesture; the solve never rewrites it.
@@ -85,16 +90,22 @@ pub enum Guide {
     /// you look down at the top of something; `flipped` reverses it. Typed from the console, for a
     /// place given as numbers on a grid.
     Ray {
+        /// The frame's axis the line runs along.
         along: Axis,
+        /// Whether it comes from the minus side and travels toward the plus.
         flipped: bool,
+        /// Where the line crosses the first axis across `along`, in millimetres in the frame.
         #[serde(with = "number_or_ref")]
         u: ParamRef,
+        /// Where it crosses the second, in millimetres in the frame.
         #[serde(with = "number_or_ref")]
         v: ParamRef,
+        /// Which crossings of the line count.
         facing: Facing,
     },
     /// The surface point nearest a seed at three millimetre coordinates in the frame.
     Nearest {
+        /// The seed, in millimetres in the frame.
         #[serde(with = "seed_numbers::required")]
         at: [ParamRef; 3],
     },

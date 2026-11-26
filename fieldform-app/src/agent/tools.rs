@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! The tools, as JSON in and JSON out (`mcp-server-spec.md` §5), with no protocol in sight.
+//! The tools, as JSON in and JSON out (the MCP server spec §5), with no protocol in sight.
 //!
 //! **Kept free of rmcp on purpose.** A tool is a function of the `App` and some arguments; the
 //! transport only carries them. That makes every tool testable on a headless `App`, and means a
@@ -333,7 +333,7 @@ pub(crate) fn definitions() -> Vec<(&'static str, &'static str, J, bool)> {
     ]
 }
 
-/// What the server tells a client when it connects (`mcp-server-spec.md` §8).
+/// What the server tells a client when it connects (the MCP server spec §8).
 pub(crate) const INSTRUCTIONS: &str = "FieldForm is a field-based CAD kernel. All lengths are millimetres. \
 A part's shape is the union of its bodies; a body is a block nothing else consumes; a boolean takes a list \
 and consumes what it is given. Names are labels and ids are stable: refer to blocks by name in lines, by id \

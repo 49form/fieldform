@@ -52,7 +52,7 @@ pub struct SurfacePoint {
     /// `2πN·s`, so its world gradient magnitude is `2πN·‖∇s‖`, and that is the number the
     /// thickness correction needs. A quad mesh's parametrization has shear, so `∇s` and `∇t`
     /// are not orthogonal and neither is aligned with anything convenient — which is exactly
-    /// the case `cell-map-family.md` §1 shows only the row *norms* survive into the formula.
+    /// the case the cell map family note §1 shows only the row *norms* survive into the formula.
     ///
     /// Exact for the tessellation: the parametric coordinates are linear across a triangle, so
     /// their gradients are constant on it and come out of the corners in closed form.
@@ -99,6 +99,7 @@ pub struct PackedSurface {
 /// Where each run starts within a [`PackedSurface`], in elements.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SurfaceLayout {
+    /// Start of the vertex positions in `floats`, three each; always nought.
     pub positions: u32,
     /// **The surface's own normals, not the triangles'.** A facet normal would be one fewer
     /// array to carry and it is the wrong vector twice over: it signs the offset differently
@@ -106,13 +107,19 @@ pub struct SurfaceLayout {
     /// direction as its third argument's gradient — so the shader would shade a normal the
     /// field does not have. Measured on a dome, the two disagree by up to 4.3°.
     pub normals: u32,
+    /// Start of the triangles' `(s, t)` corners in `floats`, six floats a triangle.
     pub uvs: u32,
     /// Three corners of `(∇s, ∇t)` per triangle: 18 floats, `∇s` then `∇t` per corner.
     pub gradients: u32,
+    /// Start of the BVH nodes' boxes in `floats`, six floats a node.
     pub node_bounds: u32,
+    /// Start of the triangles' vertex indices in `uints`, three each; always nought.
     pub triangles: u32,
+    /// Start of each triangle's quad-face index in `uints`, one each.
     pub faces: u32,
+    /// Start of the BVH nodes' links in `uints`, three each.
     pub node_links: u32,
+    /// Start of the BVH's leaf order in `uints`: triangle indices, one each.
     pub order: u32,
     /// How many triangles, so a shader can bound its own loops.
     pub triangle_count: u32,
@@ -631,15 +638,21 @@ pub fn query_packed(packed: &PackedSurface, p: Point3<f64>) -> PackedHit {
 /// only interesting half of the transcription unchecked.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PackedHit {
+    /// Where in the face, in its own `(s, t)`, both in `[0, 1]` — see [`SurfacePoint::st`].
     pub st: [f64; 2],
+    /// How far off the surface, millimetres, signed by which side — see [`SurfacePoint::offset`].
     pub offset: f64,
     /// See [`SurfacePoint::along`].
     pub along: f64,
+    /// The quad mesh's face index, as [`SurfacePoint::face`] holds it as a `FaceId`.
     pub face: u32,
     /// Which tessellated triangle answered — see [`SurfacePoint::triangle`].
     pub triangle: u32,
+    /// `∇_world s` where the point landed, per millimetre — see [`SurfacePoint::ds`].
     pub ds: Vector3<f64>,
+    /// `∇_world t`, the same way — see [`SurfacePoint::dt`].
     pub dt: Vector3<f64>,
+    /// The surface's own unit normal there — see [`SurfacePoint::normal`].
     pub normal: Vector3<f64>,
 }
 
@@ -857,7 +870,7 @@ mod tests {
         let hit = map.at(Point3::new(2.25, 1.75, 1.0));
         assert_eq!(
             hit.face,
-            FaceId::from_index(1 * 4 + 2),
+            FaceId::from_index(4 + 2), // row one of four, column two
             "column 2, row 1 of a four-by-four panel"
         );
         assert!(

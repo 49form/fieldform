@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! Split and the Axis command — `cad-parity-v1-instructions.md` §1 and §3.
+//! Split and the Axis command — the cad parity v1 instructions §1 and §3.
 //!
 //! Neither adds a kind of block. A split is two booleans over one body and one tool, and an axis
 //! is a straight line, which is what every block that takes a direction already takes. Both live

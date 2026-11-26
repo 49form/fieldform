@@ -2,7 +2,7 @@
 // Copyright (c) 2026 49form
 //! Reading a solid STEP file into a triangle mesh the document can hold.
 //!
-//! Stage 1 of the two `import.md` describes: tessellate the B-rep and treat the result as a
+//! Stage 1 of the two the import note describes: tessellate the B-rep and treat the result as a
 //! closed mesh. Stage 2 — the surfaces themselves as an exact field leaf — is backlog item 19,
 //! and the same kernel underneath can answer it.
 //!
@@ -94,7 +94,7 @@ pub struct StepReport {
     pub open_edges_before_healing: Option<usize>,
     /// Kinds of thing this build did not convert, by name and count.
     ///
-    /// `import.md`'s standing requirement, and only truthful if written at import time: the
+    /// The import note's standing requirement, and only truthful if written at import time: the
     /// record of what a later build stands to recover from the same source.
     pub unconverted: BTreeMap<String, usize>,
 }
@@ -342,7 +342,7 @@ fn mesh_one(
     if mesh.skipped_faces > 0 {
         // A face OCCT could not triangulate leaves a hole, and holes are what stop a mesh
         // becoming a field. Named rather than left to be inferred from an edge count: this is
-        // the record `import.md` asks for of what a later build could recover.
+        // the record the import note asks for of what a later build could recover.
         *report
             .unconverted
             .entry("face (no triangulation)".to_owned())

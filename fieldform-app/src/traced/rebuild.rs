@@ -4,39 +4,18 @@
 
 use super::*;
 
-/// A cage's own axis-aligned box, with the margin a bake wants around it.
-///
-/// The same measurement the app makes for the cage it is editing — shared rather than repeated,
-/// because a bake box that disagreed with the one the camera is framed on would clip the body
-/// at whichever edge the two differ by.
+/// A cage's own axis-aligned box, with the margin a bake wants around it
+/// (`cage_helpers::bake_box`). The app's own `cage_box` pads by 8 % where a bake pads by 5 %, and
+/// that difference was kept as it was found.
 fn cage_box(cage: &fieldform_cage::QuadMesh) -> (Point3<f64>, Point3<f64>) {
-    let mut lo = Point3::new(f64::MAX, f64::MAX, f64::MAX);
-    let mut hi = Point3::new(f64::MIN, f64::MIN, f64::MIN);
-    for v in cage.vertex_ids() {
-        let p = cage.vertex_position(v);
-        lo = Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
-        hi = Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
-    }
-    if !lo.x.is_finite() {
-        return (Point3::origin(), Point3::origin());
-    }
-    // The limit surface lies inside the control hull, so the hull with a little room is a box
-    // the surface certainly fits in.
-    let margin = (hi - lo).norm() * 0.05;
-    (
-        Point3::new(lo.x - margin, lo.y - margin, lo.z - margin),
-        Point3::new(hi.x + margin, hi.y + margin, hi.z + margin),
-    )
+    crate::cage_helpers::bake_box(cage)
 }
 
-/// How far a cage is subdivided before its field is sampled for a bake.
-///
-/// Its own subdivision depth, from its own size: a 10 mm cage and a metre one need different
-/// numbers of levels to land within the same tolerance, and using one cage's depth for another
-/// is how a small body comes out faceted beside a large one that looks fine.
+/// How far a cage is subdivided before its field is sampled for a bake
+/// (`cage_helpers::bake_levels`, which the model check asks as well). Using one cage's depth for
+/// another is how a small body comes out faceted beside a large one that looks fine.
 pub(super) fn cage_levels(cage: &fieldform_cage::QuadMesh, tolerance_mm: f64) -> usize {
-    let (lo, hi) = cage_box(cage);
-    fieldform_field::levels_for_tolerance((hi - lo).norm(), tolerance_mm)
+    crate::cage_helpers::bake_levels(cage, tolerance_mm)
 }
 
 /// What one leaf's band is filed under: everything the band depends on, so a band is reused
@@ -699,7 +678,9 @@ impl TracedView {
                         Quality::Draft => scene.tolerance_mm * 4.0,
                         // And finer than that on Enchilada (`profile_fineness`): the margin a
                         // baked outline is drawn fat by halves, and a knife edge's chamfer with it.
-                        Quality::Final => scene.tolerance_mm / scene.profile_fineness,
+                        Quality::Final => {
+                            scene.tolerance_mm / scene.profile_fineness / held_section_fineness(scene.graph, *node)
+                        }
                     },
                     scene.profile_degrees,
                     scene.reads_mm,
@@ -1006,4 +987,20 @@ fn profile_points(
         None => profile,
     };
     Some(profile)
+}
+
+/// How much finer a sweep's section is baked when it is held flush or parallel: four times.
+///
+/// **Such a section turns in its own plane as its path bends**, so a point on one of its faces
+/// crosses the bake's grid on the way along, and the normal read off a grid steps at every cell it
+/// crosses: a 6 mm square started flush round a bend showed stripes across its outer face at every
+/// rung of the path's flattening, and its corners drawn round, where the same square held square and
+/// a cylinder under the same light were smooth. Four times finer took both away, and the bake costs
+/// what it did: 0.4 ms against 0.6, and 180 KB against 42. A section held square keeps its grid,
+/// since its faces keep their place on it.
+fn held_section_fineness(graph: &fieldform_scene::Graph, node: fieldform_scene::NodeId) -> f64 {
+    match graph.node(node) {
+        Some(fieldform_scene::Node::Sweep { section, .. }) if *section != fieldform_scene::Section::Square => 4.0,
+        _ => 1.0,
+    }
 }

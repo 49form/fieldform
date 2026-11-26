@@ -29,6 +29,14 @@
 //!
 //! Neither is an optimisation. A simplifier that skips them produces a mesh that looks finer
 //! and is broken, which is worse than one that is merely heavy.
+//!
+//! # Where a triangle may be long
+//!
+//! Anywhere the field says it lies on the surface, which on a flat face is any length at all.
+//! The pass used to refuse every triangle longer than twelve tolerances, and at an export's
+//! tolerances every triangle of a flat face is longer than that: a plate came out with the
+//! triangles it went in with. [`within_tolerance`] says what is asked of a long triangle
+//! instead and why that is enough; [`NO_NEEDLE`] says what keeps one from being made thin.
 
 use std::collections::{HashMap, HashSet};
 
@@ -40,12 +48,19 @@ use crate::{FieldMesh, ScalarField};
 /// What a simplification pass did, so a caller can say whether it was worth running.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Simplified {
+    /// The mesh's triangle count as it came in.
     pub triangles_before: usize,
+    /// The triangle count once the pass had collapsed all it could.
     pub triangles_after: usize,
     /// Collapses refused because the surface would have moved too far.
     pub refused_for_error: usize,
     /// Collapses refused because the mesh would have stopped being one.
     pub refused_for_topology: usize,
+    /// Collapses refused because a long triangle would have been left thinner than it was, and
+    /// thinner than the pass may make one. See [`NO_NEEDLE`].
+    pub refused_for_shape: usize,
+    /// How many sweeps it took, the last of them the one that found nothing left to collapse.
+    pub sweeps: usize,
 }
 
 impl Simplified {
@@ -62,24 +77,69 @@ impl Simplified {
 /// Collapses every edge that can go without moving the surface more than `tolerance_mm`.
 ///
 /// Sweeps until nothing more will collapse. Each sweep considers the shortest edges first, so
-/// the slivers a dual contour leaves along a crease are the first to go and the large triangles
-/// on a flat face are left alone — which is the shape of saving that was wanted, rather than a
-/// uniform thinning that would soften everything equally.
+/// the slivers a dual contour leaves along a crease are the first to go, and a flat face is
+/// thinned from its finest corner outward rather than everywhere at once.
+///
+/// **The fewest triangles the tolerance allows, whatever their shape.** A flat face comes out
+/// as a fan of long thin triangles from the few vertices its outline needs, which is what a
+/// file wants and a wireframe does not. [`simplify_keeping_shape`] is the same pass for
+/// somebody who will look at the triangles.
 pub fn simplify(
     mesh: &mut FieldMesh,
     field: &(dyn ScalarField + Sync),
     tolerance_mm: f64,
 ) -> Simplified {
-    simplify_cancellable(mesh, field, tolerance_mm, &crate::Cancel::default())
+    simplify_no_sharper_than(mesh, field, tolerance_mm, NO_SPLINTER)
+}
+
+/// [`simplify`], making no needle: a collapse that would leave a long triangle with a corner
+/// sharper than [`NO_NEEDLE`] is refused, unless the triangle was long already and is left no
+/// sharper than it was.
+///
+/// More triangles than [`simplify`] leaves, on a part of flat faces several times as many, and
+/// every one of them where the same tolerance puts it. What the difference buys is the mesh
+/// between a fine outline and a coarse face: rings of triangles that grow, where the other
+/// leaves a fan of needles from the far corner.
+pub fn simplify_keeping_shape(
+    mesh: &mut FieldMesh,
+    field: &(dyn ScalarField + Sync),
+    tolerance_mm: f64,
+) -> Simplified {
+    simplify_no_sharper_than(mesh, field, tolerance_mm, NO_NEEDLE)
+}
+
+/// The pass with the limit on a long triangle's sharpest corner given, in radians: what
+/// [`simplify`] and [`simplify_keeping_shape`] each are at a limit of their own. Here so that the
+/// table the second one's limit was chosen from can be printed again
+/// (`examples/kernel_audit.rs`, `reduce`).
+pub fn simplify_no_sharper_than(
+    mesh: &mut FieldMesh,
+    field: &(dyn ScalarField + Sync),
+    tolerance_mm: f64,
+    sharpest: f64,
+) -> Simplified {
+    reduce(mesh, field, tolerance_mm, sharpest, &crate::Cancel::default())
         .expect("a token nobody holds is never set")
 }
 
-/// [`simplify`], or `None` if `cancel` was set first. The mesh is left part-reduced when that
-/// happens, which is fine: a cancelled tessellation throws its mesh away.
+/// [`simplify`] or, with `keep_shape`, [`simplify_keeping_shape`]; `None` if `cancel` was set
+/// first. The mesh is left part-reduced when that happens, which is fine: a cancelled
+/// tessellation throws its mesh away.
 pub(crate) fn simplify_cancellable(
     mesh: &mut FieldMesh,
     field: &(dyn ScalarField + Sync),
     tolerance_mm: f64,
+    keep_shape: bool,
+    cancel: &crate::Cancel,
+) -> Option<Simplified> {
+    reduce(mesh, field, tolerance_mm, if keep_shape { NO_NEEDLE } else { NO_SPLINTER }, cancel)
+}
+
+fn reduce(
+    mesh: &mut FieldMesh,
+    field: &(dyn ScalarField + Sync),
+    tolerance_mm: f64,
+    needle: f64,
     cancel: &crate::Cancel,
 ) -> Option<Simplified> {
     let before = mesh.triangles.len();
@@ -88,6 +148,8 @@ pub(crate) fn simplify_cancellable(
         triangles_after: before,
         refused_for_error: 0,
         refused_for_topology: 0,
+        refused_for_shape: 0,
+        sweeps: 0,
     };
     if mesh.triangles.is_empty() {
         return Some(report);
@@ -107,21 +169,30 @@ pub(crate) fn simplify_cancellable(
     }
     live.extend_from_slice(&mesh.triangles);
     let mut gone = cancel.filled(live.len(), false)?;
+    // Before the first sweep nothing has been judged, which is every vertex having just been
+    // reached: the first sweep judges every edge.
+    let mut carried = Carried {
+        touched: cancel.filled(mesh.positions.len(), true)?,
+        refused: cancel.filled(live.len() * 3, NOT_REFUSED)?,
+    };
 
-    for _ in 0..24 {
+    for _ in 0..MOST_SWEEPS {
         let collapsed = sweep(
             mesh,
             field,
             tolerance_mm,
+            needle,
             &mut moved_to,
-            &mut live,
+            &live,
             &mut gone,
+            &mut carried,
             &mut report,
             cancel,
-        );
+        )?;
         if cancel.is_cancelled() {
             return None;
         }
+        report.sweeps += 1;
         if collapsed == 0 {
             break;
         }
@@ -168,175 +239,485 @@ fn resolve(moved_to: &[u32], mut v: u32) -> u32 {
     v
 }
 
-/// One pass over the edges, shortest first. Returns how many collapsed.
+/// What one sweep leaves for the next.
+///
+/// **A sweep after the first has almost nothing new to ask, and this is how it knows.** Whether
+/// an edge may collapse is read off the triangles round its two ends, and a collapse changes a
+/// triangle only by reaching every corner it has. So an edge neither of whose ends the last sweep
+/// reached has the neighbourhood it had when it was last judged, and the verdict it was given
+/// then is the verdict it would be given now. Sweeps repeat until one collapses nothing, and
+/// before this each of them judged every edge still standing: nine sweeps on a mesh of 700
+/// thousand triangles judged 600 thousand edges apiece to find 108 collapses in the eighth and
+/// none in the ninth (`examples/kernel_audit.rs`).
+struct Carried {
+    /// The vertices an accepted collapse reached in the sweep before this one.
+    touched: Vec<bool>,
+    /// For each edge that was judged and refused, why -- [`REFUSED_FOR_ERROR`],
+    /// [`REFUSED_FOR_TOPOLOGY`] or [`REFUSED_FOR_SHAPE`] -- kept against the place the edge first
+    /// appears among the triangles' corners, three to a triangle. That place is the edge's own
+    /// for as long as nothing reaches it: the triangles holding an edge are the ones round both
+    /// its ends.
+    refused: Vec<u8>,
+}
+
+const NOT_REFUSED: u8 = 0;
+const REFUSED_FOR_ERROR: u8 = 1;
+const REFUSED_FOR_TOPOLOGY: u8 = 2;
+const REFUSED_FOR_SHAPE: u8 = 3;
+
+/// How many sweeps a reduction may take. A sweep makes no collapse in the neighbourhood of
+/// another, so each takes a share of what is left to take, and the count is what bounds a run
+/// rather than what ends one: a sweep that collapses nothing is the end.
+const MOST_SWEEPS: usize = 256;
+
+/// A corner of a triangle that is no longer there.
+const GONE: u32 = u32::MAX;
+
+/// Which triangles touch each vertex, over what is still there: a run for every vertex in one
+/// array, in the order of the triangles.
+struct Incident {
+    starts: Vec<usize>,
+    triangles: Vec<usize>,
+}
+
+impl Incident {
+    /// `standing` is each triangle's corners as they now stand, or [`GONE`].
+    fn of(standing: &[[u32; 3]], vertices: usize, cancel: &crate::Cancel) -> Option<Self> {
+        let mut starts: Vec<usize> = cancel.filled(vertices + 1, 0)?;
+        for t in standing.iter().filter(|t| t[0] != GONE) {
+            for &v in t {
+                starts[v as usize + 1] += 1;
+            }
+        }
+        for v in 0..vertices {
+            starts[v + 1] += starts[v];
+        }
+        let mut triangles: Vec<usize> = cancel.filled(starts[vertices], 0)?;
+        let mut filled: Vec<u32> = cancel.filled(vertices, 0)?;
+        for (i, t) in standing.iter().enumerate().filter(|(_, t)| t[0] != GONE) {
+            for &v in t {
+                triangles[starts[v as usize] + filled[v as usize] as usize] = i;
+                filled[v as usize] += 1;
+            }
+        }
+        Some(Self { starts, triangles })
+    }
+
+    /// The triangles round `v`, or `None` where there are none.
+    fn get(&self, v: u32) -> Option<&[usize]> {
+        let run = &self.triangles[self.starts[v as usize]..self.starts[v as usize + 1]];
+        (!run.is_empty()).then_some(run)
+    }
+}
+
+/// What a sweep learnt of one edge when it asked.
+enum Asked {
+    /// Reached by a collapse this sweep has already made: not this sweep's to ask about.
+    Passed,
+    /// Refused when last judged, and nothing has reached it since.
+    Remembered(u8),
+    Judged(Option<Judged>),
+}
+
+/// One pass over the edges, shortest first. Returns how many collapsed, or `None` if it could
+/// not hold what it needs.
+#[allow(clippy::too_many_arguments)]
 fn sweep(
     mesh: &mut FieldMesh,
     field: &(dyn ScalarField + Sync),
     tolerance_mm: f64,
+    needle: f64,
     moved_to: &mut [u32],
     live: &[[u32; 3]],
     gone: &mut [bool],
+    carried: &mut Carried,
     report: &mut Simplified,
     cancel: &crate::Cancel,
-) -> usize {
-    // Which triangles touch each vertex, over what is still there.
-    let mut around: HashMap<u32, Vec<usize>> = HashMap::new();
-    for (i, t) in live.iter().enumerate() {
-        if gone[i] {
-            continue;
-        }
-        for &v in t {
-            around.entry(resolve(moved_to, v)).or_default().push(i);
-        }
-    }
+) -> Option<usize> {
+    // **What is still there, laid out by sorting rather than by hashing.** Each sweep needs the
+    // triangles round every vertex and the edges shortest first, and built them as a hash table
+    // of vectors and a hash set: a quarter of a second a sweep on a mesh of 700 thousand
+    // triangles, on one thread, which was as much as the judging once that was shared out.
+    let standing: Vec<[u32; 3]> = {
+        let (moved_to, gone) = (&*moved_to, &*gone);
+        live.par_iter()
+            .zip(gone.par_iter())
+            .map(|(t, gone)| if *gone { [GONE; 3] } else { t.map(|v| resolve(moved_to, v)) })
+            .collect()
+    };
+    let around = Incident::of(&standing, mesh.positions.len(), cancel)?;
 
     // Candidate edges, shortest first: the slivers a crease leaves are the ones worth removing,
     // and a long edge on a flat face is already doing its job.
-    let mut edges: Vec<(f64, u32, u32)> = Vec::new();
-    let mut seen: HashSet<(u32, u32)> = HashSet::new();
-    for (i, t) in live.iter().enumerate() {
-        if gone[i] {
+    //
+    // Every corner names an edge; sorted, an edge's namings are a run, and the first of the run
+    // is where the edge first appears. Equal lengths are taken in the order the edges first
+    // appear, which is the order a list filled by walking the triangles had them in.
+    let mut named: Vec<(u64, u64)> = Vec::new();
+    if named.try_reserve_exact(standing.len() * 3).is_err() {
+        cancel.out_of_memory();
+        return None;
+    }
+    for (i, t) in standing.iter().enumerate() {
+        if t[0] == GONE {
             continue;
         }
         for k in 0..3 {
-            let (a, b) = (resolve(moved_to, t[k]), resolve(moved_to, t[(k + 1) % 3]));
-            if a == b {
-                continue;
-            }
-            let key = (a.min(b), a.max(b));
-            if seen.insert(key) {
-                let d = (mesh.positions[a as usize] - mesh.positions[b as usize]).norm();
-                edges.push((d, key.0, key.1));
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            if a != b {
+                named.push((edge_key(a, b), (i * 3 + k) as u64));
             }
         }
     }
-    edges.sort_by(|x, y| x.0.total_cmp(&y.0));
+    named.par_sort_unstable();
+    named.dedup_by_key(|n| n.0);
+    let mut edges: Vec<(f64, u64, u64)> = {
+        let positions = &mesh.positions;
+        named
+            .par_iter()
+            .map(|&(key, place)| {
+                let (a, b) = ((key >> 32) as usize, key as u32 as usize);
+                ((positions[a] - positions[b]).norm(), place, key)
+            })
+            .collect()
+    };
+    drop(named);
+    edges.par_sort_unstable_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
 
     let mut collapsed = 0;
-    let mut touched: HashSet<u32> = HashSet::new();
-    for (n, (_, a, b)) in edges.into_iter().enumerate() {
-        // Every thousand edges rather than every one: a collapse is a handful of field queries,
-        // so a thousand of them is still a small fraction of a second.
-        if n % 1024 == 0 && cancel.is_cancelled() {
-            return collapsed;
+    let mut touched: Vec<bool> = cancel.filled(mesh.positions.len(), false)?;
+    // **Judged a batch at a time, side by side; made one at a time, in the order they came.**
+    //
+    // Whether an edge may collapse is read off its own neighbourhood -- the triangles round its
+    // two ends -- and the field. And nothing in a neighbourhood an accepted collapse has reached
+    // is collapsed again this sweep: that is what `touched` is for, below. So an edge neither of
+    // whose ends is touched has a neighbourhood nothing has changed since the sweep began, and its
+    // verdict is the same whether it is asked now or when its turn comes. Each batch is judged at
+    // once against the mesh as the batch found it, and then walked in order: an edge an earlier
+    // collapse *of the same batch* has since reached is passed over, exactly as it would have
+    // been in turn, and its verdict, judged for nothing, is dropped uncounted. The collapses made
+    // and the refusals counted are, one for one, what judging in turn made.
+    //
+    // The judging is where a sweep's time is -- five or six hundred field readings an edge that
+    // gets as far as being judged -- and it was on one thread: 107 s of a reduce on 2.2 million
+    // triangles (`examples/kernel_audit.rs`).
+    for batch in edges.chunks(JUDGED_AT_ONCE) {
+        if cancel.is_cancelled() {
+            return Some(collapsed);
         }
-        // **Nothing in an accepted collapse's neighbourhood may move again this sweep.**
-        //
-        // Not just the two ends: every vertex of every triangle the collapse touched. Those
-        // triangles were *checked* against the field in their new shape, and moving one of
-        // their corners afterwards invalidates a check that has already been passed. Guarding
-        // only the two ends left that hole, and it is what let a mesh claiming 0.1 mm stray
-        // 4.6 mm — each collapse legal on its own, and the neighbours' approvals quietly
-        // expired.
-        //
-        // A sweep therefore accepts fewer collapses, and the sweeps repeat until nothing more
-        // will go, which recovers the throughput without recovering the error.
-        if touched.contains(&a) || touched.contains(&b) {
-            continue;
-        }
-        let (a, b) = (resolve(moved_to, a), resolve(moved_to, b));
-        if a == b {
-            continue;
-        }
-        let (Some(fa), Some(fb)) = (around.get(&a), around.get(&b)) else { continue };
-
-        // Where the merged vertex goes: onto the surface, from the midpoint.
-        //
-        // One Newton step, which is exact for a plane and close for anything flatter than the
-        // edge is long. The check below is what decides whether close was close enough, so this
-        // only has to be a good guess rather than a solution.
-        let mid = Point3::from(
-            (mesh.positions[a as usize].coords + mesh.positions[b as usize].coords) * 0.5,
-        );
-        let value = field.distance(mid);
-        let normal = crate::mesh::surface_normal(field, mid, tolerance_mm.max(1e-6) * 0.5);
-        let target = mid - normal * value;
-
-        // **The field decides, and it is asked between the vertices as well as at them.**
-        //
-        // A quadric would ask the triangles being removed, which agree with themselves even
-        // when they are a fringe standing off the true surface. The field says where the
-        // surface actually is.
-        //
-        // But asking only where the new vertex lands is not enough, and a test caught it: every
-        // vertex of a tetrahedron inscribed in a sphere sits exactly on that sphere, so a check
-        // at the vertices alone permits simplifying a sphere to four triangles. What moves is
-        // the surface *between* them. So each triangle that would survive is sampled at its
-        // centroid and its edge midpoints, which is where a flat triangle strays furthest from
-        // a curved surface.
-        let ring: Vec<usize> = {
-            let mut r: Vec<usize> = fa.iter().chain(fb.iter()).copied().collect();
-            r.sort_unstable();
-            r.dedup();
-            r.into_iter().filter(|i| !gone[*i]).collect()
+        let asked: Vec<Asked> = {
+            let mesh: &FieldMesh = mesh;
+            let (moved_to, gone, touched, around, carried) =
+                (&*moved_to, &*gone, &touched, &around, &*carried);
+            batch
+                .par_iter()
+                .map(|&(_, place, key)| {
+                    let (a, b) = ((key >> 32) as u32, key as u32);
+                    // **Nothing in an accepted collapse's neighbourhood may move again this
+                    // sweep.**
+                    //
+                    // Not just the two ends: every vertex of every triangle the collapse touched.
+                    // Those triangles were *checked* against the field in their new shape, and
+                    // moving one of their corners afterwards invalidates a check that has already
+                    // been passed. Guarding only the two ends left that hole, and it is what let a
+                    // mesh claiming 0.1 mm stray 4.6 mm — each collapse legal on its own, and the
+                    // neighbours' approvals quietly expired.
+                    //
+                    // A sweep therefore accepts fewer collapses, and the sweeps repeat until
+                    // nothing more will go, which recovers the throughput without recovering the
+                    // error.
+                    if touched[a as usize] || touched[b as usize] {
+                        return Asked::Passed;
+                    }
+                    let refused = carried.refused[place as usize];
+                    if refused != NOT_REFUSED
+                        && !carried.touched[a as usize]
+                        && !carried.touched[b as usize]
+                    {
+                        return Asked::Remembered(refused);
+                    }
+                    Asked::Judged(judge(
+                        mesh,
+                        field,
+                        tolerance_mm,
+                        needle,
+                        moved_to,
+                        live,
+                        gone,
+                        around,
+                        a,
+                        b,
+                    ))
+                })
+                .collect()
         };
-        let dying: Vec<usize> = ring
-            .iter()
-            .copied()
-            .filter(|i| {
-                let v: Vec<u32> =
-                    live[*i].iter().map(|x| resolve(moved_to, *x)).collect();
-                v.contains(&a) && v.contains(&b)
-            })
-            .collect();
-
-        let at = |v: u32| {
-            let v = resolve(moved_to, v);
-            if v == a || v == b { target } else { mesh.positions[v as usize] }
-        };
-        let mut strays = field.distance(target).abs() > tolerance_mm;
-        for &i in &ring {
-            // `continue`, not `break`. A dying triangle is simply not checked — it is going
-            // away — but the ones after it in the ring still must be, and breaking here skipped
-            // every triangle past the first casualty. That single word is what let a mesh
-            // claiming 0.1 mm stray 4.1 mm: most of each collapse's neighbourhood was never
-            // looked at.
-            if dying.contains(&i) {
+        for (&(_, place, key), asked) in batch.iter().zip(asked) {
+            let (a, b) = ((key >> 32) as u32, key as u32);
+            // Reached by a collapse made since the batch was asked: not this sweep's any more.
+            if touched[a as usize] || touched[b as usize] {
                 continue;
             }
-            if strays {
-                break;
+            let collapse = match asked {
+                Asked::Passed | Asked::Judged(None) => continue,
+                Asked::Remembered(refused) => {
+                    match refused {
+                        REFUSED_FOR_ERROR => report.refused_for_error += 1,
+                        REFUSED_FOR_SHAPE => report.refused_for_shape += 1,
+                        _ => report.refused_for_topology += 1,
+                    }
+                    continue;
+                }
+                Asked::Judged(Some(Judged::Strays)) => {
+                    report.refused_for_error += 1;
+                    carried.refused[place as usize] = REFUSED_FOR_ERROR;
+                    continue;
+                }
+                Asked::Judged(Some(Judged::Breaks)) => {
+                    report.refused_for_topology += 1;
+                    carried.refused[place as usize] = REFUSED_FOR_TOPOLOGY;
+                    continue;
+                }
+                Asked::Judged(Some(Judged::Needles)) => {
+                    report.refused_for_shape += 1;
+                    carried.refused[place as usize] = REFUSED_FOR_SHAPE;
+                    continue;
+                }
+                Asked::Judged(Some(Judged::Collapses(collapse))) => collapse,
+            };
+            let (a, b) = (collapse.a, collapse.b);
+            for &i in &collapse.dying {
+                gone[i] = true;
             }
-            let t = live[i];
-            let (p0, p1, p2) = (at(t[0]), at(t[1]), at(t[2]));
-            strays = !within_tolerance(field, p0, p1, p2, tolerance_mm);
-        }
-        if strays {
-            report.refused_for_error += 1;
-            continue;
-        }
-
-        if !link_condition(mesh, live, moved_to, fa, fb, a, b, &dying)
-            || flips(mesh, live, moved_to, &ring, &dying, a, b, target)
-        {
-            report.refused_for_topology += 1;
-            continue;
-        }
-
-        for i in dying {
-            gone[i] = true;
-        }
-        // **The surviving vertex takes the position the check approved.**
-        //
-        // Without this the collapse keeps `a` where it was, which is somewhere the check never
-        // looked — up to half an edge from the point it validated. A test caught it: at a
-        // tolerance of zero a vertex still moved 0.025 mm, which is the distance between the
-        // point that was approved and the point that was kept.
-        mesh.positions[a as usize] = target;
-        mesh.normals[a as usize] =
-            crate::mesh::surface_normal(field, target, tolerance_mm.max(1e-6) * 0.5);
-        moved_to[b as usize] = a;
-        touched.insert(a);
-        touched.insert(b);
-        for &i in &ring {
-            for &v in &live[i] {
-                touched.insert(resolve(moved_to, v));
+            // **The surviving vertex takes the position the check approved.**
+            //
+            // Without this the collapse keeps `a` where it was, which is somewhere the check
+            // never looked — up to half an edge from the point it validated. A test caught it: at
+            // a tolerance of zero a vertex still moved 0.025 mm, which is the distance between the
+            // point that was approved and the point that was kept.
+            mesh.positions[a as usize] = collapse.target;
+            mesh.normals[a as usize] = collapse.normal;
+            moved_to[b as usize] = a;
+            touched[a as usize] = true;
+            touched[b as usize] = true;
+            for &i in &collapse.ring {
+                for &v in &live[i] {
+                    touched[resolve(moved_to, v) as usize] = true;
+                }
             }
+            collapsed += 1;
         }
-        collapsed += 1;
     }
 
-    collapsed
+    carried.touched = touched;
+    Some(collapsed)
+}
+
+/// How many edges of a sweep are judged at once. About what the sweep used to look up from
+/// between, to see whether it had been told to stop.
+const JUDGED_AT_ONCE: usize = 1024;
+
+/// What judging one edge found.
+enum Judged {
+    /// The surface would move further than the tolerance.
+    Strays,
+    /// The mesh would stop being a surface, or a triangle would turn over.
+    Breaks,
+    /// A long triangle would be left thinner than it was, and thinner than may be made.
+    Needles,
+    Collapses(Collapse),
+}
+
+/// A collapse that may be made: the edge's two ends as they now stand, where the one that
+/// survives goes and its normal there, and the triangles round them.
+struct Collapse {
+    a: u32,
+    b: u32,
+    target: Point3<f64>,
+    normal: Vector3<f64>,
+    ring: Vec<usize>,
+    dying: Vec<usize>,
+}
+
+/// Whether the edge `a`-`b` may collapse, read off the mesh as it stands and changing nothing.
+/// `None` where there is no edge left to ask about.
+#[allow(clippy::too_many_arguments)]
+fn judge(
+    mesh: &FieldMesh,
+    field: &(dyn ScalarField + Sync),
+    tolerance_mm: f64,
+    needle: f64,
+    moved_to: &[u32],
+    live: &[[u32; 3]],
+    gone: &[bool],
+    around: &Incident,
+    a: u32,
+    b: u32,
+) -> Option<Judged> {
+    let (a, b) = (resolve(moved_to, a), resolve(moved_to, b));
+    if a == b {
+        return None;
+    }
+    let (fa, fb) = (around.get(a)?, around.get(b)?);
+
+    let ring: Vec<usize> = {
+        let mut r: Vec<usize> = fa.iter().chain(fb.iter()).copied().collect();
+        r.sort_unstable();
+        r.dedup();
+        r.into_iter().filter(|i| !gone[*i]).collect()
+    };
+    let dying: Vec<usize> = ring
+        .iter()
+        .copied()
+        .filter(|i| {
+            let v = live[*i].map(|x| resolve(moved_to, x));
+            v.contains(&a) && v.contains(&b)
+        })
+        .collect();
+    let (at_a, at_b) = (mesh.positions[a as usize], mesh.positions[b as usize]);
+
+    // **The field decides, and it is asked between the vertices as well as at them.**
+    //
+    // A quadric would ask the triangles being removed, which agree with themselves even
+    // when they are a fringe standing off the true surface. The field says where the
+    // surface actually is.
+    //
+    // But asking only where the new vertex lands is not enough, and a test caught it: every
+    // vertex of a tetrahedron inscribed in a sphere sits exactly on that sphere, so a check
+    // at the vertices alone permits simplifying a sphere to four triangles. What moves is
+    // the surface *between* them. So each triangle the collapse would change is sampled
+    // across, by [`within_tolerance`].
+    //
+    // The triangles that putting the merged vertex at `target` would change, each by its
+    // corners with the one that moves given first: it is beside that one that a triangle shows
+    // what moving it did. A triangle with no corner that moves is as it was and is not asked
+    // about, and neither is one that is going: a dying triangle is passed over, not stopped at.
+    // Stopping at the first of them skipped every triangle after it in the ring, and that is
+    // what once let a mesh claiming 0.1 mm stray 4.1 mm.
+    let changed = |target: Point3<f64>, stays: Stays| {
+        let (ring, dying) = (&ring, &dying);
+        ring.iter().filter(move |i| !dying.contains(i)).filter_map(move |&i| {
+            let t = live[i].map(|v| resolve(moved_to, v));
+            let moves = |v: u32| (v == a && stays != Stays::A) || (v == b && stays != Stays::B);
+            let moved = (0..3).find(|&k| moves(t[k]))?;
+            Some(std::array::from_fn::<Point3<f64>, 3, _>(|k| {
+                let v = t[(moved + k) % 3];
+                if v == a || v == b { target } else { mesh.positions[v as usize] }
+            }))
+        })
+    };
+    // **Every changed triangle's middle, before any of them is sampled across.** A triangle
+    // that leans or bulges shows it in its middle, so a collapse that will be refused is
+    // refused for one reading a triangle and not a hundred -- and most of what is asked is
+    // refused: an edge between a crease and the face beside it is asked again whenever a
+    // neighbour goes, and answers no every time. The middle is also where a flat triangle
+    // stands furthest off a curved face, and the rows do not always pass through it.
+    let middles = |target: Point3<f64>, stays: Stays, within: f64| -> bool {
+        changed(target, stays).all(|[p0, p1, p2]| {
+            let middle = Point3::from((p0.coords + p1.coords + p2.coords) / 3.0);
+            field.distance(middle).abs() <= within
+        })
+    };
+
+    let mid = Point3::from((at_a.coords + at_b.coords) * 0.5);
+    let value = field.distance(mid);
+
+    // **First, a collapse that moves nothing, if there is one.**
+    //
+    // The merged vertex may go where either end is, or between them where that is on the
+    // surface already, and on a flat face one of the three leaves every triangle lying exactly
+    // where it lay: between them for two vertices of one face or one straight crease, onto the
+    // crease for a vertex of a face beside it, onto the corner for a vertex of a crease. Put
+    // half way regardless, as it always used to be, a crease's vertex is drawn into the face
+    // and a corner's along its crease -- by less than the tolerance where the two were close,
+    // which is a collapse that passes and a box with a corner cut off it. A test found exactly
+    // that: seven corners where there were eight.
+    //
+    // So what moves nothing is tried first and taken where it is there to take, and the
+    // tolerance is spent only where the surface is curved and nothing else will do. On a curved
+    // surface this asks one reading of each end and is done: a vertex the mesher left a little
+    // off the surface is not exactly on it.
+    //
+    // **And one that moves nothing but may not be made is the end of the matter.** If it would
+    // turn a triangle over or leave a needle, the edge is refused for that; it is not then
+    // bought with a lean, which would be trading the shape of the body for the shape of a
+    // triangle. That much is decided on the middles alone, which is erring toward refusing.
+    let exactly = tolerance_mm.min((tolerance_mm * 1e-6).max(1e-9));
+    let mut linked = None;
+    let mut refused = None;
+    for (target, stays) in [(mid, Stays::Neither), (at_a, Stays::A), (at_b, Stays::B)] {
+        if stays == Stays::Neither && value.abs() > exactly {
+            continue;
+        }
+        if !middles(target, stays, exactly) {
+            continue;
+        }
+        if !*linked
+            .get_or_insert_with(|| link_condition(mesh, live, moved_to, fa, fb, a, b, &dying))
+        {
+            return Some(Judged::Breaks);
+        }
+        if flips(mesh, live, moved_to, &ring, &dying, a, b, target) {
+            refused = Some(Judged::Breaks);
+            continue;
+        }
+        if needles(mesh, live, moved_to, &ring, &dying, a, b, target, tolerance_mm, needle) {
+            refused = Some(Judged::Needles);
+            continue;
+        }
+        if !changed(target, stays)
+            .all(|[p0, p1, p2]| sampled(field, p0, p1, p2, EXACT_ROWS, exactly, exactly))
+        {
+            continue;
+        }
+        let normal = match stays {
+            Stays::A => mesh.normals[a as usize],
+            Stays::B => mesh.normals[b as usize],
+            Stays::Neither => {
+                crate::mesh::surface_normal(field, target, tolerance_mm.max(1e-6) * 0.5)
+            }
+        };
+        return Some(Judged::Collapses(Collapse { a, b, target, normal, ring, dying }));
+    }
+    if refused.is_some() {
+        return refused;
+    }
+
+    // **Otherwise onto the surface from the midpoint, within the tolerance.**
+    //
+    // One Newton step, which is exact for a plane and close for anything flatter than the
+    // edge is long. The check is what decides whether close was close enough, so this only
+    // has to be a good guess rather than a solution.
+    let normal = crate::mesh::surface_normal(field, mid, tolerance_mm.max(1e-6) * 0.5);
+    let target = mid - normal * value;
+    if field.distance(target).abs() > tolerance_mm
+        || !middles(target, Stays::Neither, tolerance_mm)
+        || !changed(target, Stays::Neither).all(|[p0, p1, p2]| {
+            within_tolerance(field, p0, p1, p2, tolerance_mm, Made::ByCollapse)
+        })
+    {
+        return Some(Judged::Strays);
+    }
+
+    if !linked.unwrap_or_else(|| link_condition(mesh, live, moved_to, fa, fb, a, b, &dying))
+        || flips(mesh, live, moved_to, &ring, &dying, a, b, target)
+    {
+        return Some(Judged::Breaks);
+    }
+    if needles(mesh, live, moved_to, &ring, &dying, a, b, target, tolerance_mm, needle) {
+        return Some(Judged::Needles);
+    }
+
+    let normal = crate::mesh::surface_normal(field, target, tolerance_mm.max(1e-6) * 0.5);
+    Some(Judged::Collapses(Collapse { a, b, target, normal, ring, dying }))
+}
+
+/// Which end of a collapsing edge stays where it is.
+#[derive(Clone, Copy, PartialEq)]
+enum Stays {
+    A,
+    B,
+    /// Neither: the merged vertex goes between them.
+    Neither,
 }
 
 /// Swaps the diagonal of adjacent triangle pairs where doing so makes them less like slivers.
@@ -437,113 +818,171 @@ fn faces_outward(field: &(dyn ScalarField + Sync), a: Point3<f64>, b: Point3<f64
 
 /// What each pass after the mesher holds while it runs, charged to the run's token so a run past
 /// its memory stops at the start of a pass rather than part way into an allocation it cannot
-/// survive. Worked out from the structures each builds — a hash table of edges, a vector of
-/// neighbours per vertex — with the table's own growth and the allocator's bookkeeping, and
-/// rounded up: they are charges against a limit, not the estimate, which is measured.
-const FLIP_BYTES_PER_TRIANGLE: usize = 230;
+/// survive. Worked out from the structures each builds — a sorted table of edges, a vector of
+/// neighbours per vertex — with the allocator's bookkeeping, and rounded up: they are charges
+/// against a limit, not the estimate, which is measured. The flips' is three edges of sixteen
+/// bytes and a flag; it was 230 while the table was a hash map holding a vector per edge.
+const FLIP_BYTES_PER_TRIANGLE: usize = 56;
 const RELAX_BYTES_PER_VERTEX: usize = 200;
-const SIMPLIFY_BYTES_PER_TRIANGLE: usize = 40;
-const SIMPLIFY_BYTES_PER_VERTEX: usize = 160;
+// The reduce pass's is its triangles' corners as they stand and which of them touch each vertex,
+// every corner's edge sorted and then every edge with its length, and a byte a corner of memory.
+const SIMPLIFY_BYTES_PER_TRIANGLE: usize = 140;
+const SIMPLIFY_BYTES_PER_VERTEX: usize = 16;
 
 /// Above this smallest angle a pair is left alone. Thirty degrees is half of equilateral.
 const WORTH_FLIPPING: f64 = 30.0 * std::f64::consts::PI / 180.0;
 
+/// A pair of triangles whose shared edge is worth swapping for the other diagonal, and may be.
+struct Flip {
+    first: usize,
+    second: usize,
+    one: [u32; 3],
+    two: [u32; 3],
+    /// The edge the swap would make, as [`edge_key`] has it.
+    new_edge: u64,
+}
+
+/// An edge as one number, the lower corner in the high half: the order edges are sorted in.
+fn edge_key(a: u32, b: u32) -> u64 {
+    (u64::from(a.min(b)) << 32) | u64::from(a.max(b))
+}
+
 fn flip_pass(mesh: &mut FieldMesh, field: &(dyn ScalarField + Sync), tolerance_mm: f64) -> usize {
-    // Which triangles each edge belongs to, and which vertices are already joined.
-    let mut of_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
-    let mut joined: HashSet<(u32, u32)> = HashSet::new();
+    // Which triangles each edge belongs to, and which vertices are already joined: every
+    // triangle's three edges as `(edge, triangle)`, sorted, so an edge's triangles are a run and
+    // "is there an edge between these two" is a search.
+    //
+    // **A sorted array and not a hash table of vectors, for two reasons, both measured**
+    // (`examples/kernel_audit.rs`). The table was the pass: on a mesh of 1.9 million triangles
+    // the flips took 14.2 s while asking the field for 10 million readings, a third of a second's
+    // worth -- the rest was a vector allocated per edge, 2.8 million of them, built and dropped
+    // again on each of the handful of passes. And a hash table is walked in an order the standard
+    // library draws afresh for every table, while which pair is flipped first decides what its
+    // neighbours may still do: the same body meshed twice gave two different meshes. Sorted, the
+    // pairs are taken in the order of their edges' corners, which is the mesh's own.
+    let mut edges: Vec<(u64, u32)> = Vec::with_capacity(mesh.triangles.len() * 3);
     for (i, t) in mesh.triangles.iter().enumerate() {
         for k in 0..3 {
-            let (a, b) = (t[k], t[(k + 1) % 3]);
-            let key = (a.min(b), a.max(b));
-            of_edge.entry(key).or_default().push(i);
-            joined.insert(key);
+            edges.push((edge_key(t[k], t[(k + 1) % 3]), i as u32));
         }
     }
+    edges.par_sort_unstable();
+
+    // **Judged side by side, made in turn.** Whether a pair is worth flipping and may be is read
+    // off the two triangles, the positions and the field, and a flip moves no position: so until
+    // one of the pair is itself flipped, the answer is the same whenever it is asked. Every pair
+    // is therefore judged at once, on every core, and what is left for the walk below is the two
+    // questions that do depend on what this pass has already done. A pair it then passes over
+    // has been judged for nothing, which is a few readings more than judging in turn makes, for
+    // the dear half of the pass -- the angles and the field -- done sixteen at a time.
+    let flips: Vec<Flip> = {
+        let mesh: &FieldMesh = mesh;
+        let edges = &edges;
+        (0..edges.len().saturating_sub(1))
+            .into_par_iter()
+            .filter_map(|start| {
+                // The first of a run of exactly two: an edge shared by a pair, which is the only
+                // kind a flip is defined for.
+                let key = edges[start].0;
+                if edges[start + 1].0 != key
+                    || (start > 0 && edges[start - 1].0 == key)
+                    || edges.get(start + 2).is_some_and(|e| e.0 == key)
+                {
+                    return None;
+                }
+                let (a, c) = ((key >> 32) as u32, key as u32);
+                let (i, j) = (edges[start].1 as usize, edges[start + 1].1 as usize);
+                // **Which triangle traverses the shared edge which way decides the new winding**,
+                // and ignoring it was worth six times more inward-facing triangles than the mesh
+                // started with. In a consistently wound surface one of the pair runs `a → c` and
+                // the other `c → a`; naming them by that rather than by which came first is what
+                // makes the two new triangles come out facing the way the old pair did.
+                let traverses = |t: [u32; 3], from: u32, to: u32| {
+                    (0..3).any(|k| t[k] == from && t[(k + 1) % 3] == to)
+                };
+                let (first, second) = if traverses(mesh.triangles[i], a, c) {
+                    (i, j)
+                } else if traverses(mesh.triangles[j], a, c) {
+                    (j, i)
+                } else {
+                    // Neither runs a → c: the pair is not consistently wound here, and flipping
+                    // across an inconsistency would bake it in rather than mend it.
+                    return None;
+                };
+                let b = mesh.triangles[first].iter().copied().find(|v| *v != a && *v != c)?;
+                let d = mesh.triangles[second].iter().copied().find(|v| *v != a && *v != c)?;
+                if b == d {
+                    return None;
+                }
+
+                let p = |v: u32| mesh.positions[v as usize];
+                let before = smallest_angle(p(a), p(b), p(c)).min(smallest_angle(p(a), p(c), p(d)));
+                // **Only a pair that is actually poorly shaped is worth the field queries.** A
+                // flip can only repair a quad whose diagonal was chosen badly; where both
+                // triangles are already decent there is nothing to win, and checking anyway is
+                // what made this pass cost as much as the mesher that produced the input.
+                if before > WORTH_FLIPPING {
+                    return None;
+                }
+                let after = smallest_angle(p(b), p(a), p(d)).min(smallest_angle(p(b), p(d), p(c)));
+                if after <= before {
+                    return None;
+                }
+                // Whether the two are already joined, in the mesh as the pass found it. An edge
+                // the pass has made since is the walk's to ask about.
+                let new_edge = edge_key(b, d);
+                if edges.binary_search_by_key(&new_edge, |e| e.0).is_ok() {
+                    return None;
+                }
+
+                // The quad's boundary runs b → a → d → c, so a fan from `b` keeps the winding the
+                // pair already had. Nothing is negotiated here: the order follows from the
+                // traversal above.
+                let one = [b, a, d];
+                let two = [b, d, c];
+
+                // A flip moves no vertex, but the two new triangles are not the two old ones — a
+                // flat pair replacing a folded one cuts a corner the old pair followed. Same check
+                // a collapse makes, for the same reason.
+                let fits = |t: [u32; 3]| {
+                    within_tolerance(field, p(t[0]), p(t[1]), p(t[2]), tolerance_mm, Made::ByFlip)
+                };
+                if !fits(one) || !fits(two) {
+                    return None;
+                }
+                if !faces_outward(field, p(one[0]), p(one[1]), p(one[2]))
+                    || !faces_outward(field, p(two[0]), p(two[1]), p(two[2]))
+                {
+                    return None;
+                }
+                Some(Flip { first, second, one, two, new_edge })
+            })
+            .collect()
+    };
+    drop(edges);
 
     let mut made = 0;
     // One flip per triangle per pass. A triangle changed by one flip has stale neighbours for
     // the next, and flipping against stale adjacency is how a mesh acquires two triangles with
     // the same corners.
     let mut settled = vec![false; mesh.triangles.len()];
-
-    for ((a, c), faces) in &of_edge {
-        if faces.len() != 2 {
+    // The edges this pass makes, which the table it judged against does not hold.
+    let mut made_edges: HashSet<u64> = HashSet::new();
+    for flip in flips {
+        if settled[flip.first] || settled[flip.second] {
             continue;
         }
-        let (i, j) = (faces[0], faces[1]);
-        if settled[i] || settled[j] {
-            continue;
-        }
-        // **Which triangle traverses the shared edge which way decides the new winding**, and
-        // ignoring it was worth six times more inward-facing triangles than the mesh started
-        // with. In a consistently wound surface one of the pair runs `a → c` and the other
-        // `c → a`; naming them by that rather than by which came first is what makes the two
-        // new triangles come out facing the way the old pair did.
-        let traverses = |t: [u32; 3], from: u32, to: u32| {
-            (0..3).any(|k| t[k] == from && t[(k + 1) % 3] == to)
-        };
-        let (first, second) = if traverses(mesh.triangles[i], *a, *c) {
-            (i, j)
-        } else if traverses(mesh.triangles[j], *a, *c) {
-            (j, i)
-        } else {
-            // Neither runs a → c: the pair is not consistently wound here, and flipping across
-            // an inconsistency would bake it in rather than mend it.
-            continue;
-        };
-        let Some(b) = mesh.triangles[first].iter().copied().find(|v| v != a && v != c) else {
-            continue;
-        };
-        let Some(d) = mesh.triangles[second].iter().copied().find(|v| v != a && v != c) else {
-            continue;
-        };
-        if b == d || joined.contains(&(b.min(d), b.max(d))) {
-            continue;
-        }
-
-        let p = |v: u32| mesh.positions[v as usize];
-        let before = smallest_angle(p(*a), p(b), p(*c)).min(smallest_angle(p(*a), p(*c), p(d)));
-        // **Only a pair that is actually poorly shaped is worth the field queries.** A flip can
-        // only repair a quad whose diagonal was chosen badly; where both triangles are already
-        // decent there is nothing to win, and checking anyway is what made this pass cost as
-        // much as the mesher that produced the input.
-        if before > WORTH_FLIPPING {
-            continue;
-        }
-        let after = smallest_angle(p(b), p(*a), p(d)).min(smallest_angle(p(b), p(d), p(*c)));
-        if after <= before {
-            continue;
-        }
-
-        // The quad's boundary runs b → a → d → c, so a fan from `b` keeps the winding the pair
-        // already had. Nothing is negotiated here: the order follows from the traversal above.
-        let one = [b, *a, d];
-        let two = [b, d, *c];
-
-        // A flip moves no vertex, but the two new triangles are not the two old ones — a flat
-        // pair replacing a folded one cuts a corner the old pair followed. Same check a collapse
-        // makes, for the same reason.
-        if !within_tolerance(field, p(one[0]), p(one[1]), p(one[2]), tolerance_mm)
-            || !within_tolerance(field, p(two[0]), p(two[1]), p(two[2]), tolerance_mm)
-        {
-            continue;
-        }
-        if !faces_outward(field, p(one[0]), p(one[1]), p(one[2]))
-            || !faces_outward(field, p(two[0]), p(two[1]), p(two[2]))
-        {
-            continue;
-        }
-
-        mesh.triangles[first] = one;
-        mesh.triangles[second] = two;
         // **Within one pass, two pairs can create the same edge**, which leaves it shared by
         // four triangles — non-manifold, and it took the export from 58 such edges to 272 before
-        // this line existed. `settled` stops a *triangle* being touched twice; the new edge has
-        // to be recorded for the same reason.
-        joined.insert((b.min(d), b.max(d)));
-        settled[first] = true;
-        settled[second] = true;
+        // this was checked. `settled` stops a *triangle* being touched twice; the new edge has to
+        // be recorded for the same reason.
+        if !made_edges.insert(flip.new_edge) {
+            continue;
+        }
+        mesh.triangles[flip.first] = flip.one;
+        mesh.triangles[flip.second] = flip.two;
+        settled[flip.first] = true;
+        settled[flip.second] = true;
         made += 1;
     }
     made
@@ -563,33 +1002,196 @@ fn flip_pass(mesh: &mut FieldMesh, field: &(dyn ScalarField + Sync), tolerance_m
 /// sample; a triangle a hundred times that costs a hundredth of its area in samples, which is
 /// the price of the claim being true.
 ///
-/// Capped, because a collapse that would need more than this many samples to justify is one
-/// worth refusing outright: past that size the triangle is no longer approximating the surface,
-/// it is replacing it.
+/// # A triangle longer than [`MOST_ROWS`] tolerances
+///
+/// It used to be refused outright, on the reasoning that past that size a triangle "is no longer
+/// approximating the surface, it is replacing it". That is true of a curved surface and exactly
+/// wrong of a flat one, where a triangle of any length *is* the surface -- and at an export's
+/// tolerances every triangle of a flat face is longer than twelve of them. So the reduce pass
+/// judged every edge of a plate and collapsed none: fifteen thousand triangles in, fifteen
+/// thousand out (`examples/kernel_audit.rs`, `reduce`).
+///
+/// A collapse's triangles are now given the twelve rows whatever their length
+/// ([`Made::ByCollapse`]), which past twelve tolerances stand further apart than a tolerance.
+/// That is not the fixed set of probes over again, for three reasons that are about what a
+/// collapse can do rather than about the count:
+///
+/// - **What a collapse does to a long triangle is lean it.** A collapse moves one corner of each
+///   triangle it leaves, to a point on the surface. If the corner stays in the triangle's own
+///   face, the triangles round it cover what they covered and nothing has moved. If it leaves the
+///   face -- off a crease, round a corner, down a wall -- the triangle leans away from the surface
+///   along its whole length, by an amount that falls off evenly from the corner that moved to the
+///   edge that did not. A sample anywhere sees that; see below for the two that see it best.
+/// - **What is fine is still sampled finely.** The rows are a share of the triangle's own edges,
+///   so a short edge on the rim of a hole has its thirteen samples however far away the third
+///   corner is, and the chord a collapse makes of a curved crease is measured along the chord.
+/// - **What a curved face could hide between rows, a triangle on it cannot be long enough to
+///   reach.** A flat triangle stands off a curved surface by the square of its length, so one
+///   that passes at twelve rows is short against the curve, and its rows shorter still.
+///
+/// What this does not see is something narrower than a row that no vertex marks: a triangle laid
+/// across it reads as lying flat. But a mesh that held such a thing held it with vertices, and
+/// taking those away is a collapse of short edges among short triangles, sampled as finely as
+/// they ever were. The tests that hold this lay a hole, a groove and a boss in a flat face and
+/// measure the reduced mesh at five times the rows it was judged by.
+///
+/// **The flips still refuse** ([`Made::ByFlip`]), and not for a reason of their own: a
+/// tessellation that reduces nothing is to come out the mesh it always did.
+///
+/// # Beside the corner a collapse moved
+///
+/// A lean is greatest at the corner that moved, and there is no sample there to see it: the
+/// corner itself is on the surface, which is where the collapse put it. The two samples beside
+/// it, one along each edge, see the lean a row short of what it comes to -- so they are held a
+/// row short of the tolerance, and a lean that passes them is within the whole of it. Without
+/// that a triangle nine tolerances long could lean nine eighths of one and pass, which is what a
+/// collapse beside the edge of a plain box did: measured, 0.056 mm at a tolerance of 0.05. It
+/// costs a curved face nothing, where a triangle stands off the surface in its middle and
+/// hardly at all beside a corner that is on it.
 fn within_tolerance(
     field: &(dyn ScalarField + Sync),
     p0: Point3<f64>,
     p1: Point3<f64>,
     p2: Point3<f64>,
     tolerance_mm: f64,
+    made: Made,
 ) -> bool {
-    const MOST_ROWS: usize = 12;
     let longest = (p1 - p0).norm().max((p2 - p1).norm()).max((p0 - p2).norm());
     // One row per tolerance of edge, so neighbouring samples are about a tolerance apart.
-    let rows = ((longest / tolerance_mm.max(1e-9)).ceil() as usize).clamp(1, MOST_ROWS + 1);
-    if rows > MOST_ROWS {
+    let wanted = (longest / tolerance_mm.max(1e-9)).ceil() as usize;
+    if wanted > MOST_ROWS && made == Made::ByFlip {
         return false;
     }
+    let rows = wanted.clamp(1, MOST_ROWS);
+    // With one row the samples are the corners and there is nothing beside one.
+    let beside = if made == Made::ByCollapse && rows > 1 {
+        tolerance_mm * (rows - 1) as f64 / rows as f64
+    } else {
+        tolerance_mm
+    };
+    sampled(field, p0, p1, p2, rows, tolerance_mm, beside)
+}
+
+/// Whether the field is within `allowed` at every one of `rows` rows of samples across a
+/// triangle, its corners among them, and within `beside` at the two next to its first corner.
+fn sampled(
+    field: &(dyn ScalarField + Sync),
+    p0: Point3<f64>,
+    p1: Point3<f64>,
+    p2: Point3<f64>,
+    rows: usize,
+    allowed: f64,
+    beside: f64,
+) -> bool {
     for i in 0..=rows {
         for j in 0..=(rows - i) {
             let (u, v) = (i as f64 / rows as f64, j as f64 / rows as f64);
             let p = p0 + (p1 - p0) * u + (p2 - p0) * v;
-            if field.distance(p).abs() > tolerance_mm {
+            let allowed = if i + j == 1 { beside } else { allowed };
+            if field.distance(p).abs() > allowed {
                 return false;
             }
         }
     }
     true
+}
+
+/// The rows of samples a triangle is given when what is asked is whether it lies *exactly* on
+/// the surface, which is what a collapse that moves nothing leaves.
+///
+/// Half of [`MOST_ROWS`], because it is a different question. Asked whether a triangle is within
+/// a tolerance, a sample has to land near where the triangle is worst, and the rows stand as
+/// close as a tolerance for that. Asked whether it has moved at all, any sample answers: a lean
+/// shows over the whole of a triangle and a chord over the whole of an edge, and what either
+/// leaves anywhere is a great deal more than the millionth of a tolerance "exactly" is held to.
+/// The rows are there for what is narrow, and what is narrow on a flat face has vertices of its
+/// own; see [`within_tolerance`]. A flat face is where nearly every collapse is one of these,
+/// so this is most of what reducing a prismatic part costs.
+const EXACT_ROWS: usize = 6;
+
+/// The most rows of samples a triangle is ever given. One up to this many tolerances long is
+/// sampled about a tolerance apart; what becomes of a longer one is up to how it was [`Made`].
+const MOST_ROWS: usize = 12;
+
+/// How the triangle [`within_tolerance`] is asked about came to be, which is what there is to
+/// look for in it.
+#[derive(Clone, Copy, PartialEq)]
+enum Made {
+    /// By a flip, which moves no corner. A pair too long to sample a tolerance apart is refused
+    /// outright, as every such triangle used to be.
+    ByFlip,
+    /// By a collapse, which moved the first corner given. Sampled whatever its length, and held
+    /// a row short of the tolerance beside that corner.
+    ByCollapse,
+}
+
+/// The sharpest corner a collapse may leave a long triangle with while shape is being kept:
+/// fifteen degrees, half of what the flips count as worth mending. Chosen from a table of what
+/// each limit costs (`examples/kernel_audit.rs`, `reduce`): it leaves twice the triangles of no
+/// limit on a part of flat faces, and past twenty degrees the count climbs steeply.
+///
+/// **Why the reduce pass holds a shape at all, with two passes after it that are for shape.**
+/// Because neither can mend what it would make. The flips refuse a pair longer than
+/// [`MOST_ROWS`] tolerances, and relaxation moves vertices and takes none away. Left to the
+/// tolerance alone, a flat face thins until nothing is on it but the vertices its outline
+/// needs, and the triangles between a fine outline -- the rim of a hole, the edge of a chamfer
+/// -- and a far corner are needles a hundred times as long as they are wide. They lie exactly on
+/// the surface. They are also what a wireframe of an unconsidered mesh looks like, and their
+/// normals are the first thing to go wrong in a reader that works in single precision.
+///
+/// **Only a long triangle is held to it**, because only a long one is beyond the flips: one
+/// within [`MOST_ROWS`] tolerances is judged as it always was, and mended afterwards as it
+/// always was.
+///
+/// **And only against what the triangle was.** One that is long already and sharper than this
+/// may stay as sharp, or the needles a mesher leaves along a crease would be a wall round
+/// themselves. No collapse makes a long triangle sharper, and none makes a sharp one long: so
+/// the long triangles a reduction leaves are no sharper than this, or than the sharpest long
+/// one it was handed.
+const NO_NEEDLE: f64 = 15.0 * std::f64::consts::PI / 180.0;
+
+/// The sharpest corner a collapse may leave a long triangle with when shape is *not* being
+/// kept: a thousandth of a radian, a triangle a thousand times as long as it is tall.
+///
+/// Even the fewest triangles the tolerance allows are meant to be triangles. Three vertices of
+/// one straight crease are a triangle of no area that lies exactly on the surface, so the
+/// tolerance has nothing to say against it; and a reader in single precision places a normal to
+/// about its rounding over the triangle's sharpest angle, which at this limit is a few
+/// thousandths of a degree and a hundred times thinner is a third of one.
+const NO_SPLINTER: f64 = 1e-3;
+
+/// Whether collapsing `a`-`b` would leave a long triangle with a corner sharper than `needle`
+/// and sharper than it had. See [`NO_NEEDLE`].
+#[allow(clippy::too_many_arguments)]
+fn needles(
+    mesh: &FieldMesh,
+    live: &[[u32; 3]],
+    moved_to: &[u32],
+    ring: &[usize],
+    dying: &[usize],
+    a: u32,
+    b: u32,
+    target: Point3<f64>,
+    tolerance_mm: f64,
+    needle: f64,
+) -> bool {
+    let long = MOST_ROWS as f64 * tolerance_mm.max(1e-9);
+    ring.iter().filter(|i| !dying.contains(i)).any(|&i| {
+        let was = live[i].map(|v| mesh.positions[resolve(moved_to, v) as usize]);
+        let now = live[i].map(|v| {
+            let v = resolve(moved_to, v);
+            if v == a || v == b { target } else { mesh.positions[v as usize] }
+        });
+        let longest = |c: &[Point3<f64>; 3]| {
+            (c[1] - c[0]).norm().max((c[2] - c[1]).norm()).max((c[0] - c[2]).norm())
+        };
+        if now == was || longest(&now) <= long {
+            return false;
+        }
+        let sharpest = smallest_angle(now[0], now[1], now[2]);
+        sharpest < needle
+            && (longest(&was) <= long || sharpest < smallest_angle(was[0], was[1], was[2]))
+    })
 }
 
 /// Whether collapsing `a`-`b` keeps the mesh a surface.
@@ -665,6 +1267,11 @@ fn flips(
         );
         let was = (p1 - p0).cross(&(p2 - p0));
         let (q0, q1, q2) = (at(t[0]), at(t[1]), at(t[2]));
+        // As it was: a collapse onto one of its own ends leaves that end's triangles alone, and
+        // one of no area among them is not this collapse's doing.
+        if (q0, q1, q2) == (p0, p1, p2) {
+            continue;
+        }
         let now = (q1 - q0).cross(&(q2 - q0));
         // Turned by more than a right angle, or collapsed to nothing. A small turn is the
         // ordinary consequence of moving a vertex and is what the error check has already
@@ -715,8 +1322,8 @@ pub fn relax(mesh: &mut FieldMesh, field: &(dyn ScalarField + Sync), tolerance_m
         .expect("a token nobody holds is never set")
 }
 
-/// [`relax`], or `None` if `cancel` was set first — checked by every proposal, which is where
-/// a pass spends its time, and between the acceptances.
+/// [`relax`], or `None` if `cancel` was set first — checked by every proposal, and between the
+/// turns the moves are accepted in.
 pub(crate) fn relax_cancellable(
     mesh: &mut FieldMesh,
     field: &(dyn ScalarField + Sync),
@@ -724,41 +1331,93 @@ pub(crate) fn relax_cancellable(
     cancel: &crate::Cancel,
 ) -> Option<usize> {
     let _held = cancel.hold(mesh.positions.len() * RELAX_BYTES_PER_VERTEX)?;
-    let mut neighbours: Vec<Vec<u32>> = cancel.filled(mesh.positions.len(), Vec::new())?;
-    let mut touching: Vec<Vec<u32>> = cancel.filled(mesh.positions.len(), Vec::new())?;
-    for (t, tri) in mesh.triangles.iter().enumerate() {
-        for k in 0..3 {
-            let v = tri[k] as usize;
-            touching[v].push(t as u32);
-            for o in [tri[(k + 1) % 3], tri[(k + 2) % 3]] {
-                if !neighbours[v].contains(&o) {
-                    neighbours[v].push(o);
-                }
-            }
-        }
-    }
+    let around = Around::of(mesh, cancel)?;
 
     // Pinned once, from the mesh as it arrived. Recomputing it per pass would let a vertex that
     // relaxation had *made* smooth start moving on the second pass, which is how a crease erodes
     // one pass at a time rather than all at once.
-    let pinned: Vec<bool> = (0..mesh.positions.len())
-        .map(|v| on_a_crease(mesh, &touching[v]))
-        .collect();
+    //
+    // Each vertex is judged from its own triangles and nothing another vertex decides, so they
+    // are judged side by side: on one thread this was a quarter of what relaxation cost once its
+    // moves were accepted in turns (`examples/kernel_audit.rs`).
+    let pinned: Vec<bool> = {
+        let mesh: &FieldMesh = mesh;
+        (0..mesh.positions.len())
+            .into_par_iter()
+            .map(|v| on_a_crease(mesh, around.touching(v)))
+            .collect()
+    };
+
+    // **The order the moves are accepted in, cut into turns that can each be judged at once.**
+    //
+    // Moves are accepted one vertex after another in the order of their numbers, each judged
+    // against its neighbours as they then stand. So a move's verdict depends on the neighbours
+    // numbered below it, which have had theirs, and on nothing else that this pass changes: a
+    // vertex touches only the triangles it is a corner of. Give every vertex a turn one later than
+    // the latest of its lower neighbours, and two vertices in one turn are never neighbours, the
+    // lower neighbours of each are all settled in earlier turns and the higher ones in later ones.
+    // Judging a whole turn side by side and then making its moves is, move for move and bit for
+    // bit, what judging the vertices singly in order was.
+    //
+    // It is the half of a pass that was on one thread. The proposals were already made on every
+    // core, and what was left -- two dozen readings a vertex, a million vertices, five passes --
+    // was most of the wait on a mesh of 1.9 million triangles (`examples/kernel_audit.rs`), whose
+    // vertices settle in about a thousand turns of a thousand.
+    //
+    // A pinned vertex never moves, so nothing waits on it and it takes no turn.
+    let mut turn_of: Vec<u32> = cancel.filled(mesh.positions.len(), 0)?;
+    let mut turns = 0u32;
+    for v in 0..mesh.positions.len() {
+        if pinned[v] || around.neighbours(v).is_empty() {
+            continue;
+        }
+        let after = around
+            .neighbours(v)
+            .iter()
+            .filter(|&&u| (u as usize) < v && !pinned[u as usize])
+            .map(|&u| turn_of[u as usize] + 1)
+            .max()
+            .unwrap_or(0);
+        turn_of[v] = after;
+        turns = turns.max(after + 1);
+    }
+    // The vertices of each turn, in the order of their numbers: a counting sort.
+    let mut turn_starts: Vec<usize> = cancel.filled(turns as usize + 1, 0)?;
+    for v in 0..mesh.positions.len() {
+        if !(pinned[v] || around.neighbours(v).is_empty()) {
+            turn_starts[turn_of[v] as usize + 1] += 1;
+        }
+    }
+    for t in 0..turns as usize {
+        turn_starts[t + 1] += turn_starts[t];
+    }
+    let mut in_turn: Vec<u32> = cancel.filled(turn_starts[turns as usize], 0)?;
+    {
+        let mut next = turn_starts.clone();
+        for v in 0..mesh.positions.len() {
+            if !(pinned[v] || around.neighbours(v).is_empty()) {
+                in_turn[next[turn_of[v] as usize]] = v as u32;
+                next[turn_of[v] as usize] += 1;
+            }
+        }
+    }
+    drop(turn_of);
 
     let mut moved = 0;
     for _ in 0..RELAX_PASSES {
-        // **Proposed for every vertex at once, accepted one at a time.** Working out where a
-        // vertex would like to go is twenty-odd field queries and reads nothing but positions, so
-        // it parallelizes exactly; accepting has to be serial, because two neighbours moving
+        // **Proposed for every vertex at once, accepted in order.** Working out where a vertex
+        // would like to go is twenty-odd field queries and reads nothing but positions, so it
+        // parallelizes exactly; accepting has an order to keep, because two neighbours moving
         // against the same stale positions can both be individually fine and jointly fold the
-        // triangle between them.
+        // triangle between them. The turns above are that order, cut where it can be: no two
+        // vertices of one turn are neighbours.
         let want: Vec<Option<Point3<f64>>> = (0..mesh.positions.len())
             .into_par_iter()
             .map(|v| {
-                if pinned[v] || neighbours[v].is_empty() || cancel.is_cancelled() {
+                if pinned[v] || around.neighbours(v).is_empty() || cancel.is_cancelled() {
                     return None;
                 }
-                proposed(mesh, field, v, &neighbours[v])
+                proposed(mesh, field, v, around.neighbours(v))
             })
             .collect();
 
@@ -766,24 +1425,32 @@ pub(crate) fn relax_cancellable(
             return None;
         }
         let mut this_pass = 0;
-        for v in 0..mesh.positions.len() {
-            if v % 4096 == 0 && cancel.is_cancelled() {
+        for turn in turn_starts.windows(2) {
+            if cancel.is_cancelled() {
                 return None;
             }
-            let Some(to) = want[v] else { continue };
-            let was = mesh.positions[v];
-            // Recorded before the move, because the question is whether this move turned them
-            // over -- not whether they agreed with the field to begin with. A triangle the mesher
-            // wound inward is the flip pass's business, and relaxation silently righting some of
-            // them would make each pass's effect depend on what the last one happened to fix.
-            let facing: Vec<_> = touching[v].iter().map(|&t| normal_of(mesh, t)).collect();
-            mesh.positions[v] = to;
-            if touching[v].iter().zip(&facing).all(|(&t, &was_facing)| {
-                still_good(mesh, field, t, was_facing, tolerance_mm)
-            }) {
-                this_pass += 1;
-            } else {
-                mesh.positions[v] = was;
+            let turn = &in_turn[turn[0]..turn[1]];
+            let accepted: Vec<bool> = {
+                let mesh: &FieldMesh = mesh;
+                let judge = |&v: &u32| {
+                    let v = v as usize;
+                    want[v].is_some_and(|to| {
+                        move_is_good(mesh, field, v, to, around.touching(v), tolerance_mm)
+                    })
+                };
+                // A short turn is judged where it stands: handing a few vertices out to other
+                // cores costs more than judging them, and the verdicts are the same either way.
+                if turn.len() < TURN_WORTH_SHARING {
+                    turn.iter().map(judge).collect()
+                } else {
+                    turn.par_iter().map(judge).collect()
+                }
+            };
+            for (&v, accepted) in turn.iter().zip(accepted) {
+                if accepted && let Some(to) = want[v as usize] {
+                    mesh.positions[v as usize] = to;
+                    this_pass += 1;
+                }
             }
         }
         if this_pass == 0 {
@@ -794,10 +1461,96 @@ pub(crate) fn relax_cancellable(
     Some(moved)
 }
 
-fn normal_of(mesh: &FieldMesh, t: u32) -> Vector3<f64> {
-    let tri = mesh.triangles[t as usize];
-    let p = |i: usize| mesh.positions[tri[i] as usize];
-    (p(1) - p(0)).cross(&(p(2) - p(0)))
+/// The fewest vertices in a turn that are worth judging on more than one core.
+const TURN_WORTH_SHARING: usize = 16;
+
+/// What is around each vertex of a mesh: the triangles it is a corner of, and the vertices it
+/// shares an edge with.
+///
+/// **Two arrays, not a vector for every vertex.** Each vertex's triangles are a run in one array
+/// and its neighbours a run in another, laid out by counting first -- the arrangement
+/// `MeshField` uses for the same question, for the reason it gives there: a vector apiece is an
+/// allocation apiece, two million of them on a mesh of a million vertices, made and dropped
+/// around a structure that is read and thrown away.
+///
+/// The order within a run is the order a vector apiece was filled in: triangles as the mesh lists
+/// them, neighbours as the triangles first name them. The neighbours' order is not a detail. A
+/// proposal is their sum, and a sum of floats taken in another order is another number.
+struct Around {
+    /// Where vertex `v`'s triangles start in `touching`; one past the last vertex is the end.
+    starts: Vec<usize>,
+    touching: Vec<u32>,
+    /// Neighbours, in runs twice as long as the triangles' -- each triangle names two -- of which
+    /// the first `near_len[v]` are filled.
+    near: Vec<u32>,
+    near_len: Vec<u32>,
+}
+
+impl Around {
+    fn of(mesh: &FieldMesh, cancel: &crate::Cancel) -> Option<Self> {
+        let vertices = mesh.positions.len();
+        let mut starts: Vec<usize> = cancel.filled(vertices + 1, 0)?;
+        for tri in &mesh.triangles {
+            for &v in tri {
+                starts[v as usize + 1] += 1;
+            }
+        }
+        for v in 0..vertices {
+            starts[v + 1] += starts[v];
+        }
+        let mut touching: Vec<u32> = cancel.filled(mesh.triangles.len() * 3, 0)?;
+        let mut near: Vec<u32> = cancel.filled(mesh.triangles.len() * 6, 0)?;
+        let mut near_len: Vec<u32> = cancel.filled(vertices, 0)?;
+        let mut filled: Vec<u32> = cancel.filled(vertices, 0)?;
+        for (t, tri) in mesh.triangles.iter().enumerate() {
+            for k in 0..3 {
+                let v = tri[k] as usize;
+                touching[starts[v] + filled[v] as usize] = t as u32;
+                filled[v] += 1;
+                let run = 2 * starts[v];
+                for o in [tri[(k + 1) % 3], tri[(k + 2) % 3]] {
+                    let have = near_len[v] as usize;
+                    if !near[run..run + have].contains(&o) {
+                        near[run + have] = o;
+                        near_len[v] += 1;
+                    }
+                }
+            }
+        }
+        Some(Self { starts, touching, near, near_len })
+    }
+
+    fn touching(&self, v: usize) -> &[u32] {
+        &self.touching[self.starts[v]..self.starts[v + 1]]
+    }
+
+    fn neighbours(&self, v: usize) -> &[u32] {
+        let run = 2 * self.starts[v];
+        &self.near[run..run + self.near_len[v] as usize]
+    }
+}
+
+/// Whether vertex `v` may move to `to`: every triangle it is a corner of still on the surface and
+/// still facing the way it does now.
+fn move_is_good(
+    mesh: &FieldMesh,
+    field: &(dyn ScalarField + Sync),
+    v: usize,
+    to: Point3<f64>,
+    touching: &[u32],
+    tolerance_mm: f64,
+) -> bool {
+    touching.iter().all(|&t| {
+        let tri = mesh.triangles[t as usize];
+        let stands = |i: usize| mesh.positions[tri[i] as usize];
+        // Read before the move, because the question is whether this move turned the triangle
+        // over -- not whether it agreed with the field to begin with. A triangle the mesher
+        // wound inward is the flip pass's business, and relaxation silently righting some of
+        // them would make each pass's effect depend on what the last one happened to fix.
+        let was_facing = (stands(1) - stands(0)).cross(&(stands(2) - stands(0)));
+        let moved = |i: usize| if tri[i] as usize == v { to } else { stands(i) };
+        still_good([moved(0), moved(1), moved(2)], field, was_facing, tolerance_mm)
+    })
 }
 
 /// How far incident face normals may spread before a vertex counts as sitting on a crease and is
@@ -891,14 +1644,12 @@ fn gradient(field: &(dyn ScalarField + Sync), p: Point3<f64>, h: f64) -> Vector3
 /// moved, and refusing the move over it would make relaxation's reach depend on defects it is not
 /// the one fixing.
 fn still_good(
-    mesh: &FieldMesh,
+    corners: [Point3<f64>; 3],
     field: &(dyn ScalarField + Sync),
-    t: u32,
     was_facing: Vector3<f64>,
     tolerance_mm: f64,
 ) -> bool {
-    let tri = mesh.triangles[t as usize];
-    let p = |i: usize| mesh.positions[tri[i] as usize];
+    let p = |i: usize| corners[i];
     // A triangle that has collapsed to a line has no facing to check and no business surviving.
     let normal = (p(1) - p(0)).cross(&(p(2) - p(0)));
     if normal.norm() < 1e-18 || normal.dot(&was_facing) <= 0.0 {
@@ -940,7 +1691,7 @@ fn still_good(
 pub fn weld(mesh: &mut FieldMesh, tolerance_mm: f64) -> usize {
     // Union-find over vertices, but only ever joining two corners of one triangle.
     let mut parent: Vec<u32> = (0..mesh.positions.len() as u32).collect();
-    fn root(parent: &mut Vec<u32>, mut v: u32) -> u32 {
+    fn root(parent: &mut [u32], mut v: u32) -> u32 {
         while parent[v as usize] != v {
             parent[v as usize] = parent[parent[v as usize] as usize];
             v = parent[v as usize];
@@ -1149,6 +1900,264 @@ mod tests {
             "worst deviation went from {was_off:.6} mm to {now_off:.6} mm at zero tolerance"
         );
     }
+
+    /// A field written where it is used.
+    struct Of<F>(F);
+    impl<F: Fn(Point3<f64>) -> f64 + Send + Sync> ScalarField for Of<F> {
+        fn distance(&self, p: Point3<f64>) -> f64 {
+            (self.0)(p)
+        }
+    }
+
+    /// The distance to a box of the given half sizes about `centre`, exact inside and out.
+    fn to_box(p: Point3<f64>, centre: [f64; 3], half: [f64; 3]) -> f64 {
+        let q = Vector3::new(
+            (p.x - centre[0]).abs() - half[0],
+            (p.y - centre[1]).abs() - half[1],
+            (p.z - centre[2]).abs() - half[2],
+        );
+        q.map(|v| v.max(0.0)).norm() + q.max().min(0.0)
+    }
+
+    /// The plate the flat-face tests cut and build on: 30 by 20 by 6, about the origin.
+    const PLATE: [f64; 3] = [15.0, 10.0, 3.0];
+    /// The tolerance they reduce to. Twelve of it is 0.6 mm, which is about the size of the
+    /// triangles the mesh starts with: nearly every triangle the pass leaves is a long one.
+    const FLAT_TOLERANCE: f64 = 0.05;
+
+    /// A plate, and the same plate with each of the things a flat face can hold: a hole through
+    /// it, a groove across it and a boss standing on it. None lies on the grid's own lines.
+    fn plates() -> Vec<(&'static str, Box<dyn ScalarField + Sync>)> {
+        let plate = |p: Point3<f64>| to_box(p, [0.0; 3], PLATE);
+        vec![
+            ("a plate", Box::new(Of(plate))),
+            (
+                "a plate with a hole through it",
+                Box::new(Of(move |p: Point3<f64>| {
+                    let hole = ((p.x - 3.3).hypot(p.y + 1.7)) - 2.5;
+                    plate(p).max(-hole)
+                })),
+            ),
+            (
+                "a plate with a groove across it",
+                Box::new(Of(move |p: Point3<f64>| {
+                    plate(p).max(-to_box(p, [0.0, 4.13, 3.0], [20.0, 0.6, 0.5]))
+                })),
+            ),
+            (
+                "a plate with a boss on it",
+                Box::new(Of(move |p: Point3<f64>| {
+                    // A capped cylinder standing on the top face, a little into it.
+                    let across = (p.x + 6.21).hypot(p.y + 3.87) - 1.2;
+                    let along = (p.z - 3.0).abs() - 0.6;
+                    let boss = across.max(along).min(0.0)
+                        + Vector3::new(across.max(0.0), along.max(0.0), 0.0).norm();
+                    plate(p).min(boss)
+                })),
+            ),
+        ]
+    }
+
+    /// One of [`plates`] as the export's own mesher leaves it, held to cells of half a
+    /// millimetre: every triangle much the same size, so the mesh says nothing of where the face
+    /// is flat and the pass has to ask. The adaptive mesher, because its creases are where the
+    /// field's are; a cap on its cells, so no fine cell stands beside a coarse one.
+    fn meshed(field: &(dyn ScalarField + Sync)) -> FieldMesh {
+        let mut mesh = crate::mesh_field_adaptive(
+            field,
+            (Point3::new(-16.1, -11.1, -4.1), Point3::new(15.9, 10.9, 3.9)),
+            &crate::MeshTolerance {
+                chord_mm: FLAT_TOLERANCE,
+                angle_deg: 15.0,
+                max_edge_mm: 0.5,
+                min_cell_mm: 0.25,
+            },
+        );
+        weld(&mut mesh, 1e-7);
+        mesh
+    }
+
+    /// The furthest any of `rows` rows of samples across any triangle stands from the field.
+    fn worst_off(mesh: &FieldMesh, field: &(dyn ScalarField + Sync), rows: usize) -> f64 {
+        mesh.triangles
+            .par_iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|v| mesh.positions[v as usize]);
+                let mut worst = 0.0f64;
+                for i in 0..=rows {
+                    for j in 0..=(rows - i) {
+                        let (u, v) = (i as f64 / rows as f64, j as f64 / rows as f64);
+                        worst = worst.max(field.distance(a + (b - a) * u + (c - a) * v).abs());
+                    }
+                }
+                worst
+            })
+            .reduce(|| 0.0, f64::max)
+    }
+
+    fn longest_edge(mesh: &FieldMesh, t: &[u32; 3]) -> f64 {
+        let [a, b, c] = t.map(|v| mesh.positions[v as usize]);
+        (b - a).norm().max((c - b).norm()).max((a - c).norm())
+    }
+
+    /// **A flat face in thousands of triangles comes out in a handful, and is still the face.**
+    /// Every triangle of this plate is longer than twelve tolerances by the time two of them
+    /// have merged, which is where the pass used to stop: it took nothing off a plate at all.
+    #[test]
+    fn a_flat_face_in_many_triangles_comes_out_in_few_and_still_lies_on_the_face() {
+        let field = Of(|p: Point3<f64>| to_box(p, [0.0; 3], PLATE));
+        let mut mesh = meshed(&field);
+        let before = mesh.triangles.len();
+        assert!(before > 10_000, "the plate should start as a fine mesh, not {before} triangles");
+
+        let report = simplify(&mut mesh, &field, FLAT_TOLERANCE);
+        assert!(
+            report.triangles_after * 100 < before,
+            "{before} triangles came out as {}, which is not a flat face reduced",
+            report.triangles_after
+        );
+        let worst = worst_off(&mesh, &field, 60);
+        assert!(worst <= 1e-9, "a triangle of a flat face stands {worst:e} mm off it");
+    }
+
+    /// **The edges of a box are where they were, to their whole length.** A crease is not a
+    /// thing the pass knows of: it is held by the triangles either side of it leaning the moment
+    /// a vertex leaves it. So the creases of the reduced mesh are found the way a reader would
+    /// find them, by two triangles meeting at an angle, and measured: they lie on the box's
+    /// twelve edges, they add up to those edges' length, and the eight corners are all there.
+    #[test]
+    fn a_crease_between_two_flat_faces_is_still_where_it_was() {
+        let field = Of(|p: Point3<f64>| to_box(p, [0.0; 3], PLATE));
+        for keep in [false, true] {
+            let mut mesh = meshed(&field);
+            if keep {
+                simplify_keeping_shape(&mut mesh, &field, FLAT_TOLERANCE);
+            } else {
+                simplify(&mut mesh, &field, FLAT_TOLERANCE);
+            }
+
+            let mut sides: HashMap<(u32, u32), Vec<Vector3<f64>>> = HashMap::new();
+            for t in &mesh.triangles {
+                let [a, b, c] = t.map(|v| mesh.positions[v as usize]);
+                let normal = (b - a).cross(&(c - a)).normalize();
+                for k in 0..3 {
+                    let (u, v) = (t[k], t[(k + 1) % 3]);
+                    sides.entry((u.min(v), u.max(v))).or_default().push(normal);
+                }
+            }
+            // How many of a point's three coordinates are on the box's own planes.
+            let on_planes = |p: Point3<f64>| {
+                (0..3).filter(|&k| (p[k].abs() - PLATE[k]).abs() < 1e-6).count()
+            };
+            let mut length = 0.0;
+            for ((u, v), normals) in &sides {
+                assert_eq!(normals.len(), 2, "an edge of a closed mesh has two triangles");
+                if normals[0].dot(&normals[1]) > 0.5 {
+                    continue;
+                }
+                let (p, q) = (mesh.positions[*u as usize], mesh.positions[*v as usize]);
+                assert!(
+                    on_planes(p) >= 2 && on_planes(q) >= 2,
+                    "a crease runs from {p:?} to {q:?}, which is not along an edge of the box"
+                );
+                length += (q - p).norm();
+            }
+            let edges = 4.0 * 2.0 * (PLATE[0] + PLATE[1] + PLATE[2]);
+            assert!(
+                (length - edges).abs() < 1e-6,
+                "the creases are {length} mm long and the box's edges are {edges}"
+            );
+            let corners = mesh.positions.iter().filter(|p| on_planes(**p) == 3).count();
+            assert_eq!(corners, 8, "a box has eight corners");
+        }
+    }
+
+    /// **What a flat face holds is still there when the face is reduced**, and the mesh is still
+    /// a closed one facing outward. Held on a hole, a groove and a boss, kept in shape and not,
+    /// and measured at five times the rows a collapse is judged by: a triangle laid across the
+    /// groove, or a rim cut short, stands off the field by a good deal more than a tolerance.
+    #[test]
+    fn what_a_flat_face_holds_is_still_there_when_the_face_is_reduced() {
+        for (name, field) in plates() {
+            let field = field.as_ref();
+            let start = meshed(field);
+            // The mesher's own, as the control: nothing is asked of the pass that the mesh it
+            // was handed did not manage.
+            let was = worst_off(&start, field, 6);
+            assert!(was <= FLAT_TOLERANCE, "{name}: meshed {was} mm off, before any reduction");
+            for keep in [false, true] {
+                let mut mesh = meshed(field);
+                let report = if keep {
+                    simplify_keeping_shape(&mut mesh, field, FLAT_TOLERANCE)
+                } else {
+                    simplify(&mut mesh, field, FLAT_TOLERANCE)
+                };
+                assert!(
+                    report.triangles_after * 5 < report.triangles_before,
+                    "{name}, shape kept {keep}: only {} of {} triangles went",
+                    report.triangles_before - report.triangles_after,
+                    report.triangles_before
+                );
+                let worst = worst_off(&mesh, field, 60);
+                assert!(
+                    worst <= FLAT_TOLERANCE * 1.02,
+                    "{name}, shape kept {keep}: {worst} mm off a {FLAT_TOLERANCE} mm tolerance"
+                );
+                let torn = edge_uses(&mesh).values().filter(|n| **n != 2).count();
+                assert_eq!(torn, 0, "{name}, shape kept {keep}: {torn} edges not shared by two");
+                assert_eq!(
+                    facing_outward(&mesh, field),
+                    mesh.triangles.len(),
+                    "{name}, shape kept {keep}: a triangle faces inward"
+                );
+            }
+        }
+    }
+
+    /// **Keeping shape makes no long triangle sharper than the limit, and costs triangles.** The
+    /// long triangles of a reduced mesh are no sharper than [`NO_NEEDLE`], or than the sharpest
+    /// long one the mesher handed over; and without the limit the same body comes out in fewer
+    /// triangles, some of them needles.
+    #[test]
+    fn keeping_shape_makes_no_long_triangle_sharper_than_the_limit() {
+        let (_, field) = plates().swap_remove(1);
+        let field = field.as_ref();
+        let start = meshed(field);
+        let long = MOST_ROWS as f64 * FLAT_TOLERANCE;
+        let sharpest_long = |mesh: &FieldMesh| {
+            mesh.triangles
+                .iter()
+                .filter(|t| longest_edge(mesh, t) > long)
+                .map(|t| {
+                    let [a, b, c] = t.map(|v| mesh.positions[v as usize]);
+                    smallest_angle(a, b, c)
+                })
+                .fold(std::f64::consts::PI, f64::min)
+        };
+
+        let mut kept = meshed(field);
+        let report = simplify_keeping_shape(&mut kept, field, FLAT_TOLERANCE);
+        assert!(report.refused_for_shape > 0, "the limit should have had something to refuse");
+        let floor = NO_NEEDLE.min(sharpest_long(&start));
+        assert!(
+            sharpest_long(&kept) >= floor,
+            "a long triangle has a corner of {:.2} degrees, under {:.2}",
+            sharpest_long(&kept).to_degrees(),
+            floor.to_degrees()
+        );
+
+        let mut fewest = meshed(field);
+        simplify(&mut fewest, field, FLAT_TOLERANCE);
+        assert!(
+            fewest.triangles.len() < kept.triangles.len(),
+            "{} triangles as they fall, {} with their shape kept",
+            fewest.triangles.len(),
+            kept.triangles.len()
+        );
+        assert!(sharpest_long(&fewest) < NO_NEEDLE, "and those it saves are the needles");
+        assert!(sharpest_long(&fewest) >= NO_SPLINTER, "though none is a splinter");
+    }
+
     #[test]
     fn flipping_a_diagonal_keeps_every_triangle_facing_out() {
         // A sphere meshed coarsely has plenty of badly shaped pairs, so the pass has work to do.

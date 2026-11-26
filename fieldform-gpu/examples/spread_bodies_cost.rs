@@ -5,7 +5,7 @@
 //! Every ray used to evaluate every body at every step, and started at the eye. On an assembly
 //! — or a pattern, or any scene of parts apart — most of those evaluations were of bodies that
 //! could not be the nearest, and the first several steps of every ray crossed empty space in
-//! front of the model. Step 4 of `performance-plan-of-action.md` removes both exactly: a body
+//! front of the model. Step 4 of the performance plan removes both exactly: a body
 //! whose box lies no nearer than the running minimum is not evaluated, and the primary ray
 //! starts where it enters the scene's sphere. This measures each on its own and both together,
 //! on 2, 10, 100 and 500 spheres three radii apart, at the drag size and at 1080, and holds each
@@ -361,11 +361,10 @@ fn main() {
                     (&mut worst_grazing, against.worst_grazing.map(at)),
                     (&mut worst_same_surface, against.worst_same_surface.map(at)),
                 ] {
-                    if let Some(this) = this {
-                        if worst.as_ref().is_none_or(|(w, _)| this.0 > *w) {
+                    if let Some(this) = this
+                        && worst.as_ref().is_none_or(|(w, _)| this.0 > *w) {
                             *worst = Some(this);
                         }
-                    }
                 }
                 grazing.extend(against.grazing);
                 faults.extend(against.faults);

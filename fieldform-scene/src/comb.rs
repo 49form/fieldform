@@ -2,6 +2,11 @@
 // Copyright (c) 2026 49form
 //! A curvature comb: a block that reads a curve and draws its curvature.
 //!
+//! **Or the outline a section cuts from a body** (the owner, 2026-11-22: combs on the curves a
+//! body has, rather than a surface tool of their own). That outline is no `Curve`: it is traced
+//! from the body's field and its curvature is the field's own, so the reading is assembled here
+//! from samples the kernel takes ([`OutlineRun`], [`read_outline_comb`]) and drawn the same way.
+//!
 //! **A reading, kept as a block.** At samples along the curve a line normal to it whose length is
 //! the curvature there, with the tips joined: a smooth envelope is a fair curve, a step in it a
 //! tangent-only joint, a kink a corner, a crossing an inflection. It has inputs, a name, an eye
@@ -21,7 +26,7 @@ use nalgebra::{Point3, Vector3};
 use serde::{Deserialize, Serialize};
 
 use crate::curve::Curve;
-use crate::id::{CombId, CurveId, PartId};
+use crate::id::{CombId, CurveId, NodeId, PartId, SectionCutId};
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -31,14 +36,23 @@ fn is_false(b: &bool) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CurvatureComb {
+    /// Its stable identity in the document.
     pub id: CombId,
     /// A name given to it, or `None` for [`Self::DEFAULT_NAME`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// The part whose list shows it: the part active when it was made, as a Save Image block's.
     pub part: PartId,
-    /// The curve it reads.
-    pub curve: CurveId,
+    /// The curve it reads, or `None` for a comb on a section's outline.
+    ///
+    /// **Optional since a comb could read a section** (format 3.37). A curve comb writes it exactly
+    /// as before, so older builds read those; one on a section has `section` instead, which an older
+    /// build refuses by name rather than reading a comb with no input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<CurveId>,
+    /// The section whose outline on a body it reads, in place of a curve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<CombSection>,
     /// Reads the whole profile the curve is in -- a closed loop or a held open chain -- rather
     /// than the curve alone. The profile is found again every time it is drawn, so a comb whose
     /// profile comes apart reads its curve alone until it is put back together.
@@ -59,11 +73,17 @@ pub struct CurvatureComb {
 }
 
 impl CurvatureComb {
+    /// What its row is called while it has no name of its own.
     pub const DEFAULT_NAME: &'static str = "Curvature Comb";
+    /// The teeth a new comb samples with.
     pub const DEFAULT_TEETH: u32 = 48;
+    /// The most teeth a comb draws, and the most the console and panel accept.
     pub const MAX_TEETH: u32 = 2000;
     /// The longest tooth, as a fraction of the curve's bounding-box diagonal, when fitted.
     pub const FIT_FRACTION: f64 = 0.15;
+    /// Teeth on a section's outline when made: twice a curve's, since one outline is usually a
+    /// whole loop round a body where a curve is one stretch of one.
+    pub const SECTION_TEETH: u32 = 96;
 
     /// A comb on `curve`, fitted to it.
     pub fn new(part: PartId, curve: &Curve) -> Self {
@@ -72,10 +92,28 @@ impl CurvatureComb {
             id: CombId::new(),
             name: None,
             part,
-            curve: curve.id,
+            curve: Some(curve.id),
+            section: None,
             whole_loop: false,
             scale: fitted_scale(curve, teeth),
             teeth,
+            flip: false,
+            hidden: false,
+        }
+    }
+
+    /// A comb on the outline `section` cuts from `body`, at a scale of one until it is fitted to
+    /// what it reads -- which needs the body's field, so the caller does it.
+    pub fn on_section(part: PartId, section: SectionCutId, body: NodeId) -> Self {
+        Self {
+            id: CombId::new(),
+            name: None,
+            part,
+            curve: None,
+            section: Some(CombSection { section, body }),
+            whole_loop: false,
+            scale: 1.0,
+            teeth: Self::SECTION_TEETH,
             flip: false,
             hidden: false,
         }
@@ -97,15 +135,29 @@ impl CurvatureComb {
     }
 }
 
+/// Where a comb on a section reads: the outline that section's plane cuts from a body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CombSection {
+    pub section: SectionCutId,
+    /// The body whose outline it is. A body consumed since, or deleted, is read by nothing, and
+    /// the row says so.
+    pub body: NodeId,
+}
+
 /// One sample of a comb: where on which curve, its tooth's tip, the curvature there and the way
 /// the comb is travelling.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tooth {
-    /// The curve it is on.
-    pub curve: CurveId,
-    /// The curve's own parameter, whichever way the comb runs along it.
+    /// The curve it is on, or `None` on a section's outline.
+    pub curve: Option<CurveId>,
+    /// The curve's own parameter, whichever way the comb runs along it; on an outline, the
+    /// distance along it from where its trace began, in mm.
     pub t: f64,
+    /// The point on the curve at `t`, in millimetres: the tooth's root.
     pub at: Point3<f64>,
+    /// The tooth's free end: `at` moved by the curvature times the comb's scale, away from the
+    /// centre of curvature unless the comb is flipped.
     pub tip: Point3<f64>,
     /// The unsigned curvature, 1/mm.
     pub curvature: f64,
@@ -121,6 +173,7 @@ pub struct JointReading {
     /// The curve arriving, by its place along the profile; the one leaving is the next, or the
     /// first where a loop closes.
     pub after: usize,
+    /// Where they meet, in millimetres: the last sample of the curve arriving.
     pub at: Point3<f64>,
     /// The angle between the tangent arriving and the tangent leaving, in degrees: nought where
     /// the joint is tangent-continuous.
@@ -205,7 +258,7 @@ fn sample_curve(curve: &Curve, scale: f64, teeth: u32, flip: bool, backwards: bo
             };
             let k = curvature_vector(d1, d2)?;
             Some(Tooth {
-                curve: curve.id,
+                curve: Some(curve.id),
                 t,
                 at,
                 tip: at + k * (sign * scale),
@@ -346,6 +399,137 @@ pub fn fitted_scale_path(pieces: &[&Curve], teeth: u32) -> f64 {
     if most > 0.0 { CurvatureComb::FIT_FRACTION * diagonal / most } else { diagonal }
 }
 
+/// One sample of a body's outline in a plane, as the kernel traces it: a point on the surface, the
+/// outline's outward normal there in the plane, and the outline's signed curvature -- positive
+/// where it bulges outward, as a convex body's does -- or `None` where the sample sits on a crease,
+/// where no curvature can be read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutlineSample {
+    pub at: Point3<f64>,
+    pub normal: Vector3<f64>,
+    /// The unit tangent, the way the trace runs.
+    pub tangent: Vector3<f64>,
+    pub curvature: Option<f64>,
+    /// Distance along the outline from where the trace of its run began, mm.
+    pub s: f64,
+}
+
+/// One piece of an outline: a loop, or a stretch that runs off the region traced.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OutlineRun {
+    pub samples: Vec<OutlineSample>,
+    pub closed: bool,
+}
+
+/// The angle, in degrees, by which the outline may turn between two neighbouring samples beyond
+/// what their curvature accounts for before the envelope is broken there: a corner, or a bend
+/// tighter than the teeth are spaced, either of which an envelope drawn across would hide.
+pub const SHARP_TURN_DEG: f64 = 10.0;
+
+/// The comb of a section's outline at `scale`, from samples traced off the body's field.
+///
+/// Each tooth is `scale` times the curvature along the outward normal, so it lies outside a convex
+/// stretch and crosses to the inside where the outline turns hollow -- the curve comb's rule, the
+/// same picture. A sample on a crease has no tooth and breaks the envelope, as a curve's cusp does.
+/// Where two neighbours turn by more than their curvature says by over [`SHARP_TURN_DEG`], the
+/// envelope is broken between them and the turn is listed as a joint, with the curvature either
+/// side: what a corner looks like to a comb, which has no curve of its own to know it from.
+pub fn read_outline_comb(runs: &[OutlineRun], scale: f64, flip: bool) -> CombReading {
+    let sign = if flip { -1.0 } else { 1.0 };
+    let mut reading = CombReading::default();
+    let mut joint_index = 0usize;
+    for run in runs {
+        let tooth = |p: &OutlineSample| {
+            p.curvature.map(|k| Tooth {
+                curve: None,
+                t: p.s,
+                at: p.at,
+                tip: p.at + p.normal * (sign * scale * k),
+                curvature: k.abs(),
+                tangent: p.tangent,
+            })
+        };
+        let mut piece: Vec<Point3<f64>> = Vec::new();
+        let n = run.samples.len();
+        let pairs = if run.closed { n } else { n.saturating_sub(1) };
+        let mut breaks = vec![false; n];
+        for i in 0..pairs {
+            let (a, b) = (&run.samples[i], &run.samples[(i + 1) % n]);
+            let turn = a.normal.angle(&b.normal).to_degrees();
+            let bent = match (a.curvature, b.curvature) {
+                (Some(ka), Some(kb)) => ((ka.abs() + kb.abs()) * 0.5 * (b.at - a.at).norm()).to_degrees(),
+                _ => 0.0,
+            };
+            if turn - bent > SHARP_TURN_DEG {
+                breaks[i] = true;
+                reading.joints.push(JointReading {
+                    after: joint_index,
+                    at: a.at,
+                    angle_degrees: turn,
+                    curvature_step: b.curvature.unwrap_or(0.0) - a.curvature.unwrap_or(0.0),
+                });
+                joint_index += 1;
+            }
+        }
+        let first_tip = run.samples.first().and_then(tooth).map(|t| t.tip);
+        for (i, sample) in run.samples.iter().enumerate() {
+            match tooth(sample) {
+                Some(t) => {
+                    if reading.max.is_none_or(|m| t.curvature > m.curvature) {
+                        reading.max = Some(t);
+                    }
+                    piece.push(t.tip);
+                    reading.teeth.push(t);
+                }
+                None => {
+                    reading.skipped += 1;
+                    if piece.len() > 1 {
+                        reading.envelope.push(std::mem::take(&mut piece));
+                    }
+                    piece.clear();
+                    continue;
+                }
+            }
+            if breaks[i] {
+                if piece.len() > 1 {
+                    reading.envelope.push(std::mem::take(&mut piece));
+                }
+                piece.clear();
+            }
+        }
+        // A loop's envelope returns to its first tip unless it was broken on the way round.
+        if run.closed
+            && let Some(tip) = first_tip
+            && !piece.is_empty()
+            && !breaks[n - 1]
+        {
+            piece.push(tip);
+        }
+        if piece.len() > 1 {
+            reading.envelope.push(piece);
+        }
+    }
+    reading
+}
+
+/// [`fitted_scale`] for an outline: the longest tooth [`CurvatureComb::FIT_FRACTION`] of the
+/// outline's bounding-box diagonal. An outline with no bend gets the diagonal; none at all, one.
+pub fn fitted_scale_outline(runs: &[OutlineRun]) -> f64 {
+    let mut lo = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut hi = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut most: f64 = 0.0;
+    for p in runs.iter().flat_map(|r| &r.samples) {
+        lo = lo.inf(&p.at);
+        hi = hi.sup(&p.at);
+        most = most.max(p.curvature.map_or(0.0, f64::abs));
+    }
+    let diagonal = if lo.x.is_finite() { (hi - lo).norm() } else { 0.0 };
+    if diagonal <= 0.0 {
+        return 1.0;
+    }
+    if most > 0.0 { CurvatureComb::FIT_FRACTION * diagonal / most } else { diagonal }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,6 +588,53 @@ mod tests {
             assert!(tip.dot(&at) > at.norm_squared(), "at t={}", tooth.t);
             assert!((tip.norm() - (r + 100.0 / r)).abs() < 1e-9, "a tooth is scale times curvature long");
         }
+    }
+
+    /// A curve comb is written exactly as before a comb could read a section, so an older build
+    /// still reads it; one on a section writes its section and no curve, and comes back as it went.
+    #[test]
+    fn a_curve_comb_writes_no_section_and_a_section_comb_writes_no_curve() {
+        let curve = quarter_circle(10.0);
+        let on_curve = CurvatureComb::new(PartId::new(), &curve);
+        let text = serde_json::to_string(&on_curve).unwrap();
+        assert!(text.contains("\"curve\"") && !text.contains("\"section\""), "{text}");
+        let on_section = CurvatureComb::on_section(PartId::new(), SectionCutId::new(), NodeId::new());
+        let text = serde_json::to_string(&on_section).unwrap();
+        assert!(!text.contains("\"curve\"") && text.contains("\"section\""), "{text}");
+        for comb in [on_curve, on_section] {
+            let back: CurvatureComb = serde_json::from_str(&serde_json::to_string(&comb).unwrap()).unwrap();
+            assert_eq!(back, comb);
+        }
+    }
+
+    /// An outline's comb lies outside where it bulges and inside where it is hollow, breaks at a
+    /// sample on a crease, and returns round a loop to its first tooth.
+    #[test]
+    fn an_outline_comb_points_out_on_a_bulge_and_in_on_a_hollow() {
+        let sample = |x: f64, k: Option<f64>| OutlineSample {
+            at: Point3::new(x, 0.0, 0.0),
+            normal: Vector3::y(),
+            tangent: Vector3::x(),
+            curvature: k,
+            s: x,
+        };
+        let run = OutlineRun {
+            samples: vec![sample(0.0, Some(0.1)), sample(0.5, Some(-0.2)), sample(1.0, None), sample(1.5, Some(0.1))],
+            closed: true,
+        };
+        let comb = read_outline_comb(&[run], 10.0, false);
+        assert_eq!(comb.teeth.len(), 3);
+        assert!((comb.teeth[0].tip.y - 1.0).abs() < 1e-12, "out on a bulge");
+        assert!((comb.teeth[1].tip.y + 2.0).abs() < 1e-12, "in on a hollow");
+        assert_eq!(comb.skipped, 1);
+        assert_eq!(comb.envelope.len(), 2, "broken at the crease");
+        assert_eq!(comb.envelope[1].len(), 2, "the last tooth joined back round to the first");
+        let flipped = read_outline_comb(
+            &[OutlineRun { samples: vec![sample(0.0, Some(0.1))], closed: false }],
+            10.0,
+            true,
+        );
+        assert!((flipped.teeth[0].tip.y + 1.0).abs() < 1e-12, "flip turns it in");
     }
 
     #[test]

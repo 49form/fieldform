@@ -191,10 +191,15 @@ impl SurfaceAxis {
 /// A [`SurfaceAxis`] with its numbers read: what the ray and the seed are worked out from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResolvedSurfaceAxis {
+    /// The record the numbers were read from.
     pub axis: SurfaceAxis,
+    /// [`SurfaceAxis::u`] read: 0 to 1 across the body's box.
     pub u: f64,
+    /// [`SurfaceAxis::v`] read: 0 to 1 across the body's box.
     pub v: f64,
+    /// [`SurfaceAxis::length`] read, in millimetres.
     pub length: f64,
+    /// [`SurfaceAxis::seed`] read, 0 to 1 across the box in each axis, or `None` for the ray.
     pub seed: Option<[f64; 3]>,
 }
 

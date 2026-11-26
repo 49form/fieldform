@@ -16,11 +16,17 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Value {
+    /// `true` or `false`.
     Bool(bool),
+    /// A whole number.
     Int(i64),
+    /// A number.
     Float(f64),
+    /// Text, which is also how a typed triple or list arrives.
     Str(String),
+    /// Three numbers: a point or a direction.
     Vec3([f64; 3]),
+    /// A list of whole numbers: vertex or face indices.
     IntList(Vec<i64>),
 }
 
@@ -60,6 +66,7 @@ impl Value {
         }
     }
 
+    /// The value as a number, where it is one: an integer reads as its float.
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             Value::Float(f) => Some(*f),
@@ -96,15 +103,18 @@ impl Value {
 pub struct Args(HashMap<String, Value>);
 
 impl Args {
+    /// No arguments.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// The same arguments with `key` set to `value`, over any value it had.
     pub fn with(mut self, key: &str, value: Value) -> Self {
         self.0.insert(key.to_string(), value);
         self
     }
 
+    /// The value given for `key`, if one was.
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.0.get(key)
     }
@@ -188,6 +198,8 @@ impl OpRegistry {
         self.ops.insert(name.to_string(), Box::new(builder));
     }
 
+    /// The command `name` makes from `args` against `doc`, or why it cannot be made. Nothing
+    /// runs here: the caller executes the command and pushes it onto the history.
     pub fn build(
         &self,
         name: &str,

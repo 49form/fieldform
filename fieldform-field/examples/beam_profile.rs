@@ -6,7 +6,7 @@
 //! function of `r/L` per cell, measured once and pasted back as `STRUT_DENSITY_<KIND>` -- the
 //! same "re-run and paste" rule `tpms_profile.rs` keeps for the surfaces. Item 94's property
 //! readout reads it, and item 87 adds its metric columns to these same rows rather than
-//! measuring a second fill of the same field (`lattice-qualification-spec.md` §2.1 as amended in
+//! measuring a second fill of the same field (the lattice qualification spec §2.1 as amended in
 //! §9.1, and the reason this example has the name §2.1 gave it).
 //!
 //! The method: `axis_distance` at 2^24 points of the kernel's own R3 sequence over one cell,

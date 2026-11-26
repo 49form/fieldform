@@ -18,7 +18,9 @@ use std::collections::{HashMap, HashSet};
 /// Whether connected faces lift as one, or each face on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
+    /// Faces that share an edge lift together under one cap, with walls only round its border.
     Region,
+    /// Every face lifts on its own, walled on all four sides.
     Individual,
 }
 
@@ -38,6 +40,7 @@ pub enum Direction {
 /// duplicate went.
 #[derive(Clone, Debug)]
 pub struct Region {
+    /// The region's faces, which keep their slots and so are the cap's faces after the lift.
     pub faces: Vec<FaceId>,
     /// Border edges as the region's faces run them, `a → b` with the outside on the other side.
     pub border: Vec<(VertexId, VertexId)>,
@@ -59,7 +62,10 @@ impl Region {
 
 /// A lifted mesh with its regions, before any placement.
 pub struct Lift {
+    /// The lifted mesh, the cap still lying on the base: its new vertices are the border
+    /// duplicates and its new faces the walls.
     pub result: EditResult,
+    /// One per edge-connected region, or one per face in [`Mode::Individual`].
     pub regions: Vec<Region>,
 }
 

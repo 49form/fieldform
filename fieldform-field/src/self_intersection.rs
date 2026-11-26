@@ -25,11 +25,14 @@ use std::collections::HashSet;
 /// pairs crossed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SelfIntersections {
+    /// The cage faces whose patches take part in a crossing, each once, sorted.
     pub faces: Vec<FaceId>,
+    /// How many pairs of tessellation triangles cross, which is not a count of faces.
     pub crossings: usize,
 }
 
 impl SelfIntersections {
+    /// Whether nothing crosses: no face is named.
     pub fn is_clean(&self) -> bool {
         self.faces.is_empty()
     }
@@ -109,11 +112,10 @@ pub fn find_in(cage: &Cage, t: &Tessellation, epsilon: f64) -> SelfIntersections
             return;
         }
         // Both at one extraordinary vertex: the evaluator's snap there, not a fold.
-        if let (Some(x), Some(y)) = (extraordinary[a], extraordinary[b]) {
-            if x == y {
+        if let (Some(x), Some(y)) = (extraordinary[a], extraordinary[b])
+            && x == y {
                 return;
             }
-        }
         if triangles_intersect(&p, &q, epsilon) {
             crossings += 1;
             faces.insert(t.triangle_faces[a]);

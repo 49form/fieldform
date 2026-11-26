@@ -12,3 +12,6 @@ publish = false
 # application, and the application must not grow one on it.
 [dependencies]
 fieldform-io = { workspace = true, features = ["step"] }
+
+[lints]
+workspace = true

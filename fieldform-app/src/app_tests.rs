@@ -2,7 +2,7 @@
 // Copyright (c) 2026 49form
 //! The interaction tests: a real `App` on a real device, without a window.
 //!
-//! **Why a real one.** Everything `interaction-spec.md` asks to be tested -- the echo's round
+//! **Why a real one.** Everything the interaction spec asks to be tested -- the echo's round
 //! trip, a cancel that leaves nothing behind, one undo step per session -- is a property of what
 //! `dispatch` and `run_command` do to the document, and those live on the `App`. The tests before
 //! this held the free functions around it, which is right for a rule and wrong for a behaviour: a
@@ -319,6 +319,25 @@ fn the_section_stays_on_and_unmoved_while_a_cage_face_is_picked_and_moved() {
 
 // ----------------------------------------------------------------------- the smoke scripts
 
+/// `line` with the file its `file=` names moved into `out`, so a run never writes into a
+/// checkout. The key `file=` as a word of its own, never the end of `profile=`.
+fn file_redirected(line: &str, out: &std::path::Path) -> String {
+    let Some(at) = line.find(" file=").map(|i| i + 1) else { return line.to_string() };
+    let rest = &line[at + 5..];
+    let (path, tail) = match rest.strip_prefix('"') {
+        Some(quoted) => match quoted.find('"') {
+            Some(end) => (&quoted[..end], &quoted[end + 1..]),
+            None => (quoted, ""),
+        },
+        None => match rest.find(char::is_whitespace) {
+            Some(end) => (&rest[..end], &rest[end..]),
+            None => (rest, ""),
+        },
+    };
+    let name = std::path::Path::new(path).file_name().expect("a file name").to_string_lossy();
+    format!("{}file=\"{}\"{tail}", &line[..at], out.join(&*name).display())
+}
+
 /// **The smoke scripts pass on a headless `App`**, every `expect` in them, run line by line as
 /// `--run … --keep-going` runs them (`benchmarks/smoke/`, the project notes). They are the console's own
 /// end-to-end record, and this is what makes them part of `cargo test` rather than a run someone
@@ -336,24 +355,10 @@ fn every_smoke_script_passes_every_expect() {
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("snap ") {
             return None;
         }
-        // The key `file=` as a word of its own, never the end of `profile=`.
-        let Some(at) = trimmed.find(" file=").map(|i| i + 1) else { return Some(trimmed.to_string()) };
-        let rest = &trimmed[at + 5..];
-        let (path, tail) = match rest.strip_prefix('"') {
-            Some(quoted) => match quoted.find('"') {
-                Some(end) => (&quoted[..end], &quoted[end + 1..]),
-                None => (quoted, ""),
-            },
-            None => match rest.find(char::is_whitespace) {
-                Some(end) => (&rest[..end], &rest[end..]),
-                None => (rest, ""),
-            },
-        };
-        let name = std::path::Path::new(path).file_name().expect("a file name").to_string_lossy();
-        Some(format!("{}file=\"{}\"{tail}", &trimmed[..at], out.join(&*name).display()))
+        Some(file_redirected(trimmed, &out))
     };
     let mut failures = Vec::new();
-    for script in ["phase-a.ffc", "curves.ffc", "gesture-undo.ffc", "ownership.ffc"] {
+    for script in ["phase-a.ffc", "curves.ffc", "gesture-undo.ffc", "ownership.ffc", "cage-tools.ffc"] {
         let text = std::fs::read_to_string(scripts.join(script)).expect("the script");
         app.mark_saved();
         app.dispatch("file.new", &Args::new());
@@ -596,7 +601,7 @@ fn sketch_on_a_plane_turns_the_view_and_stopping_gives_it_back() {
     assert_eq!(app.camera.projection, crate::display_quality::Projection::Orthographic);
     // To the point's own solve tolerance: the lid stands on a surface point, which is found by
     // bisection to a thousandth of the body.
-    let on = app.into_drawing_plane(nalgebra::Point3::new(1.0, 2.0, 0.0));
+    let on = app.onto_drawing_plane(nalgebra::Point3::new(1.0, 2.0, 0.0));
     assert!((on.z - 5.0).abs() < 1e-3, "a point built now lies on the lid: {on}");
 
     assert!(app.escape_stops_sketching(), "Esc with nothing pending stops it");
@@ -664,7 +669,7 @@ fn assert_same_graph(gui: &App, replayed: &App, lines: &[String]) {
 }
 
 /// **T1: the echo of a GUI session, replayed in a fresh document, builds the same graph**
-/// (`interaction-spec.md` §6.3, §11). Every block the menu makes, edits as the panel and the
+/// (the interaction spec §6.3, §11). Every block the menu makes, edits as the panel and the
 /// handles make them, a parameter whose expression is typed on its row and a field reading it,
 /// curves and every block built on them, every modifier, a re-edit that turns a boolean into a
 /// blend, an undo and a delete -- written by the echo, run line by line through the console of an
@@ -852,6 +857,55 @@ fn t1_the_echo_of_a_gui_session_replays_to_the_same_graph() {
     assert_same_graph(&app, &replayed, &lines);
 }
 
+/// **A hole cut in the window is echoed as the line that cuts it, and the echo replays to the
+/// same graph.** The echo used to write a hole's own line and then the difference's: replayed,
+/// the first cut whatever was selected and the second found its operand taken. Here two holes are
+/// cut as the tool cuts them -- the first wrapping the body in a difference, the second joining
+/// it -- the first is then edited by its name, and the echo is run in an `App` that saw none of it.
+#[test]
+fn a_hole_cut_in_the_window_echoes_as_the_line_that_cuts_it_and_replays_to_the_same_graph() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.invoke_command(by("create.cube"));
+    frame(&mut app, Vec::new());
+    if app.tools.session.is_some() {
+        frame(&mut app, vec![key(egui::Key::Enter)]);
+    }
+    // As the tool's click finishes a hole: the place and the way in, on the body selected.
+    let cut = |app: &mut App, at: &str, extra: &[(&str, &str)]| {
+        let mut args = Args::new().with("at", Value::Str(at.into())).with("dir", Value::Str("0,0,-1".into()));
+        for (k, v) in extra {
+            args = args.with(k, Value::Str((*v).into()));
+        }
+        app.gesture = None;
+        app.hole_command(&args);
+        frame(app, Vec::new());
+    };
+    select(&mut app, "Cube_0");
+    cut(&mut app, "0,0,10", &[("diameter", "6")]);
+    cut(&mut app, "5,5,10", &[("hole", "counterbore"), ("bore_diameter", "11")]);
+    edit(&mut app, "Hole_0", |n| {
+        if let Node::Hole { kind: fieldform_scene::HoleKind::Simple { diameter }, .. } = n {
+            *diameter = ParamRef::Literal(8.0);
+        }
+    });
+
+    let lines = app.console.echo_log.clone();
+    let holes: Vec<&String> = lines.iter().filter(|l| l.starts_with("hole ")).collect();
+    assert_eq!(holes.len(), 2, "one line a hole:\n{}", lines.join("\n"));
+    assert!(holes.iter().all(|l| l.starts_with("hole target=")), "each names what it cuts:\n{}", lines.join("\n"));
+    assert!(
+        !lines.iter().any(|l| l.starts_with("boolean ")),
+        "the difference is the first hole's to make, not a line of its own:\n{}",
+        lines.join("\n")
+    );
+    assert!(holes[0].contains(" into=") && !holes[1].contains(" into="), "the first names the difference it makes:\n{}", lines.join("\n"));
+    assert!(holes[0].ends_with("'Hole_0'") && holes[1].ends_with("'Hole_1'"), "and each its own hole:\n{}", lines.join("\n"));
+    assert!(!lines.iter().any(|l| l.starts_with("rename ")), "with nothing to rename after:\n{}", lines.join("\n"));
+    let replayed = replay(&lines);
+    assert_same_graph(&app, &replayed, &lines);
+}
+
 // ------------------------------------------------------------------------------ T3, T4, T5
 
 /// The document as the file would hold it: the archive's bytes, which is what "byte-identical"
@@ -874,7 +928,7 @@ fn edit_pending(app: &mut App, change: impl FnOnce(&mut Node)) {
 }
 
 /// **T3: a cancelled session leaves the document, its names and the history byte for byte as
-/// they were** (`interaction-spec.md` §3.5, §11). A history with something to redo, a session
+/// they were** (the interaction spec §3.5, §11). A history with something to redo, a session
 /// begun from the menu and edited twice, then Esc: the file the document would write, the undo and
 /// redo lists, the name the next block of that kind would be given and the echo are all unchanged.
 #[test]
@@ -1002,7 +1056,7 @@ fn type_text(app: &mut App, text: &str) {
 }
 
 /// **T6: typing `2`, `0`, Enter, Enter into a fresh session sets its first number to 20 and keeps
-/// it; an expression typed into a row echoes as its source text** (`interaction-spec.md` §4.3,
+/// it; an expression typed into a row echoes as its source text** (the interaction spec §4.3,
 /// §6.3, §11). No click anywhere: the extrude's panel takes the digits because a session is
 /// pending and nothing else holds the keyboard. Then `radius+2` into a sphere's radius -- the `r`
 /// starts typing because a parameter's name starts with it -- becomes a variable named after the
@@ -1073,7 +1127,7 @@ fn t6_typed_entry_sets_the_first_number_and_an_expression_echoes_as_typed() {
 }
 
 /// **A middle-button drag on a number scrubs it, live, as one edit when the button lifts**
-/// (`interaction-spec.md` §4.4): pressed on the sphere's radius and dragged forty pixels right, the
+/// (the interaction spec §4.4): pressed on the sphere's radius and dragged forty pixels right, the
 /// radius grows, and the session still holds one entry.
 #[test]
 fn a_middle_drag_on_a_panel_number_scrubs_it() {
@@ -1128,7 +1182,7 @@ fn a_refused_value_is_said_in_the_panel_and_the_session_waits() {
 // ------------------------------------------------------------------------------------- T7
 
 /// **T7: a console line typed into the palette is the same line typed into the console**
-/// (`interaction-spec.md` §5.5, §11). Space opens the palette with the keyboard in it, the line is
+/// (the interaction spec §5.5, §11). Space opens the palette with the keyboard in it, the line is
 /// typed key by key, and Enter runs it as the console would; a second `App` runs the same line from
 /// the console, and the two documents are the same, block for block.
 #[test]
@@ -1205,7 +1259,7 @@ fn chord_event(key: egui::Key, ctrl: bool, shift: bool, alt: bool) -> egui::Even
 }
 
 /// **A command is rebound by pressing the keys in the Keys panel, and a chord in use is refused
-/// by name** (`interaction-spec.md` §9.2, T10). Duplicate moves from Ctrl+D to Ctrl+Alt+D and
+/// by name** (the interaction spec §9.2, T10). Duplicate moves from Ctrl+D to Ctrl+Alt+D and
 /// answers to the new chord only; asking it to take Ctrl+S, which is Save's, is refused and changes
 /// nothing; Esc gives up waiting.
 #[test]
@@ -1297,7 +1351,7 @@ fn left_click(app: &mut App, at: egui::Pos2) {
 }
 
 /// **A right-click with a body selected opens the body's marking menu, and a slot is picked by a
-/// click or by a left-drag from the centre** (`interaction-spec.md` §7, T8's other half on a real
+/// click or by a left-drag from the centre** (the interaction spec §7, T8's other half on a real
 /// `App`). East on a body is Shell: a click there makes a pending shell. Then, from a fresh menu, a
 /// left press at the centre dragged North-East and released makes an offset. With nothing
 /// selected, the menu offers what can be made, and its South, More…, opens the palette narrowed to
@@ -1389,7 +1443,7 @@ fn shift_r_repeats_the_last_command_with_its_kept_values() {
 // ------------------------------------------------------------------- the shelf, the hint
 
 /// **The shelf is empty until built, runs what it holds through the one door, and gives a command
-/// up when asked** (`interaction-spec.md` §10.2): no toolbar at first; a sphere put on it shows as a
+/// up when asked** (the interaction spec §10.2): no toolbar at first; a sphere put on it shows as a
 /// button, a click on which makes a pending sphere as its menu row would; taken off, it is gone.
 #[test]
 fn the_shelf_starts_empty_and_runs_what_is_put_on_it() {
@@ -1489,7 +1543,7 @@ fn a_gui_rename_echoes_from_the_label_or_name_the_row_had() {
     assert_same_graph(&app, &replayed, &all);
 }
 
-/// **The tool panel opens clear of the block it is making** (`interaction-spec.md` §4.1): a sphere
+/// **The tool panel opens clear of the block it is making** (the interaction spec §4.1): a sphere
 /// invoked with the pointer over the middle of the view, where the sphere appears, gets its panel
 /// beside the sphere rather than on it.
 #[test]
@@ -1514,7 +1568,7 @@ fn the_tool_panel_opens_clear_of_the_block_it_is_making() {
     assert!(!window.intersects(extent), "the panel {window:?} covers the sphere {extent:?}");
 }
 
-/// **Ctrl makes a notebook number field's drag ten times coarser** (`interaction-spec.md` §4.4), as
+/// **Ctrl makes a notebook number field's drag ten times coarser** (the interaction spec §4.4), as
 /// it does the tool panel's; Shift's tenth is egui's own and is not applied twice.
 #[test]
 fn ctrl_makes_a_number_field_s_drag_coarse() {
@@ -1561,7 +1615,7 @@ fn with_no_floating_panel_the_pending_block_waits_in_the_list() {
         .part_graph()
         .nodes()
         .find_map(|(_, n)| match n {
-            Node::Sphere { centre, radius } => Some((centre.clone(), *radius)),
+            Node::Sphere { centre, radius } => Some((*centre, *radius)),
             _ => None,
         })
         .expect("the sphere");
@@ -1587,7 +1641,7 @@ fn slots_of(app: &App, holder: &str) -> Vec<fieldform_scene::Operand> {
 }
 
 /// **A nested block dragged out onto the list becomes a plain block and empties its slot**
-/// (`notebook-spec.md` §7.2, and item 112's "Done when": "dragging a nested block out leaves a
+/// (the notebook spec §7.2, and item 112's "Done when": "dragging a nested block out leaves a
 /// plain block and an empty slot in the error state").
 ///
 /// `App::drop_on_the_list` is what a release over a gutter or the empty area calls, so this is the
@@ -1648,7 +1702,7 @@ fn dragging_a_nested_block_out_onto_the_list_leaves_a_plain_block_and_an_empty_s
 }
 
 /// **A block the wiring declared is dragged out of nothing: its row is already its own**
-/// (`notebook-spec.md` §7.2 as amended 2026-10-24, §17).
+/// (the notebook spec §7.2 as amended 2026-10-24, §17).
 ///
 /// This asserted the shared instance until the owner drove it: a block two blocks read was nested
 /// in both, and dragging it off one row left it nested in the other. A second reader declares it
@@ -1898,6 +1952,217 @@ fn the_active_cage_follows_the_selected_visible_or_remaining_cage_block() {
     assert_eq!(app.active_cage, first);
 }
 
+/// **A cage verb's `cage=` takes the cage by its block's name**, as every other verb takes a
+/// block: with two cages in the part, a line naming the one not on screen edits that one and
+/// leaves the other, `refine` does the same, the echo names a cage the same way, the id a
+/// document keeps still reads, and a word naming no cage, or a block that is not one, is refused
+/// by name.
+#[test]
+fn a_cage_verb_takes_the_cage_by_its_name() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("cage 'K1'");
+    frame(&mut app, Vec::new());
+    let k1 = app.active_cage;
+    app.run_command("cage 'K2'");
+    frame(&mut app, Vec::new());
+    let k2 = app.active_cage;
+    assert_ne!(k1, k2, "two cages");
+    let faces = |app: &App, cage: CageId| app.doc.cage_body(cage).map(|b| b.mesh().face_count()).unwrap_or(0);
+    let (k1_was, k2_was) = (faces(&app, k1), faces(&app, k2));
+
+    app.run_command("cageextrude cage=K1 faces=0 distance=5");
+    frame(&mut app, Vec::new());
+    assert!(faces(&app, k1) > k1_was, "K1, named, is extruded: {}", last_said(&app));
+    assert_eq!(faces(&app, k2), k2_was, "K2, on screen, is left alone");
+    assert_eq!(app.active_cage, k2, "naming a cage does not change the one on screen");
+
+    let k1_was = faces(&app, k1);
+    app.run_command("refine cage=K1");
+    frame(&mut app, Vec::new());
+    assert_eq!(faces(&app, k1), 4 * k1_was, "refine reads the name too: {}", last_said(&app));
+    assert_eq!(faces(&app, k2), k2_was);
+    assert!(last_said(&app).contains(&format!("{} faces", 4 * k1_was)), "and counts the cage it refined: {}", last_said(&app));
+
+    // The id the document keeps for a cage, which older lines wrote, still reads.
+    app.run_command(&format!("cageextrude cage={k2} faces=0 distance=5"));
+    frame(&mut app, Vec::new());
+    assert!(faces(&app, k2) > k2_was, "the id still names K2: {}", last_said(&app));
+
+    // The echo calls a cage by the name a line reads.
+    assert_eq!(crate::echo::cage_word(&app.doc, k1), "K1");
+    let args = fieldform_ops::Args::new()
+        .with("cage", fieldform_ops::Value::Str(k1.to_string()))
+        .with("faces", fieldform_ops::Value::Str("0".into()))
+        .with("distance", fieldform_ops::Value::Float(5.0));
+    assert_eq!(
+        app::cage_tools::cage_console_line("cage.extrude", &args, Some(crate::echo::cage_word(&app.doc, k1))).as_deref(),
+        Some("cageextrude cage=K1 distance=5 faces=0"),
+    );
+
+    // Refused by name, and nothing edited.
+    app.run_command("sphere 'ball'");
+    frame(&mut app, Vec::new());
+    let (k1_was, k2_was) = (faces(&app, k1), faces(&app, k2));
+    for (line, said) in [
+        ("cageextrude cage=nothing faces=0 distance=5", "no cage is called \"nothing\""),
+        ("cageextrude cage=ball faces=0 distance=5", "names a cage, and \"ball\" is a"),
+        ("refine cage=nothing", "no cage is called \"nothing\""),
+    ] {
+        app.run_command(line);
+        frame(&mut app, Vec::new());
+        assert!(last_said(&app).contains(said), "{line}: {}", last_said(&app));
+        assert_eq!((faces(&app, k1), faces(&app, k2)), (k1_was, k2_was), "{line} edited nothing");
+    }
+}
+
+/// **A cage tool and a rename say what they did**, rather than the fallback a verb that reports
+/// nothing gets ("cage.extrude ran", "block.rename ran"): the cage's points and faces after the
+/// edit, which cage where there are two, that a face deleted left it open, and the name a block
+/// went from and to.
+#[test]
+fn a_cage_tool_and_a_rename_say_what_they_did() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("cage 'K1'");
+    frame(&mut app, Vec::new());
+    let said = |app: &mut App, line: &str| -> String {
+        app.run_command(line);
+        frame(app, Vec::new());
+        app.console.log.last().map(|l| l.text.clone()).unwrap_or_default()
+    };
+    assert_eq!(said(&mut app, "cageextrude faces=5 distance=50"), "Extrude faces: the cage has 12 control points and 10 faces");
+    app.run_command("cage 'K2'");
+    frame(&mut app, Vec::new());
+    assert_eq!(said(&mut app, "insertring cage=K1 edge=0-1 t=0.5"), "Insert edge ring: K1 has 16 control points and 14 faces");
+    assert_eq!(said(&mut app, "crease cage=K2 edges=0-1,1-2"), "Crease: K2 has 2 creased edges");
+    assert_eq!(said(&mut app, "setpositions cage=K2 vertices=0,1 to=-60,-60,-60;60,-60,-60"), "Set cage positions: moved 2 control points of K2");
+    assert_eq!(
+        said(&mut app, "deletefaces cage=K2 faces=5"),
+        "Delete faces: K2 has 8 control points and 5 faces \u{2014} open: 1 hole, 4 edges, not drawn",
+    );
+    assert_eq!(said(&mut app, "rename 'K2' to=box"), "Renamed \u{201c}K2\u{201d} to \u{201c}box\u{201d}");
+    assert!(!app.console.log.iter().any(|l| l.text.ends_with(" ran")), "no fallback: {}", last_said(&app));
+}
+
+/// **A modifier says the number it was made with**, not the tool's remembered one: an offset, a
+/// shell and a filleted boolean driven by a parameter say the parameter and what it comes to, a
+/// typed number says itself, and a mirror says the plane its frame holds -- a direction typed as
+/// well as a world axis.
+#[test]
+fn a_modifier_says_the_number_it_was_made_with() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    for line in ["param name=d value=2.5", "sphere radius=10 'ball'", "sphere radius=10 'orb'", "cube size=10 'box'", "cube size=10 'crate'"] {
+        app.run_command(line);
+    }
+    frame(&mut app, Vec::new());
+    let said = |app: &mut App, line: &str| -> String {
+        app.run_command(line);
+        frame(app, Vec::new());
+        app.console.log.last().map(|l| l.text.clone()).unwrap_or_default()
+    };
+    assert_eq!(said(&mut app, "offset target=ball distance=d"), "Offset by d = 2.500 mm");
+    assert_eq!(said(&mut app, "shell target=orb thickness=d"), "Shelled to a wall of d = 2.500 mm");
+    assert_eq!(said(&mut app, "boolean -u in=box,crate r=d"), "Union applied with a G1 blend of d = 2.500 mm");
+    app.run_command("cube size=10 'brick'");
+    app.run_command("cube size=10 'slab'");
+    frame(&mut app, Vec::new());
+    assert_eq!(said(&mut app, "offset target=brick distance=3"), "Offset by 3.000 mm");
+    assert!(said(&mut app, "mirror target=slab axis=0,1,1").starts_with("Mirrored in the plane square to 0,1,1 — "), "{}", last_said(&app));
+    app.run_command("cube size=10 'tile'");
+    frame(&mut app, Vec::new());
+    assert!(said(&mut app, "mirror target=tile axis=y").starts_with("Mirrored in Y — "), "{}", last_said(&app));
+}
+
+/// A cube `side` on a side as an OBJ, its quads wound outward, written into a folder of the test's
+/// own; the path, as a console line takes it.
+fn obj_cube(name: &str, side: f64) -> String {
+    let dir = std::env::temp_dir().join(format!("fieldform-obj-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder for the file");
+    let h = side / 2.0;
+    let mut text = String::new();
+    for (x, y, z) in [(-h, -h, -h), (h, -h, -h), (h, h, -h), (-h, h, -h), (-h, -h, h), (h, -h, h), (h, h, h), (-h, h, h)] {
+        text.push_str(&format!("v {x} {y} {z}\n"));
+    }
+    for f in ["1 4 3 2", "5 6 7 8", "1 2 6 5", "4 8 7 3", "1 5 8 4", "2 3 7 6"] {
+        text.push_str(&format!("f {f}\n"));
+    }
+    let path = dir.join(format!("{name}.obj"));
+    std::fs::write(&path, text).expect("the file");
+    format!("\"{}\"", path.to_string_lossy().replace('\\', "/"))
+}
+
+/// The newest console line that starts with `start`.
+fn said_starting(app: &App, start: &str) -> Option<String> {
+    app.console.log.iter().rev().find(|l| l.text.starts_with(start)).map(|l| l.text.clone())
+}
+
+/// **An OBJ imported as a cage reports the size its points span**, which is what the number is
+/// there for -- so the unit can be checked -- and not the padded box a bake is given, which read
+/// a 20 m cube as 25.5 m.
+#[test]
+fn an_imported_cage_reports_the_size_its_points_span() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    let file = obj_cube("twenty", 20.0);
+    app.run_command(&format!("import file={file} as=cage unit=m"));
+    frame(&mut app, Vec::new());
+    let said = said_starting(&app, "Imported").unwrap_or_else(|| panic!("an import line: {}", last_said(&app)));
+    assert!(said.ends_with("its points span 20000.0 x 20000.0 x 20000.0 mm"), "{said}");
+}
+
+/// **An OBJ imported as a model is the solid its triangles enclose**: a 10 mm cube measures
+/// 1000 mm³ as a mesh block, and again after a save and an open, which reads the mesh back out of
+/// the archive.
+#[test]
+fn an_imported_mesh_measures_the_volume_it_encloses_before_and_after_a_save() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    let file = obj_cube("tenmm", 10.0);
+    app.run_command(&format!("import file={file} as=model unit=mm"));
+    frame(&mut app, Vec::new());
+    let mesh = app.part_graph().nodes().find(|(_, n)| matches!(n, Node::Mesh(_))).map(|(id, _)| id);
+    let mesh = mesh.unwrap_or_else(|| panic!("a mesh block: {}", last_said(&app)));
+    let name = app.body_label(mesh);
+    let measured = |app: &mut App| {
+        app.run_command(&format!("expect target={} volume=1000 tol=0.5%", crate::echo::quoted(&name)));
+        let record = app.scripting.expect_results.last().expect("an expect ran");
+        assert_eq!(record.verdict, expect::Verdict::Pass, "{}", record.said);
+    };
+    measured(&mut app);
+    let saved = std::env::temp_dir().join(format!("fieldform-mesh-{}.fform", std::process::id()));
+    app.run_command(&format!("saveas file=\"{}\"", saved.to_string_lossy().replace('\\', "/")));
+    app.run_command("new");
+    app.run_command(&format!("open file=\"{}\"", saved.to_string_lossy().replace('\\', "/")));
+    frame(&mut app, Vec::new());
+    assert!(app.part_graph().nodes().any(|(_, n)| matches!(n, Node::Mesh(_))), "the mesh came back: {}", last_said(&app));
+    measured(&mut app);
+    let _ = std::fs::remove_file(&saved);
+}
+
+/// **An import line's `as=` and `unit=` are that line's**: they read the file the way it says and
+/// leave the dialog's settings as they were, so the next line that says neither reads the
+/// session's -- a cage, in metres, at start -- and not whatever the line before it typed.
+#[test]
+fn an_import_lines_reading_and_unit_are_its_own() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    let file = obj_cube("ten", 10.0);
+    let session = |app: &App| (app.importing.obj_as == ObjReading::Cage, app.importing.obj_unit.abbreviation());
+    assert_eq!(session(&app), (true, "m"), "the session starts reading a cage in metres");
+    app.run_command(&format!("import file={file} as=surface unit=mm"));
+    frame(&mut app, Vec::new());
+    let said = said_starting(&app, "Imported").unwrap_or_else(|| panic!("an import line: {}", last_said(&app)));
+    assert!(said.contains("(as mm)") && !said.contains("as a cage"), "read as the line said: {said}");
+    assert_eq!(session(&app), (true, "m"), "and the session's settings are where they were");
+    app.run_command(&format!("import file={file}"));
+    frame(&mut app, Vec::new());
+    let said = said_starting(&app, "Imported").unwrap_or_else(|| panic!("an import line: {}", last_said(&app)));
+    assert!(said.contains("as a cage") && said.contains("(as m)"), "a line that says neither reads the session's: {said}");
+    assert!(said.ends_with("its points span 10000.0 x 10000.0 x 10000.0 mm"), "{said}");
+}
+
 /// **A Cut Through line across the whole view cuts the cube in one closed loop**, resolved to edge
 /// points and committed as one `knife` line; a line that spans nothing is refused by name.
 #[test]
@@ -1975,7 +2240,7 @@ fn crease_and_uncrease_from_the_menu_run_as_lines_on_the_selected_edges() {
 }
 
 /// **The knife's panel: Pick type, Offset mode and Offset read and write the active point, Angle
-/// increment and Cut Through faces validate their words** (`cage-tools-instructions.md` §1). A
+/// increment and Cut Through faces validate their words** (the cage tools instructions §1). A
 /// typed offset moves the active point along its own edge from the end the tick marks, in mm or
 /// as a fraction, and a drag along the same edge does the same by the pointer.
 #[test]
@@ -2313,7 +2578,7 @@ fn a_cage_session_s_panel_places_the_cap_and_the_kept_line_says_the_distance() {
     app.invoke_command(by("cage.extrude"));
     frame(&mut app, Vec::new());
     assert!(app.cage_session.is_some(), "E on a face opens a session");
-    let rows: Vec<&str> = app.cage_panel_rows().iter().map(|r| r.key).collect::<Vec<_>>().iter().map(|s| *s).collect();
+    let rows: Vec<&str> = app.cage_panel_rows().iter().map(|r| r.key).collect::<Vec<_>>().to_vec();
     assert_eq!(rows, vec!["distance", "direction", "mode"]);
     assert_eq!(app.cage_panel_rows()[0].text, "0", "lifted at nought");
 
@@ -2361,7 +2626,7 @@ fn a_cage_session_s_panel_places_the_cap_and_the_kept_line_says_the_distance() {
 
 /// **The graph view is a view: the menu and the console reach it by the same command, it moves
 /// nothing in the document, and the keys that frame the viewport frame the graph instead while it
-/// is shown** (`notebook-graph-view-spec.md` G2, G3).
+/// is shown** (the notebook graph view spec G2, G3).
 #[test]
 fn switching_the_blocks_panel_to_the_graph_changes_no_document_state() {
     let Some(mut app) = headless_app() else { return };
@@ -2571,6 +2836,112 @@ fn a_block_stood_on_a_surface_keeps_its_length_and_faces_the_way_its_kind_does()
     assert!(app.stand_ends_at(cylinder, at, into).is_err(), "a placed block is refused");
 }
 
+/// **A hole line names both blocks it can make**: its own name is the hole's, as every verb's is
+/// the block it makes, and `into=` the difference it wraps the body in. A second line cuts into
+/// that difference by its name and names its own hole; `into=` on a body that is a difference
+/// already is refused by name and makes nothing, so a script never gets a body it did not ask for.
+#[test]
+fn a_hole_line_names_the_hole_and_into_names_the_difference_it_makes() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("cube size=40,40,20 centre=0,0,10 'block'");
+    app.run_command("hole target=block at=-10,0,20 dir=0,0,-1 diameter=6 depth=through into=plate 'm6'");
+    frame(&mut app, Vec::new());
+    let (plate, m6) = (app.node_named("plate").expect("the difference"), app.node_named("m6").expect("the hole"));
+    assert!(matches!(app.part_graph().node(m6), Some(Node::Hole { .. })), "the line's name is the hole's");
+    match app.part_graph().node(plate) {
+        Some(Node::Boolean { op: fieldform_scene::BooleanOp::Difference, inputs }) => {
+            let sources: Vec<_> = inputs.iter().filter_map(|o| o.source()).collect();
+            assert_eq!(sources, vec![app.node_named("block").expect("the block"), m6], "the block less the hole");
+        }
+        other => panic!("into= names the difference, not {other:?}"),
+    }
+
+    app.run_command("hole target=plate at=10,0,20 dir=0,0,-1 diameter=8 depth=through 'm8'");
+    frame(&mut app, Vec::new());
+    let m8 = app.node_named("m8").expect("the second hole, by its name");
+    match app.part_graph().node(plate) {
+        Some(Node::Boolean { inputs, .. }) => assert_eq!(inputs.len(), 3, "the second joins the same difference"),
+        other => panic!("still the difference, not {other:?}"),
+    }
+    assert!(matches!(app.part_graph().node(m8), Some(Node::Hole { .. })));
+
+    let (graph, warned) = (app.part_graph().clone(), app.console.warnings);
+    app.run_command("hole target=plate at=0,10,20 dir=0,0,-1 diameter=4 depth=through into=other");
+    frame(&mut app, Vec::new());
+    assert!(app.console.warnings > warned, "into= on a difference is refused");
+    let said = app.console.log.iter().rev().find(|l| !l.ok).map(|l| l.text.clone()).unwrap_or_default();
+    assert!(said.contains("into="), "and says which key: {said}");
+    assert_eq!(app.part_graph(), &graph, "nothing is made");
+}
+
+/// **The extrude's way and the conformal map are typed**, where both were the panel's alone: an
+/// extrude goes `sweep=normal`, along a curve by its name, or toward three numbers; and a lattice
+/// follows a surface a line brought in, by its name, with its own three numbers. A conformal
+/// map's key on another map is refused by name, as each map's keys are.
+#[test]
+fn an_extrudes_way_and_a_conformal_lattice_are_typed_from_the_console() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    for line in [
+        "line p0=0,0,0 p1=40,0,0 'a'",
+        "line p0=40,0,0 p1=40,20,0 'b'",
+        "line p0=40,20,0 p1=0,20,0 'c'",
+        "line p0=0,20,0 p1=0,0,0 'd'",
+        "line p0=0,0,0 p1=10,0,30 'rail'",
+        "extrude profile=a height=10 sweep=rail 'along'",
+        "extrude profile=a height=10 sweep=0,0.5,1 'toward'",
+    ] {
+        let out = app.run_line(line);
+        assert!(out.ok, "`{line}` was refused: {:?}", out.error);
+    }
+    let way = |app: &App, name: &str| match app.part_graph().node(app.node_named(name).expect(name)) {
+        Some(Node::Extrude { sweep, .. }) => *sweep,
+        other => panic!("{name} is an extrude, not {other:?}"),
+    };
+    let rail = app.curve_named("rail").expect("the rail");
+    assert_eq!(way(&app, "along"), fieldform_scene::Sweep::Along { curve: rail });
+    let lit = ParamRef::Literal;
+    assert_eq!(way(&app, "toward"), fieldform_scene::Sweep::Toward { xyz: [lit(0.0), lit(0.5), lit(1.0)] });
+    assert!(app.run_line("set along.sweep=normal").ok);
+    assert_eq!(way(&app, "along"), fieldform_scene::Sweep::Normal);
+
+    // A surface brought in by a line: a 2 x 2 grid of quads, open, which is what a conformal map
+    // follows.
+    let dir = std::env::temp_dir().join(format!("fieldform-conformal-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let mut obj = String::new();
+    for j in 0..3 {
+        for i in 0..3 {
+            obj.push_str(&format!("v {} {} 0\n", i * 20, j * 20));
+        }
+    }
+    for j in 0..2 {
+        for i in 0..2 {
+            let k = j * 3 + i + 1;
+            obj.push_str(&format!("f {} {} {} {}\n", k, k + 1, k + 4, k + 3));
+        }
+    }
+    let path = dir.join("panel.obj");
+    std::fs::write(&path, obj).expect("the surface");
+    let out = app.run_line(&format!("import file=\"{}\" as=surface", path.display()));
+    assert!(out.ok, "the import was refused: {:?}", out.error);
+    frame(&mut app, Vec::new());
+    let name = app.doc.surface_names.values().next().cloned().expect("the surface has a name");
+    let out = app.run_line(&format!("tpms cell=gyroid map=conformal surface={name} cells_per_face=3 cell_depth=5 shell=2 'skin'"));
+    assert!(out.ok, "the conformal lattice was refused: {:?}", out.error);
+    match app.part_graph().node(app.node_named("skin").expect("made")) {
+        Some(Node::Lattice { map: fieldform_scene::CellMap::Conformal { surface, cells_per_face, depth, thickness }, .. }) => {
+            assert_eq!(Some(*surface), app.surface_named(&name));
+            assert_eq!((*cells_per_face, *depth, *thickness), (3, lit(5.0), Some(lit(2.0))));
+        }
+        other => panic!("a conformal lattice, not {other:?}"),
+    }
+    let refused = app.run_line("tpms cell=gyroid cells_per_face=3");
+    assert!(!refused.ok, "a conformal map's key on a rectangular one is refused");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// **A rounded boolean takes a list from the console as a hard one does**: three bodies and a
 /// radius make one rounded subtract of three, `set` takes the radius off and puts it back without
 /// losing a body, and the echo writes every operand.
@@ -2642,15 +3013,18 @@ fn a_draft_past_the_section_s_room_is_refused_when_typed_and_said_beside_the_dra
     );
     assert_eq!(draft(&app), Some(-5.0), "and the typed draft is refused, not written");
 
-    // The panel's path: the number goes in, and the reason is kept against this block.
+    // The panel's path: refused as the console refuses it, so the part stays drawn and nothing
+    // is rebuilt, and the reason is kept against this block for its panel to say beside the draft.
     let mut node = app.part_graph().node(slot).cloned().expect("the slot");
     if let Node::Extrude { draft, .. } = &mut node {
         *draft = ParamRef::Literal(-6.5);
     }
     app.replace_node(slot, node);
     frame(&mut app, Vec::new());
-    assert!(app.compile_error().is_some_and(|why| why.contains("cross itself")), "{:?}", app.compile_error());
+    assert_eq!(draft(&app), Some(-5.0), "refused, not written");
+    assert!(app.edit_refused_for(slot).is_some_and(|why| why.contains("cross itself")), "{:?}", app.edit_refused_for(slot));
     assert_eq!(app.draft_refused, Some(slot), "the panel says it beside this block's draft");
+    assert_eq!(app.compile_error(), None, "and the part still builds");
 }
 
 /// The lattice block an infill named `name` reads, and the block itself.
@@ -3111,6 +3485,12 @@ pub(crate) fn derived_key_defaults() -> Option<std::collections::BTreeMap<(Strin
         let json = serde_json::to_value(node).unwrap();
         for k in reads.iter() {
             let [field] = k.covers else { continue };
+            // A key that sets something inside each entry of a list (a thin loft's thickness
+            // across its sections) has no default of its own on a block with no entries: the
+            // list's emptiness is the list's default, not the key's.
+            if k.word != *field && json.get(*field).is_some_and(|v| v.is_array()) {
+                continue;
+            }
             // A block's id is minted fresh each run, so a default that is one is not a default.
             let is_id = |v: &J| v.as_str().is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()));
             if let Some(v) = json.get(*field).filter(|v| !is_id(v)) {
@@ -3146,15 +3526,62 @@ fn a_line_that_makes_a_parameter_or_a_curve_says_so() {
     assert!(edited.blocks.changed.iter().any(|b| b.kind == "parameter"), "{edited:?}");
 }
 
+/// **Every verb that makes a block has a worked example**, so `help <verb>` and the agent's
+/// catalogue show one for every kind there is. Read from `verb_of` over a sample of every kind,
+/// so a kind added with a verb and no example fails here.
+#[test]
+fn every_verb_that_makes_a_block_has_an_example() {
+    let mut missing: Vec<&str> = crate::console_keys::tests::samples()
+        .iter()
+        .filter_map(crate::block_edit::verb_of)
+        .map(|(word, _)| word)
+        .filter(|word| crate::examples::example_of(word).is_none())
+        .collect();
+    missing.sort();
+    missing.dedup();
+    assert!(missing.is_empty(), "verbs that make a block with no example: {missing:?}");
+}
+
 #[test]
 fn every_example_runs_on_a_new_document() {
+    // What an example saves, exports or opens goes to a folder of this test's own, with the one
+    // file an example reads that no example writes: a model to import.
+    let out = std::env::temp_dir().join(format!("fieldform-examples-{}", std::process::id()));
+    std::fs::create_dir_all(&out).expect("a folder for what the examples save");
+    std::fs::write(out.join("part.obj"), "v 0 0 0\nv 10 0 0\nv 0 10 0\nv 0 0 10\nf 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n")
+        .expect("a model to import");
     for (verb, lines) in crate::examples::EXAMPLES {
         let Some(mut app) = headless_app() else { return };
         assert!(crate::catalogue::describe(verb).is_some(), "`{verb}` is an example for no verb");
         for line in lines.lines() {
-            let out = app.run_line(line);
+            let out = app.run_line(&file_redirected(line, &out));
             assert!(out.ok, "the example for `{verb}` was refused at `{line}`: {:?}", out.error);
         }
+    }
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// **Every console verb has a worked example or a recorded reason it has none**
+/// (`examples::NO_EXAMPLE`), never both: a verb added with neither fails here, so the agent's
+/// catalogue cannot quietly go back to reporting none for a verb a line can run.
+#[test]
+fn every_console_verb_has_an_example_or_a_reason() {
+    use crate::examples::{EXAMPLES, NO_EXAMPLE};
+    let has = |list: &[(&str, &str)], verb: &str| list.iter().any(|(v, _)| *v == verb);
+    let commands = crate::console::console_commands();
+    let words: Vec<String> = commands.iter().map(|(w, _)| w.clone()).collect();
+    // By what a word runs, so an alias such as `quit` is covered by `exit`'s reason.
+    let mut ops: Vec<&str> = commands.iter().map(|(_, op)| *op).collect();
+    ops.sort();
+    ops.dedup();
+    let missing: Vec<&str> = ops
+        .into_iter()
+        .filter(|op| !commands.iter().any(|(w, o)| o == op && (has(EXAMPLES, w) || has(NO_EXAMPLE, w))))
+        .collect();
+    assert!(missing.is_empty(), "no example and no reason for: {missing:?}");
+    for (verb, why) in NO_EXAMPLE {
+        assert!(words.iter().any(|w| w == verb), "`{verb}` has a reason but is no verb");
+        assert!(!has(EXAMPLES, verb), "`{verb}` has an example and a reason: {why}");
     }
 }
 
@@ -3889,7 +4316,9 @@ fn a_new_document_starts_in_chrome_under_horizon_and_an_older_file_keeps_its_loo
 
 /// **The menus that read the part sit in Evaluate** (the owner, 2026-11-08): Section, New section,
 /// Measure, Thickness and the curvature comb, and none of them in View any more, which is about
-/// how things look. Flip section is gone from every menu.
+/// how things look. Flip section is gone from every menu, and so is the draft overlay's View
+/// switch, now that the draft read is a block (the owner, 2026-11-21). Highlight lines are in no
+/// menu but still a command (the owner, 2026-11-22: too like isophotes to offer beside them).
 #[test]
 fn the_evaluate_menu_holds_the_sections_the_measures_and_the_comb() {
     let bar = commands::menu_bar();
@@ -3898,7 +4327,16 @@ fn the_evaluate_menu_holds_the_sections_the_measures_and_the_comb() {
         commands::menu_commands(items).iter().map(|c| c.id).collect()
     };
     let evaluate = ids("Evaluate");
-    for id in ["view.section", "view.section_new", "view.measure", "view.thickness", "evaluate.comb"] {
+    for id in [
+        "view.section",
+        "view.section_new",
+        "view.measure",
+        "view.thickness",
+        "evaluate.comb",
+        "evaluate.isophotes",
+        "evaluate.curvature",
+        "evaluate.draft",
+    ] {
         assert!(evaluate.contains(&id), "{id} is in Evaluate: {evaluate:?}");
         assert!(!ids("View").contains(&id), "{id} has left View");
     }
@@ -3906,6 +4344,12 @@ fn the_evaluate_menu_holds_the_sections_the_measures_and_the_comb() {
         bar.iter().all(|(_, items)| !commands::menu_commands(items).iter().any(|c| c.id == "view.section_flip")),
         "no Flip section in any menu"
     );
+    assert!(commands::by_id("view.draft").is_none(), "the overlay's switch is gone, not only from the menus");
+    assert!(
+        bar.iter().all(|(_, items)| !commands::menu_commands(items).iter().any(|c| c.id == "evaluate.highlights")),
+        "highlight lines are in no menu"
+    );
+    assert!(commands::by_id("evaluate.highlights").is_some(), "and still a command");
 }
 
 /// A curve, in a part with an open cubic `bend` and nothing else.
@@ -3935,13 +4379,13 @@ fn a_comb_is_fitted_once_and_not_refitted_when_the_curve_moves() {
     let Some(mut app) = app_with_a_bend() else { return };
     app.run_command("comb curve=bend");
     let made = the_comb(&app);
-    let curve = app.doc.curve(made.curve).cloned().expect("the bend");
+    let curve = app.doc.curve(made.curve.expect("a curve comb")).cloned().expect("the bend");
     assert!((made.scale - fieldform_scene::fitted_scale(&curve, made.teeth)).abs() < 1e-12, "fitted when made");
     assert_eq!(app.selected_block, Some(outputs::BlockRef::Comb(made.id)), "and selected, so the next scrub is on it");
 
     app.run_command("set bend.p1=10,40,0");
     frame(&mut app, Vec::new());
-    assert!((app.doc.curve(made.curve).unwrap().control_points()[1] - Point3::new(10.0, 40.0, 0.0)).norm() < 1e-9, "moved: {}", last_said(&app));
+    assert!((app.doc.curve(made.curve.unwrap()).unwrap().control_points()[1] - Point3::new(10.0, 40.0, 0.0)).norm() < 1e-9, "moved: {}", last_said(&app));
     assert_eq!(the_comb(&app).scale, made.scale, "a moved point leaves the scale alone");
 
     // `comb fit` is about the comb in hand, so it is selected again after the edit took the
@@ -4072,8 +4516,17 @@ fn every_field_of_a_comb_is_a_key_comb_reads_or_a_recorded_gap() {
     comb.whole_loop = true;
     comb.flip = true;
     comb.hidden = true;
-    let json = serde_json::to_value(&comb).unwrap();
-    let fields: BTreeSet<String> = json.as_object().unwrap().keys().cloned().collect();
+    // And one on a section's outline, which has the fields a curve comb leaves out.
+    let on_section = fieldform_scene::CurvatureComb::on_section(
+        fieldform_scene::PartId::new(),
+        fieldform_scene::SectionCutId::new(),
+        NodeId::new(),
+    );
+    let mut fields: BTreeSet<String> = BTreeSet::new();
+    for comb in [&comb, &on_section] {
+        let json = serde_json::to_value(comb).unwrap();
+        fields.extend(json.as_object().unwrap().keys().cloned());
+    }
     let verb = console_keys::verb("evaluate.comb").expect("comb declares its keys");
     let console_keys::Keys::Declared { reads, not_read } = &verb.keys else { panic!("declared") };
     let covered: BTreeSet<&str> = reads
@@ -4085,6 +4538,98 @@ fn every_field_of_a_comb_is_a_key_comb_reads_or_a_recorded_gap() {
     for field in &fields {
         assert!(covered.contains(field.as_str()), "a comb's field {field:?} is reached by no `comb` key and not recorded as unread");
     }
+}
+
+/// **A comb reads the outline a section cuts from a body** (the owner, 2026-11-22: combs on the
+/// curves a body has). On a ball the outline is a circle and every tooth reads its curvature, fitted
+/// so the longest is 15 % of the outline's size; it follows the ball when a variable grows it; on a
+/// box it reads four corners; and a section that misses its body, or one that is not there, is
+/// refused by name and makes nothing.
+#[test]
+fn a_comb_reads_the_outline_a_section_cuts_from_a_body() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("param name=size value=10");
+    app.run_command("sphere radius=size 'ball'");
+    app.run_command("cube size=20,20,20 centre=40,0,0 'box'");
+    app.run_command("addsection origin=0,0,4");
+    app.run_command("comb section='Section 1' body=ball teeth=64");
+    assert_eq!(app.doc.combs.len(), 1, "{}", last_said(&app));
+    let comb = app.doc.combs[0].clone();
+    let ball = app.node_named("ball").expect("the ball");
+    assert!(comb.curve.is_none() && comb.section.is_some_and(|s| s.body == ball), "{comb:?}");
+
+    let circle = |app: &mut App, radius: f64| {
+        let readings = app.comb_readings();
+        assert_eq!(readings.len(), 1, "drawn: {}", last_said(app));
+        let reading = readings[0].1.clone();
+        let r = (radius * radius - 16.0).sqrt();
+        assert_eq!(reading.teeth.len(), 64);
+        for t in &reading.teeth {
+            assert!((t.curvature * r - 1.0).abs() < 1e-5, "1/{r}: {}", t.curvature);
+        }
+        assert!(reading.joints.is_empty(), "no corner on a circle");
+        reading
+    };
+    let reading = circle(&mut app, 10.0);
+    let r = (100.0f64 - 16.0).sqrt();
+    let longest = reading.teeth.iter().map(|t| (t.tip - t.at).norm()).fold(0.0, f64::max);
+    let diagonal = 2.0 * r * 2f64.sqrt();
+    assert!((longest / (0.15 * diagonal) - 1.0).abs() < 1e-2, "fitted: {longest} of {diagonal}");
+
+    app.run_command("param name=size value=12");
+    circle(&mut app, 12.0);
+
+    app.run_command("comb block='Curvature Comb' body=box");
+    let readings = app.comb_readings();
+    assert_eq!(readings.len(), 1, "{}", last_said(&app));
+    assert_eq!(readings[0].1.joints.len(), 4, "a square's four corners: {:?}", readings[0].1.joints);
+
+    app.run_command("addsection origin=0,0,50");
+    app.run_command("comb section='Section 2' body=ball");
+    assert_eq!(app.doc.combs.len(), 1, "a plane past the ball makes nothing: {}", last_said(&app));
+    app.run_command("comb section='Section 9' body=ball");
+    assert_eq!(app.doc.combs.len(), 1, "no such section: {}", last_said(&app));
+    app.run_command("comb section='Section 1' curve=anything");
+    assert_eq!(app.doc.combs.len(), 1, "a section or a curve, not both: {}", last_said(&app));
+}
+
+/// **Reads and combs are nodes of the graph, wired from what they read** (the owner, 2026-11-22:
+/// "make sure these blocks also show in the graph"): a read from its body and from the named number
+/// it uses, a comb from its curve, and a comb on a section from its body. Each node is the kind the
+/// click that selects it needs.
+#[test]
+fn reads_and_combs_are_nodes_of_the_graph_wired_from_what_they_read() {
+    use crate::graph_view::model::Kind;
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("param name=lean value=4");
+    app.run_command("sphere radius=10 'ball'");
+    app.run_command("line p0=0,0,0 p1=30,10,0 'bend'");
+    app.run_command("draft body=ball angle=lean");
+    app.run_command("comb curve=bend");
+    app.run_command("addsection origin=0,0,2");
+    app.run_command("comb section='Section 1' body=ball");
+    assert_eq!((app.doc.reads.len(), app.doc.combs.len()), (1, 2), "{}", last_said(&app));
+    let (model, _) = app.graph_model();
+    let ball = app.node_named("ball").expect("the ball");
+    let bend = app.doc.curves.values().find(|c| c.name == "bend").expect("the line").id;
+    let lean = crate::graph_view::number_id(app.doc.parameter_named("lean").expect("lean"));
+    let wired = |kind: Kind| -> Vec<NodeId> {
+        let node = model.nodes.iter().find(|n| n.kind == kind).unwrap_or_else(|| panic!("{kind:?} is a node"));
+        node.rows.iter().map(|r| r.from).collect()
+    };
+    let read = wired(Kind::Read(app.doc.reads[0].id));
+    assert!(read.contains(&ball) && read.contains(&lean), "the draft read, from the ball and lean: {read:?}");
+    // Its rows are called by the slot they fill, not by what fills them.
+    let node = model.nodes.iter().find(|n| n.kind == Kind::Read(app.doc.reads[0].id)).expect("the read");
+    let called = |from: NodeId| node.rows.iter().find(|r| r.from == from).map(|r| r.label.clone());
+    assert_eq!(called(ball).as_deref(), Some("Reads"));
+    assert_eq!(called(lean).as_deref(), Some("Angle"), "the slot, not the variable's name");
+    let on_curve = app.doc.combs.iter().find(|c| c.curve.is_some()).expect("the curve comb").id;
+    assert_eq!(wired(Kind::Comb(on_curve)), vec![crate::graph_view::curve_id(bend)], "the comb, from its curve");
+    let on_section = app.doc.combs.iter().find(|c| c.section.is_some()).expect("the section comb").id;
+    assert_eq!(wired(Kind::Comb(on_section)), vec![ball], "the section comb, from its body");
 }
 
 /// **Open curves become one open profile only where a continuity is set at their join** (the
@@ -4186,7 +4731,7 @@ fn a_comb_on_an_open_profile_reads_every_curve_and_its_joints() {
     let key = app.curve_ui.profiles.key_of(app.curve_named("arc").unwrap()).unwrap();
     app.select_block(outputs::BlockRef::Profile(key));
     app.run_command("comb");
-    assert!(app.doc.combs.iter().any(|c| c.whole_loop && c.curve == key), "{}", last_said(&app));
+    assert!(app.doc.combs.iter().any(|c| c.whole_loop && c.curve == Some(key)), "{}", last_said(&app));
 
     // Broken apart, it reads its curve alone and says so; whole again, all of it.
     app.run_command("continuity at=arc.end -break");
@@ -4372,4 +4917,441 @@ fn a_loft_is_offered_closed_profiles_and_not_their_curves() {
     for inside in ["a", "b", "c", "d", "stray"] {
         assert!(!names.contains(&inside), "{inside} is not offered: {names:?}");
     }
+}
+
+/// **A thin loft is a line away, round rings and along open curves**: `thickness=` makes every
+/// section a wall of it, `side=inside` is each ring's own inside whichever way it runs, and
+/// open curves take `ends=`. What the line builds is what the field compiles.
+#[test]
+fn a_thin_loft_is_made_from_the_console_round_rings_and_along_open_curves() {
+    use fieldform_scene::{Outline, WallEnds, WallSide};
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    let mut add = |name: &str, z: f64, closed: bool, backwards: bool| {
+        let n = if closed { 64 } else { 32 };
+        let whole = if closed { std::f64::consts::TAU } else { std::f64::consts::PI };
+        let mut points: Vec<nalgebra::Point3<f64>> = (0..n + usize::from(!closed))
+            .map(|i| {
+                let a = whole * i as f64 / n as f64;
+                nalgebra::Point3::new(20.0 * a.cos(), 20.0 * a.sin(), z)
+            })
+            .collect();
+        if backwards {
+            points.reverse();
+        }
+        let id = CurveId::new();
+        app.doc.curves.insert(id, fieldform_scene::Curve::polyline(id, name, points, closed).expect("drawn"));
+        id
+    };
+    let (low, high) = (add("low", 0.0, true, false), add("high", 50.0, true, true));
+    add("left", 0.0, false, false);
+    add("right", 50.0, false, false);
+    let lofts = |app: &App| -> Vec<Vec<Outline>> {
+        app.part_graph()
+            .nodes()
+            .filter_map(|(_, n)| match n {
+                Node::Loft { sections, .. } => Some(sections.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    app.run_command("loft sections=low,high thickness=2 side=inside");
+    let made = lofts(&app);
+    assert_eq!(made.len(), 1, "one loft: {made:?}");
+    for (section, curve) in made[0].iter().zip([low, high]) {
+        let inside = fieldform_field::loft_section_inside(&app.doc, curve, None).expect("a ring");
+        assert!(
+            matches!(section, Outline::Wall { thickness: ParamRef::Literal(t), side, .. } if *t == 2.0 && *side == inside),
+            "each ring's wall is on its own inside: {section:?}"
+        );
+    }
+    let field = fieldform_field::GraphField::compile_graph(&app.doc, app.part_graph(), 1e-3).expect("compiles");
+    assert!(field.distance(nalgebra::Point3::new(19.0, 0.0, 25.0)) < -0.5, "in the wall, inside the ring");
+    assert!(field.distance(nalgebra::Point3::new(21.0, 0.0, 25.0)) > 0.5, "nothing outside it");
+
+    app.run_command("loft sections=left,right thickness=1.5 ends=round");
+    let made = lofts(&app);
+    assert_eq!(made.len(), 2, "a second loft: {made:?}");
+    assert!(
+        made.iter().any(|s| s.iter().all(|o| matches!(o, Outline::Wall { ends: WallEnds::Round, side: WallSide::Centre, .. }))),
+        "the open loft is centred and rounded: {made:?}"
+    );
+    fieldform_field::GraphField::compile_graph(&app.doc, app.part_graph(), 1e-3).expect("both compile");
+
+    // The panel offers open curves to a thin loft and not to a solid one.
+    let open: Vec<String> = app.profile_choices(false).into_iter().map(|(_, n)| n).collect();
+    let closed: Vec<String> = app.profile_choices(true).into_iter().map(|(_, n)| n).collect();
+    assert!(open.iter().any(|n| n == "left") && !closed.iter().any(|n| n == "left"), "{open:?} / {closed:?}");
+}
+
+/// **Every field of a surface read is a key of its verb**, or recorded as one it does not read,
+/// with why -- the kind's own fields as well as the record's, named `kind.<field>`.
+#[test]
+fn every_field_of_a_read_is_a_key_its_verb_reads_or_a_recorded_gap() {
+    use std::collections::BTreeSet;
+    let (part, body) = (fieldform_scene::PartId::new(), NodeId::new());
+    let mut reads = [
+        ("evaluate.isophotes", fieldform_scene::SurfaceRead::isophotes(part, body)),
+        ("evaluate.highlights", fieldform_scene::SurfaceRead::highlights(part, body, [0.0; 3], 10.0)),
+        ("evaluate.curvature", fieldform_scene::SurfaceRead::curvature(part, body, 10.0)),
+        ("evaluate.draft", fieldform_scene::SurfaceRead::draft(part, body)),
+    ];
+    for (op, read) in &mut reads {
+        // Every field set, so a field skipped when false is still listed.
+        read.name = Some("n".into());
+        read.hidden = true;
+        match &mut read.kind {
+            fieldform_scene::ReadKind::Isophotes { inverted, .. } | fieldform_scene::ReadKind::Highlights { inverted, .. } => {
+                *inverted = true
+            }
+            fieldform_scene::ReadKind::Draft { flipped, .. } => *flipped = true,
+            fieldform_scene::ReadKind::Curvature { .. } => {}
+        }
+        let json = serde_json::to_value(&*read).unwrap();
+        let mut fields: BTreeSet<String> = json.as_object().unwrap().keys().filter(|k| *k != "kind").cloned().collect();
+        fields.extend(json["kind"].as_object().unwrap().keys().map(|k| format!("kind.{k}")));
+        let verb = console_keys::verb(op).expect("a read's verb declares its keys");
+        let console_keys::Keys::Declared { reads: keys, not_read } = &verb.keys else { panic!("declared") };
+        let covered: BTreeSet<&str> = keys
+            .iter()
+            .flat_map(|k| k.covers.iter().copied())
+            .chain(not_read.iter().map(|(f, _)| *f))
+            .chain(["name"])
+            .collect();
+        for field in &fields {
+            assert!(covered.contains(field.as_str()), "{op}: the field {field:?} is reached by no key and not recorded as unread");
+        }
+    }
+}
+
+/// **A read paints its body, and only while it is shown and the body is drawn**: made from the
+/// console on the body it names, its eye and its undo are one step each, a second read on the
+/// same body paints nothing and says why, and the Display panel's old switches are gone from the
+/// View menu.
+#[test]
+fn a_read_paints_the_body_it_names_and_is_undone_like_any_block() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("sphere radius=10 'ball'");
+    app.run_command("cube size=20,20,20 centre=40,0,0 'box'");
+    let ball = app.node_named("ball").expect("the ball");
+    let drawn = app.drawn_bodies();
+    let index = drawn.iter().position(|b| *b == ball).unwrap() as u32;
+
+    app.run_command("curvature body=ball measure=gaussian limit=0.2");
+    assert_eq!(app.doc.reads.len(), 1, "{}", last_said(&app));
+    let paints = app.body_paints();
+    assert_eq!(paints.len(), 1);
+    assert_eq!(paints[0].body, index, "the ball is the body painted");
+    match paints[0].paint {
+        fieldform_gpu::Paint::Curvature(c) => {
+            assert_eq!(c.measure, fieldform_scene::CurvatureMeasure::Gaussian);
+            assert!((c.limit - 0.2).abs() < 1e-12);
+        }
+        other => panic!("a curvature map, not {other:?}"),
+    }
+    assert_eq!(app.curvature_legends().len(), 1, "its legend is drawn");
+
+    // A second read on the same body is kept, and paints nothing while the first does.
+    app.run_command("isophotes body=ball lines=64");
+    assert_eq!(app.doc.reads.len(), 2);
+    assert_eq!(app.body_paints().len(), 1, "one body shows one read");
+    // On the other body it paints.
+    app.run_command("isophotes block=Isophotes body=box x=1 y=0 z=0 invert=1");
+    let paints = app.body_paints();
+    assert_eq!(paints.len(), 2, "{}", last_said(&app));
+    let boxed = paints.iter().find(|p| p.body != index).expect("the box painted");
+    match boxed.paint {
+        fieldform_gpu::Paint::Isophotes(i) => {
+            assert_eq!(i.count, 64);
+            assert!(i.inverted);
+            assert!((i.direction - Vector3::x()).norm() < 1e-12);
+        }
+        other => panic!("isophotes, not {other:?}"),
+    }
+
+    app.run_command("curvature block='Curvature Colour' hidden=true");
+    assert_eq!(app.body_paints().len(), 1, "its eye: {}", last_said(&app));
+    assert!(app.curvature_legends().is_empty(), "and its legend with it");
+    app.run_command("undo");
+    assert_eq!(app.body_paints().len(), 2, "the eye undone");
+    app.run_command("undo");
+    app.run_command("undo");
+    app.run_command("undo");
+    assert!(app.doc.reads.is_empty(), "each read one undo step: {}", last_said(&app));
+
+    // Refused by name, and changing nothing.
+    app.run_command("isophotes body=ball lines=4");
+    assert!(app.doc.reads.is_empty(), "eight lines at the fewest: {}", last_said(&app));
+    app.run_command("curvature body=ball measure=sideways");
+    assert!(app.doc.reads.is_empty(), "no such measure: {}", last_said(&app));
+}
+
+/// **The draft read is a block like the other reads** (the owner, 2026-11-21): `draft` makes one
+/// on the body it names, with the numbers the overlay took; `flip` reverses its pull; the overlay's
+/// own `line=` and `off` still mean what they meant; a parameter drives its angle; and it tints one
+/// body while another read paints another. A number out of range is refused by name and changes
+/// nothing.
+#[test]
+fn a_draft_read_is_a_block_that_reads_one_body() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("sphere radius=10 'ball'");
+    app.run_command("cube size=20,20,20 centre=40,0,0 'box'");
+    app.run_command("line p0=0,0,0 p1=0,30,0 'across'");
+    let drawn = app.drawn_bodies();
+    let index = |b| drawn.iter().position(|d| *d == b).expect("drawn") as u32;
+    let (ball, boxed) = (index(app.node_named("ball").unwrap()), index(app.node_named("box").unwrap()));
+    let tint = |app: &App| {
+        app.body_paints().into_iter().find_map(|p| match p.paint {
+            fieldform_gpu::Paint::Draft(d) if p.body == boxed => Some(d),
+            _ => None,
+        })
+    };
+
+    app.run_command("draft body=box angle=5 tolerance=0.5 flip=1");
+    assert_eq!(app.doc.reads.len(), 1, "{}", last_said(&app));
+    let d = tint(&app).expect("the box tinted");
+    assert!((d.pull + Vector3::z()).norm() < 1e-12, "flipped, it pulls down: {:?}", d.pull);
+    assert_eq!((d.angle_deg, d.tolerance_deg), (5.0, 0.5));
+    app.run_command("isophotes body=ball");
+    let paints = app.body_paints();
+    assert_eq!(paints.len(), 2, "two reads on two bodies: {}", last_said(&app));
+    assert!(paints.iter().any(|p| p.body == ball && matches!(p.paint, fieldform_gpu::Paint::Isophotes(_))));
+
+    app.run_command("draft block='Draft Analysis' line=across flip=0");
+    let d = tint(&app).expect("still tinted");
+    assert!((d.pull - Vector3::y()).norm() < 1e-9, "along the line: {:?}", d.pull);
+    app.run_command("param name=lean value=7");
+    app.run_command("draft block='Draft Analysis' angle=lean");
+    assert_eq!(tint(&app).map(|d| d.angle_deg), Some(7.0), "the parameter's value: {}", last_said(&app));
+    app.run_command("param name=lean value=9");
+    assert_eq!(tint(&app).map(|d| d.angle_deg), Some(9.0), "and follows it");
+
+    let before = app.doc.reads.clone();
+    app.run_command("draft block='Draft Analysis' angle=60");
+    app.run_command("draft block='Draft Analysis' tolerance=0");
+    app.run_command("draft block='Draft Analysis' flip=sideways");
+    assert_eq!(app.doc.reads, before, "each refused: {}", last_said(&app));
+
+    app.run_command("draft block='Draft Analysis' -off");
+    assert!(tint(&app).is_none(), "off hides it: {}", last_said(&app));
+    assert_eq!(app.body_paints().len(), 1, "and the isophotes still paint the ball");
+}
+
+/// **A parameter's value, its expression, its name and its making are each one undo step.**
+///
+/// None was on the history: each was written straight into the document, so the undo after one
+/// took back whatever lay under it. In a script that was the name the line before had given a
+/// block -- `param name=d value=5`, `undo`, and the next line found no block called `x`, with
+/// the radius still five.
+#[test]
+fn a_parameter_typed_from_the_console_is_one_undo_step() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("param name=d value=2");
+    app.run_command("sphere radius=d 'x'");
+    app.run_command("param name=d value=5");
+    let d = app.doc.parameter_named("d").expect("made by the first line");
+    assert_eq!(app.doc.parameter_value(d), Some(5.0));
+
+    app.run_command("undo");
+    assert_eq!(app.doc.parameter_value(d), Some(2.0), "the value went back");
+    assert!(app.node_named("x").is_some(), "and the name the line before gave stayed where it was");
+    app.run_command("redo");
+    assert_eq!(app.doc.parameter_value(d), Some(5.0));
+
+    // An expression is a step of its own, back to the number it replaced.
+    app.run_command("param name=d expr=\"1 + 2\"");
+    assert_eq!(app.doc.parameter_value(d), Some(3.0));
+    app.run_command("undo");
+    assert_eq!(app.doc.parameter_value(d), Some(5.0));
+
+    // So is a rename, and what reads the parameter by name follows it both ways.
+    app.run_command("number name=k expr=\"d * 2\"");
+    let k = app.doc.parameter_named("k").expect("made");
+    let said = |app: &App| app.doc.parameters[&k].value.expression().map(|e| e.source().to_string());
+    app.run_command("rename name=d to=depth");
+    assert_eq!(app.doc.parameters[&d].name, "depth");
+    assert_eq!(said(&app).as_deref(), Some("depth * 2"));
+    app.run_command("undo");
+    assert_eq!(app.doc.parameters[&d].name, "d");
+    assert_eq!(said(&app).as_deref(), Some("d * 2"));
+
+    // And a Number a line made is taken out by undoing that line, and put back by redo.
+    app.run_command("undo");
+    assert!(app.doc.parameter_named("k").is_none(), "the Number went with the line that made it");
+    app.run_command("redo");
+    assert_eq!(app.doc.parameter_named("k").and_then(|k| app.doc.parameter_value(k)), Some(10.0));
+}
+
+/// **A parameter a line made is unmade by that line's undo**, once nothing reads it.
+#[test]
+fn a_parameter_a_line_made_is_unmade_by_its_undo() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("param name=w value=4");
+    assert!(app.doc.parameter_named("w").is_some());
+    app.run_command("undo");
+    assert!(app.doc.parameter_named("w").is_none());
+    app.run_command("redo");
+    assert_eq!(app.doc.parameter_named("w").and_then(|w| app.doc.parameter_value(w)), Some(4.0));
+}
+
+/// **A number dragged on a parameter's row is one undo step, back to where the drag began**, and
+/// an edit made between two drags is never the entry a drag replaces.
+#[test]
+fn a_parameter_dragged_is_one_undo_step_and_never_replaces_another_edit() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("param name=d value=2");
+    let d = app.doc.parameter_named("d").expect("made");
+    let depth = app.stack.depth();
+    for to in [3.0, 4.0, 5.0] {
+        let before = app.doc.parameters[&d].value.clone();
+        app.doc.set_parameter_literal(d, to);
+        app.record_parameter_value(d, before, true);
+    }
+    assert_eq!(app.stack.depth(), depth + 1, "three frames of one drag are one entry");
+
+    // Another edit lands on the history, and the drag carries on inside the gesture's window.
+    app.run_command("sphere radius=10 'ball'");
+    let with_ball = app.stack.depth();
+    let before = app.doc.parameters[&d].value.clone();
+    app.doc.set_parameter_literal(d, 6.0);
+    app.record_parameter_value(d, before, true);
+    assert_eq!(app.stack.depth(), with_ball + 1, "the sphere's entry was not replaced");
+    assert!(app.node_named("ball").is_some());
+
+    app.run_command("undo");
+    assert_eq!(app.doc.parameter_value(d), Some(5.0), "the second drag, back to where it began");
+    // The sphere and the name it was given are entries of their own; undo until it is gone.
+    while app.node_named("ball").is_some() || app.part_graph().nodes().count() > 0 {
+        app.run_command("undo");
+    }
+    assert_eq!(app.doc.parameter_value(d), Some(5.0), "which leaves the parameter where the first drag put it");
+    app.run_command("undo");
+    assert_eq!(app.doc.parameter_value(d), Some(2.0), "and then the first drag, whole");
+}
+
+/// **A run waits for the file an `export` line asked for before it runs the next line or ends.**
+///
+/// An export block writes once the edit has settled, frames after its line, and nothing held the
+/// run for it as a snapshot is held: a script ending on `export file=...` closed the window with
+/// no file written, and one that went on to `new` dropped the job.
+#[test]
+fn a_run_waits_for_the_file_an_export_line_asked_for() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.outputs.memory_override = Some(1 << 30);
+    let dir = std::env::temp_dir().join(format!("fieldform-export-wait-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder to write in");
+    let stl = dir.join("ball.stl");
+    let _ = std::fs::remove_file(&stl);
+    let script = dir.join("run.ffc");
+    std::fs::write(
+        &script,
+        format!(
+            "sphere radius=10 'ball'\nexport file=\"{}\" target=ball detail=coarse\nsphere radius=5 centre=60,0,0 'after'\n",
+            stl.to_string_lossy().replace('\\', "/")
+        ),
+    )
+    .expect("the script written");
+    app.scripting.script = Some(Script::read(&script, false, false).expect("the script read"));
+
+    let started = std::time::Instant::now();
+    let mut written_before_the_next_line = None;
+    while app.scripting.script.is_some() || app.scripting.tally.is_some() {
+        frame(&mut app, Vec::new());
+        if written_before_the_next_line.is_none() && app.node_named("after").is_some() {
+            written_before_the_next_line = Some(stl.is_file());
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(120), "the run never ended");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(written_before_the_next_line, Some(true), "the line after the export ran with the file on disk");
+    assert!(app.exports_pending().is_empty(), "and the run ended with nothing still on its way");
+    assert!(std::fs::metadata(&stl).is_ok_and(|m| m.len() > 84), "a mesh, not an empty header");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A ball and an extrude leaning along a typed direction, settled, with the extrude's id.
+fn ball_and_leaning_extrude() -> Option<(App, fieldform_scene::NodeId)> {
+    let mut app = headless_app()?;
+    for line in [
+        "sphere radius=10 centre=-40,0,0 'ball'",
+        "line p0=0,0,0 p1=30,0,0 'ea'",
+        "line p0=30,0,0 p1=30,20,0 'eb'",
+        "line p0=30,20,0 p1=0,20,0 'ec'",
+        "line p0=0,20,0 p1=0,0,0 'ed'",
+        "extrude profile=ea height=25 sweep=1,0,1 'lean'",
+    ] {
+        app.run_command(line);
+    }
+    for _ in 0..3 {
+        frame(&mut app, Vec::new());
+    }
+    let lean = crate::names::holder_of(&app.doc, "lean", fieldform_scene::NodeId::new())?;
+    Some((app, lean))
+}
+
+/// The extrude with its sweep pointed `xyz`.
+fn leaning(app: &App, lean: fieldform_scene::NodeId, xyz: [f64; 3]) -> fieldform_scene::Node {
+    let mut node = app.part_graph().node(lean).expect("the extrude").clone();
+    if let fieldform_scene::Node::Extrude { sweep, .. } = &mut node {
+        *sweep = fieldform_scene::Sweep::Toward { xyz: xyz.map(fieldform_scene::ParamRef::Literal) };
+    }
+    node
+}
+
+/// **A number that would break its block is refused, and every body stays drawn.** A direction
+/// typed along an extrude's own profile was committed, the part's compile failed, and the view
+/// drew nothing at all -- the ball beside it included -- until another edit mended it and
+/// rebuilt every body from nothing. Now the edit is refused with the block's reason, the number
+/// stays what it was, and the next good number is taken as any other.
+#[test]
+fn a_number_that_would_break_a_block_is_refused_and_every_body_stays_drawn() {
+    let Some((mut app, lean)) = ball_and_leaning_extrude() else { return };
+    assert_eq!(app.drawn_bodies().len(), 2);
+    let before = app.console.log.len();
+    let along = leaning(&app, lean, [1.0, 0.0, 0.0]);
+    app.replace_node(lean, along);
+    let said: Vec<_> = app.console.log.iter().skip(before).map(|l| (l.ok, l.text.clone())).collect();
+    assert!(said.iter().any(|(ok, _)| !ok), "refused, and said: {said:?}");
+    assert_eq!(app.part_graph().node(lean), Some(&leaning(&app, lean, [1.0, 0.0, 1.0])), "the number stays what it was");
+    assert_eq!(app.drawn_bodies().len(), 2, "both bodies drawn");
+    assert!(app.compile_error().is_none(), "{:?}", app.compile_error());
+    let steeper = leaning(&app, lean, [1.0, 0.0, 2.0]);
+    app.replace_node(lean, steeper.clone());
+    assert_eq!(app.part_graph().node(lean), Some(&steeper), "a number that builds is taken");
+}
+
+/// **A body that cannot be built is left out of the view alone, and named.** Reached without an
+/// edit to refuse -- a document opened, a curve the block reads moved -- the part's compile fails,
+/// and it used to take every body with it. The body that fails on its own is left out of what is
+/// drawn and picked and framed, the error says which and why, and the others are drawn; mended,
+/// it comes back.
+#[test]
+fn a_body_that_cannot_be_built_is_left_out_alone_and_the_rest_are_drawn() {
+    let Some((mut app, lean)) = ball_and_leaning_extrude() else { return };
+    let good = app.part_graph().clone();
+    let mut broken = good.clone();
+    *broken.node_mut(lean).expect("the extrude") = leaning(&app, lean, [1.0, 0.0, 0.0]);
+    app.set_part_graph(broken);
+    app.rebuild_render_resources();
+    assert!(app.is_refused_body(lean), "the extrude is left out");
+    assert_eq!(app.drawn_bodies().len(), 1, "the ball is drawn");
+    assert_eq!(app.display_graph().roots().len(), 1);
+    let why = app.compile_error().expect("and the error says so");
+    assert!(why.contains("lean") && why.contains("left out of the view"), "{why}");
+    for _ in 0..5 {
+        frame(&mut app, Vec::new());
+    }
+    assert!(app.traced.error().is_none(), "the trace draws the rest: {:?}", app.traced.error());
+    app.set_part_graph(good);
+    app.rebuild_render_resources();
+    assert!(!app.is_refused_body(lean), "mended, it comes back");
+    assert_eq!(app.drawn_bodies().len(), 2);
+    assert!(app.compile_error().is_none());
 }

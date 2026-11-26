@@ -58,8 +58,8 @@ fn main() {
         ends: WallEnds::Square,
     };
     let cases = [
-        ("wall, square", wall.clone(), Section::Square),
-        ("wall, flush start", wall.clone(), Section::Skewed),
+        ("wall, square", wall, Section::Square),
+        ("wall, flush start", wall, Section::Skewed),
         ("wall, parallel", wall, Section::Parallel),
         ("profile, square", Outline::closed(profile), Section::Square),
         ("profile, flush start", Outline::closed(profile), Section::Skewed),
@@ -75,10 +75,10 @@ fn main() {
             }
         };
         let outline = match graph.node(node) {
-            Some(Node::Sweep { outline, .. }) => outline.clone(),
+            Some(Node::Sweep { outline, .. }) => *outline,
             _ => unreachable!(),
         };
-        let stretch = fieldform_field::sweep_stretch(&doc, &outline, spine, &Default::default());
+        let stretch = fieldform_field::sweep_stretch(&doc, &outline, spine, &Default::default(), &Default::default());
         // Where the solid is carried to: the section's origin less the spine's start, which is
         // what the compile translates the swept leaf by.
         let offset = fieldform_field::sweep_offset(&doc, &outline, spine)

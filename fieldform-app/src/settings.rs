@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
 //! What a person's settings file holds beside the display quality: the shelf and the count of
-//! palette openings the first-run hint goes by (`interaction-spec.md` §10.2, §10.3).
+//! palette openings the first-run hint goes by (the interaction spec §10.2, §10.3).
 //!
 //! One JSON object at `display_quality::settings_path`, every entry kept when one is written, so a
 //! setting added later never erases another. A file that cannot be read is an empty one: a setting

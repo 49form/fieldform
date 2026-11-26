@@ -72,7 +72,7 @@ impl App {
     ///
     /// **For the one kind of path that has an order to state.** An import builds an ordered list
     /// and numbers it — `file (1)`, `file (2)` — and a re-import pairs the solids up *by that
-    /// position* (`cad-import-block-spec.md` §4). The gate above cannot recover that: it reads
+    /// position* (the cad import block spec §4). The gate above cannot recover that: it reads
     /// the batch out of a `HashMap`, so it can promise each node a distinct stamp and nothing
     /// about their order. Called before the edit settles, this writes the order the file had, and
     /// the gate then fills in anything not named here.

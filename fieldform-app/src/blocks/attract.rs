@@ -108,7 +108,7 @@ impl App {
                 chosen = picked;
             }
         });
-        // **Whichever kind it is, under the row that names it** (`notebook-spec.md` §7.1, §17).
+        // **Whichever kind it is, under the row that names it** (the notebook spec §7.1, §17).
         // The one field in the panel that takes either, so it is the one host call that has to
         // ask which: a point is a block and a curve is a curve, and the two have their own rows.
         match chosen {

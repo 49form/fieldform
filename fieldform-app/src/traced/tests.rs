@@ -712,11 +712,27 @@
             reflections: true,
             exact_finish: false,
             environment: EnvironmentChoice::Studio,
-            draft: None,
+            paints: Vec::new(),
             max_pixels: 0,
             interactive_pixels: INTERACTIVE_PIXELS,
             still_frames: STILL_FRAMES,
         }
+    }
+
+    /// **The look every frame is lit with carries the surface reads**, the viewport's as well as a
+    /// saved image's: both build it in `frame_look` from the view's snapshot. The viewport once
+    /// built its look without them, so no read was ever drawn on screen.
+    #[test]
+    fn the_look_a_frame_is_lit_with_carries_its_surface_reads() {
+        let none = |_: ParamId| -> Option<f64> { None };
+        let read = fieldform_gpu::BodyPaint {
+            body: 1,
+            paint: fieldform_gpu::Paint::Draft(fieldform_gpu::Draft::new(Vector3::z(), 3.0, 1.0)),
+        };
+        let view = View { paints: vec![read], ..a_view(&none) };
+        let snapshot = view.snapshot();
+        let camera = offscreen::frame_camera(&snapshot, 640, 480, true, false, 1.0);
+        assert_eq!(offscreen::frame_look(&snapshot, &camera).paints, vec![read]);
     }
 
     /// **Every field of a view, the frame's size and every value the shader reads reach the key,
@@ -745,7 +761,25 @@
             material: Material { roughness, ..Material::default() },
             ..base()
         };
-        let pulled = |angle| View { draft: Some(Draft::new(Vector3::z(), angle, 0.5)), ..base() };
+        let painted = |body, paint| View { paints: vec![fieldform_gpu::BodyPaint { body, paint }], ..base() };
+        let pulled =
+            |angle| painted(0, fieldform_gpu::Paint::Draft(fieldform_gpu::Draft::new(Vector3::z(), angle, 0.5)));
+        let lined = |direction, count, inverted| {
+            painted(0, fieldform_gpu::Paint::Isophotes(fieldform_gpu::Isophotes::new(direction, count, inverted)))
+        };
+        let lit = |toward, along, count, height| {
+            painted(
+                0,
+                fieldform_gpu::Paint::Highlights(fieldform_gpu::Highlights {
+                    height,
+                    ..fieldform_gpu::Highlights::over(Point3::origin(), 50.0, toward, along, count, false)
+                }),
+            )
+        };
+        let coloured = |measure, limit| {
+            painted(0, fieldform_gpu::Paint::Curvature(fieldform_gpu::CurvatureColour { measure, limit }))
+        };
+        let mean = fieldform_scene::CurvatureMeasure::Mean;
         assert!(key(&base()) == key(&base()), "the same frame twice is one key");
 
         // Every field, by name: one added to `View` stops this compiling until it is named here,
@@ -766,7 +800,7 @@
             reflections: _,
             exact_finish: _,
             environment: _,
-            draft: _,
+            paints: _,
             max_pixels: _,
             interactive_pixels: _,
             still_frames: _,
@@ -792,6 +826,25 @@
             ("the environment", base(), View { environment: EnvironmentChoice::Zebra, ..base() }),
             ("a draft read", base(), pulled(1.0)),
             ("the draft angle", pulled(1.0), pulled(2.0)),
+            ("isophotes", base(), lined(Vector3::z(), 16, false)),
+            ("how many isophotes", lined(Vector3::z(), 16, false), lined(Vector3::z(), 17, false)),
+            ("which way isophotes read", lined(Vector3::z(), 16, false), lined(Vector3::x(), 16, false)),
+            ("isophotes inverted", lined(Vector3::z(), 16, false), lined(Vector3::z(), 16, true)),
+            ("highlight lines in place of isophotes", lined(Vector3::z(), 16, false), lit(Vector3::z(), Vector3::x(), 16, 100.0)),
+            ("how many highlight lines", lit(Vector3::z(), Vector3::x(), 16, 100.0), lit(Vector3::z(), Vector3::x(), 17, 100.0)),
+            ("which way the lights face", lit(Vector3::z(), Vector3::x(), 16, 100.0), lit(Vector3::y(), Vector3::x(), 16, 100.0)),
+            ("which way the lights run", lit(Vector3::z(), Vector3::x(), 16, 100.0), lit(Vector3::z(), Vector3::y(), 16, 100.0)),
+            ("how high the lights hang", lit(Vector3::z(), Vector3::x(), 16, 100.0), lit(Vector3::z(), Vector3::x(), 16, 120.0)),
+            ("a curvature map", base(), coloured(mean, 0.05)),
+            ("which curvature", coloured(mean, 0.05), coloured(fieldform_scene::CurvatureMeasure::Gaussian, 0.05)),
+            ("the curvature scale", coloured(mean, 0.05), coloured(mean, 0.06)),
+            ("which body is painted", lined(Vector3::z(), 16, false), View {
+                paints: vec![fieldform_gpu::BodyPaint {
+                    body: 1,
+                    paint: fieldform_gpu::Paint::Isophotes(fieldform_gpu::Isophotes::new(Vector3::z(), 16, false)),
+                }],
+                ..base()
+            }),
             ("the still's size", base(), View { max_pixels: 1440, ..base() }),
             ("the drag frame's size", base(), View { interactive_pixels: 480, ..base() }),
             ("the still's frame count", base(), View { still_frames: 4, ..base() }),

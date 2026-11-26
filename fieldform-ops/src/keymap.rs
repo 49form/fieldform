@@ -9,12 +9,16 @@
 use crate::Args;
 use serde::{Deserialize, Serialize};
 
+/// The modifier keys a shortcut needs held.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Modifiers {
+    /// Ctrl.
     #[serde(default)]
     pub ctrl: bool,
+    /// Shift.
     #[serde(default)]
     pub shift: bool,
+    /// Alt.
     #[serde(default)]
     pub alt: bool,
 }
@@ -34,6 +38,7 @@ impl Modifiers {
         self.ctrl || self.shift || self.alt
     }
 
+    /// Ctrl alone.
     pub fn ctrl() -> Self {
         Self {
             ctrl: true,
@@ -41,6 +46,7 @@ impl Modifiers {
         }
     }
 
+    /// Shift alone.
     pub fn shift() -> Self {
         Self {
             shift: true,
@@ -48,6 +54,7 @@ impl Modifiers {
         }
     }
 
+    /// Ctrl and Shift together.
     pub fn ctrl_shift() -> Self {
         Self {
             ctrl: true,
@@ -60,12 +67,15 @@ impl Modifiers {
 /// A key plus its modifiers. `key` is a canonical name like `"Z"`, `"Tab"`, or `"Slash"`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Shortcut {
+    /// The key's canonical name.
     pub key: String,
+    /// What must be held with it.
     #[serde(default)]
     pub modifiers: Modifiers,
 }
 
 impl Shortcut {
+    /// `key` with `modifiers` held.
     pub fn new(key: &str, modifiers: Modifiers) -> Self {
         Self {
             key: key.to_string(),
@@ -85,8 +95,11 @@ impl Shortcut {
 /// being an operation with a direction or amount parameter bound to different keys.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Binding {
+    /// What is pressed.
     pub shortcut: Shortcut,
+    /// The registered operation it runs.
     pub op: String,
+    /// What it runs the operation with.
     #[serde(default)]
     pub args: Args,
 }
@@ -102,10 +115,12 @@ pub struct Keymap {
 }
 
 impl Keymap {
+    /// A keymap with no bindings.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Binds `shortcut` to run `op` with `args`, over any earlier binding of the same shortcut.
     pub fn bind(&mut self, shortcut: Shortcut, op: &str, args: Args) {
         self.bindings.push(Binding {
             shortcut,

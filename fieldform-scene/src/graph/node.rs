@@ -38,7 +38,12 @@ pub enum Node {
     /// between a document that re-evaluates and one that has to be re-entered. It also keeps
     /// every number in the graph out of the generated shader, which depends on structure alone
     /// so that changing a value costs a buffer write rather than a recompile.
-    Sphere { centre: crate::Place, radius: ParamRef },
+    Sphere {
+        /// Where the centre is: typed, or taken from a block that has a position.
+        centre: crate::Place,
+        /// The radius, in millimetres.
+        radius: ParamRef,
+    },
     /// An axis-aligned box, by centre and the length of each side.
     ///
     /// Three extents rather than one because the field always computed per-axis anyway — a
@@ -51,11 +56,21 @@ pub enum Node {
     /// reading a 40 x 10 x 10 bar as a 40 mm cube — which is the whole of why D3 refuses
     /// instead of guessing.
     ///
-    /// `edge` rounds or chamfers every edge alike (`round-chamfer-spec.md` §3): the same
+    /// `edge` rounds or chamfers every edge alike (the round chamfer spec §3): the same
     /// [`Fillet`] a blend takes (D9), its number the reach -- how far back from an edge each face
     /// starts to turn. Hard is what every one was. Named `edge`, as the spec names it, and not
     /// `edges`, which is the skewed box's three edge vectors.
-    Cuboid { centre: crate::Place, size: [ParamRef; 3], turn: Turn, edge: Fillet },
+    Cuboid {
+        /// Where the box's centre is.
+        centre: crate::Place,
+        /// The whole length of each side along the box's own X, Y and Z, in millimetres -- not
+        /// a half-extent.
+        size: [ParamRef; 3],
+        /// Which way the box is turned, about its centre.
+        turn: Turn,
+        /// How every edge is rounded or chamfered, its number the reach; hard unless set.
+        edge: Fillet,
+    },
     /// A box whose faces are not square to one another, by its centre and its three edge vectors.
     ///
     /// **Three vectors rather than a box and a shear**, because the vectors *are* the shape: the
@@ -69,7 +84,12 @@ pub enum Node {
     /// scale, and shearing a `Cuboid` would make its value a lower bound (`SkewedBox` in
     /// `fieldform-field`). Three edges in one plane make no box and are refused at compile, naming
     /// the number to change.
-    SkewedBox { centre: crate::Place, edges: [[ParamRef; 3]; 3] },
+    SkewedBox {
+        /// Where the box's centre is.
+        centre: crate::Place,
+        /// The three edge vectors, each a whole edge in millimetres.
+        edges: [[ParamRef; 3]; 3],
+    },
     /// A cylinder between two points.
     ///
     /// The three shapes below are defined by *where their ends are* rather than by a centre
@@ -84,11 +104,18 @@ pub enum Node {
     /// and dragging the line moves the cylinder. They held two triples each before, in two
     /// different spellings, and could not be pointed at anything.
     ///
-    /// `edge` rounds or chamfers both circular edges alike (`round-chamfer-spec.md` §3): the same
+    /// `edge` rounds or chamfers both circular edges alike (the round chamfer spec §3): the same
     /// [`Fillet`] a blend takes (D9), its number the reach -- how far back from an edge each face
     /// starts to turn. Hard is what every one was. Named `edge`, as the spec names it, and not
     /// `edges`, which is the skewed box's three edge vectors.
-    Cylinder { ends: Ends, radius: ParamRef, edge: Fillet },
+    Cylinder {
+        /// The centres of its two flat ends; the axis runs from the first to the second.
+        ends: Ends,
+        /// The radius, in millimetres.
+        radius: ParamRef,
+        /// How both circular edges are rounded or chamfered; hard unless set.
+        edge: Fillet,
+    },
     /// A cone between two points, with a radius at each and flat ends.
     ///
     /// One radius at zero gives the plain cone the word usually means; two equal radii give a
@@ -96,12 +123,17 @@ pub enum Node {
     /// in it.
     ///
     /// `edge` rounds or chamfers its circular edges alike, and its apex where a radius is nought
-    /// (`round-chamfer-spec.md` §3.2): the same [`Fillet`] a box's edges take (D9). Hard is what
+    /// (the round chamfer spec §3.2): the same [`Fillet`] a box's edges take (D9). Hard is what
     /// every cone was.
     Cone {
+        /// The centres of its two flat ends, the base first.
         ends: Ends,
+        /// The radius at the first end, in millimetres.
         base_radius: ParamRef,
+        /// The radius at the second end, in millimetres.
         top_radius: ParamRef,
+        /// How its circular edges, and an apex where a radius is nought, are rounded or
+        /// chamfered; hard unless set.
         edge: Fillet,
     },
     /// A lattice: a repeating cell, tiled through space, as a field.
@@ -118,6 +150,7 @@ pub enum Node {
     /// space*, and [`LatticePhase`] is *which side of the surface is material*. Swapping any one
     /// of them is a swap of one field rather than a different node kind.
     Lattice {
+        /// What the repeating cell is. See [`LatticeCell`].
         cell: LatticeCell,
         /// Where the cells are measured from and which way they point. See [`Frame`].
         frame: Frame,
@@ -129,7 +162,7 @@ pub enum Node {
         phase: LatticePhase,
     },
     /// A field written as arithmetic over `x`, `y`, `z` in its own frame, that *is* a body
-    /// (backlog item 40, `expression-field-spec.md`).
+    /// (backlog item 40, the expression field spec).
     ///
     /// Three things beside the text, because an arbitrary expression honours neither half of
     /// `ScalarField`'s contract by construction: a **region** -- the box about the frame's origin,
@@ -140,6 +173,7 @@ pub enum Node {
     /// checks. The text's references are parameters, slots as every number is; the text itself
     /// is structure and recompiles.
     Expression {
+        /// The arithmetic as typed, and its tree once the document's names are resolved.
         text: crate::Written,
         /// Where the region sits and which way its axes point; the coordinates are read in it.
         frame: Frame,
@@ -147,6 +181,8 @@ pub enum Node {
         size: [ParamRef; 3],
         /// The Lipschitz divisor: one for a field written as a distance.
         divisor: ParamRef,
+        /// What the value is said to be, a distance or a lower bound, which the verify action
+        /// checks over the region.
         claim: crate::WrittenClaim,
     },
     /// A planar outline given thickness along its own normal.
@@ -204,7 +240,7 @@ pub enum Node {
         corners: Corners,
         /// How the rims are rounded where the side wall meets its ends -- both, or the start or
         /// the end alone -- as a fillet of the reach typed or a chamfer of that leg
-        /// (`round-chamfer-spec.md` §4). Hard is what every extrude was.
+        /// (the round chamfer spec §4). Hard is what every extrude was.
         ///
         /// **A [`Fillet`]'s shape and number, as a blend and a pattern take them (D9)**, with
         /// which ends beside them ([`Rims`]): the same shapes, the same number meaning the same
@@ -258,7 +294,14 @@ pub enum Node {
     /// `flipped` swaps which side is solid. A bool rather than a rotation because it is not
     /// an orientation: turning a plane over is the same plane facing the other way, and
     /// expressing it as 180° in a placement would fight the manipulator for the same control.
-    Plane { origin: crate::Place, flipped: bool, turn: Turn },
+    Plane {
+        /// A point the plane passes through, and the pivot it turns about.
+        origin: crate::Place,
+        /// Whether the solid side is the one the plane faces rather than the one behind it.
+        flipped: bool,
+        /// Which way the plane faces, turned from `+Z`.
+        turn: Turn,
+    },
     /// A single point, as a field: the distance to it.
     ///
     /// Encloses no volume, so as a body it draws nothing — which is not a defect. Its use is
@@ -266,15 +309,22 @@ pub enum Node {
     /// seed a scatter or a lattice is placed against. Distinct from a zero-radius sphere
     /// because the two mean different things: that is a solid that happens to be empty, this
     /// is a source that was never meant to be solid.
-    Point { at: [ParamRef; 3] },
+    Point {
+        /// Where the point is: X, Y and Z, in millimetres.
+        at: [ParamRef; 3],
+    },
     /// A torus lying in the XY plane, about +Z, and turned by a placement.
     ///
     /// The one round solid still defined about an axis rather than between two points: a
     /// torus has no two ends to name.
     Torus {
+        /// Where the torus's centre is.
         centre: crate::Place,
+        /// From the axis to the middle of the tube, in millimetres.
         major_radius: ParamRef,
+        /// The tube's own radius, in millimetres.
         minor_radius: ParamRef,
+        /// Which way the torus is turned from lying about `+Z`, about its centre.
         turn: Turn,
     },
     /// An oloid, and the solids beside it: the convex hull of two equal circles in
@@ -285,9 +335,13 @@ pub enum Node {
     /// is in radii rather than millimetres so that changing the radius scales the shape and
     /// does not change which shape it is.
     Oloid {
+        /// The point midway between the two circles' centres.
         centre: crate::Place,
+        /// The radius of both circles, in millimetres.
         radius: ParamRef,
+        /// How far apart the circles' centres are along X, in radii, not millimetres.
         spread: ParamRef,
+        /// Which way the solid is turned, about its centre.
         turn: Turn,
     },
     /// A capsule between two points, with a radius at each.
@@ -296,8 +350,11 @@ pub enum Node {
     /// growing a radius fattens it without moving where it starts. Spherical ends, which is
     /// the whole difference from [`Node::Cone`].
     Capsule {
+        /// The two cap centres.
         ends: Ends,
+        /// The radius about the first cap centre, in millimetres.
         start_radius: ParamRef,
+        /// The radius about the second cap centre, in millimetres.
         end_radius: ParamRef,
     },
     /// A coil: a wire of round or square section wound helically about the frame's axis.
@@ -321,6 +378,7 @@ pub enum Node {
         size: CoilSize,
         /// The wire's section, in the axial half-plane. See [`CoilSection`].
         section: CoilSection,
+        /// Which way the wire winds. See [`Hand`].
         hand: Hand,
     },
     /// A threaded rod: the ISO basic profile carried helically about the frame's axis, cut to
@@ -341,6 +399,7 @@ pub enum Node {
         pitch: ParamRef,
         /// Along the axis from the frame's origin.
         length: ParamRef,
+        /// Which way the thread winds. See [`Hand`].
         hand: Hand,
         /// A radial offset of the profile, nought for the basic one.
         clearance: ParamRef,
@@ -357,7 +416,17 @@ pub enum Node {
     ///
     /// **A plain hole is an exact distance**: a revolve of its section about the axis, read in
     /// closed form. A tapped one is the union of its tap drill and a thread, and so a bound.
-    Hole { ends: Ends, kind: HoleKind, depth: HoleDepth, tip: HoleTip },
+    Hole {
+        /// From the entry point to a point along the axis into the material; only its direction
+        /// is read.
+        ends: Ends,
+        /// The type of hole and its sizes. See [`HoleKind`].
+        kind: HoleKind,
+        /// Blind to a depth, or through. See [`HoleDepth`].
+        depth: HoleDepth,
+        /// How a blind hole's bottom ends, flat or at a drill point; ignored by a through hole.
+        tip: HoleTip,
+    },
     /// A curve swept into a round tube of the given radius — the field generator.
     ///
     /// The radius is a [`ParamRef`] rather than a bare number because that is the whole point
@@ -368,7 +437,12 @@ pub enum Node {
     /// rule that makes topological naming never arise.
     ///
     /// The curve is a [`crate::CurveSlot`]: empty, the pipe is there and waiting for one.
-    Pipe { curve: crate::CurveSlot, radius: ParamRef },
+    Pipe {
+        /// The curve swept, or empty while the pipe waits for one.
+        curve: crate::CurveSlot,
+        /// The tube's radius, in millimetres, from the curve to the surface.
+        radius: ParamRef,
+    },
     /// A section carried along a curve, held square to it at every point: a closed profile, or
     /// a curve given a thickness — which is how an open profile is swept at all.
     ///
@@ -398,13 +472,24 @@ pub enum Node {
     ///
     /// The section and the path are each a slot that may be empty ([`crate::CurveSlot`]): a
     /// sweep made before either is drawn is a block waiting to be told what to read.
-    Sweep { outline: Outline, spine: crate::CurveSlot, section: Section, law: SweepLaw, rims: Rims },
+    Sweep {
+        /// What is carried: a closed profile, or a curve given a thickness. See [`Outline`].
+        outline: Outline,
+        /// The path it is carried along, or empty while the sweep waits for one.
+        spine: crate::CurveSlot,
+        /// How the section is held on the way: square, flush or parallel. See [`Section`].
+        section: Section,
+        /// How the section changes on the way. See [`SweepLaw`].
+        law: SweepLaw,
+        /// How the side wall meets each end of an open path. See [`Rims`].
+        rims: Rims,
+    },
     /// Two or more closed sections interpolated along a centerline: a solid that passes
     /// through each and changes smoothly between them. the loft-spec design note.
     ///
     /// **A centerline is not optional**, because a loft is interpolation and interpolating two
     /// distance fields shrinks a shape rather than moving it where the two do not overlap
-    /// (`morph-spec.md` §2). Every section is read relative to the centerline at the query's own
+    /// (the morph spec §2). Every section is read relative to the centerline at the query's own
     /// station, which keeps them overlapping by construction. `spine` names one; `None` builds
     /// a cubic from the first section's centroid to the last's at compile, never stored
     /// (`fieldform_field::derived_centerline`), so there is no second description of where the
@@ -415,9 +500,19 @@ pub enum Node {
     /// Closed outlines only in V1; a wall as a section is refused by name.
     ///
     /// `rims` rounds or chamfers where the side meets the first and the last section, as an
-    /// extrude's do -- the ends ruled on 2026-10-03 to arrive with `round-chamfer-spec.md` part B,
+    /// extrude's do -- the ends ruled on 2026-10-03 to arrive with the round chamfer spec part B,
     /// named `rims` for the reason the extrude's field gives.
-    Loft { sections: Vec<Outline>, spine: Option<CurveId>, smooth: LoftSmooth, rims: Rims },
+    Loft {
+        /// The closed sections, two or more, in the order the solid passes through them.
+        sections: Vec<Outline>,
+        /// The centreline, or `None` for a cubic derived at compile from the first section's
+        /// centroid to the last's.
+        spine: Option<CurveId>,
+        /// How the interpolation passes through each section. See [`LoftSmooth`].
+        smooth: LoftSmooth,
+        /// How the side meets the first and the last section. See [`Rims`].
+        rims: Rims,
+    },
     /// Smooth blend of two fields — the operation a mesh boolean cannot do without leaving a
     /// crease, and the reason for the whole field representation.
     ///
@@ -434,7 +529,9 @@ pub enum Node {
     /// first and subtracts each of the rest, as a boolean's does. Two or more; the panel and the
     /// console refuse fewer, and a deletion that would leave one empties a slot instead.
     Blend {
+        /// Which set operation, as a boolean's. See [`BooleanOp`].
         op: BooleanOp,
+        /// The operands, two or more, blended in order as the chain of pairs they replace.
         inputs: Vec<Operand>,
         /// How the seam is rounded. See [`Fillet`] — the same type a pattern's fold takes, so
         /// the number means the same thing in both and there is one editor for it.
@@ -453,7 +550,9 @@ pub enum Node {
     /// subtracts each of the rest, so order matters there and nowhere else. One operand is that
     /// operand; none is refused at compile, since there is nothing to combine.
     Boolean {
+        /// Which set operation. See [`BooleanOp`].
         op: BooleanOp,
+        /// The operands, in order; order matters only to `Difference`.
         inputs: Vec<Operand>,
     },
     /// Two bodies averaged into a third — one becoming the other.
@@ -467,14 +566,16 @@ pub enum Node {
     /// by `D` interpolate at `t = ½` to an ellipsoid whose major axis is `2R` — which does not
     /// exist once `D > 2R`, so the shape shrinks to nothing and reappears at the far end. A
     /// constant `t` therefore wants the two bodies in the same place, becoming one another. See
-    /// `morph-spec.md` §2, which proves it rather than asserting it.
+    /// the morph spec §2, which proves it rather than asserting it.
     ///
     /// The value costs nothing to keep honest: every field here already divides by its own
     /// Lipschitz bound, so a convex combination of two of them is 1-Lipschitz for free and
     /// there is no divisor. That is what makes dragging `t` a buffer write with no shader
     /// rebuild.
     Morph {
+        /// The body at `t = 0`.
         a: Operand,
+        /// The body at `t = 1`.
         b: Operand,
         /// 0 is `a` exactly and 1 is `b` exactly, clamped in between.
         t: ParamRef,
@@ -493,6 +594,7 @@ pub enum Node {
     /// toward itself — a fillet that is not the radius asked for. The graph refuses it at
     /// compile time rather than producing it.
     Twist {
+        /// The body wound.
         input: Operand,
         /// How far the body turns per millimetre travelled along the axis, in degrees.
         ///
@@ -535,6 +637,7 @@ pub enum Node {
     /// It names a **curve**, like [`Node::Pipe`], rather than a face or an edge — the boundary
     /// rule that keeps topological naming from arising.
     Attract {
+        /// The body drawn toward the target.
         input: Operand,
         /// What it is drawn toward: a curve, or a point. See [`Attractor`].
         toward: Attractor,
@@ -571,6 +674,7 @@ pub enum Node {
     /// field. A pattern therefore stays blendable, which the placement-and-boolean form also
     /// managed but for a reason that had to be re-derived each time.
     Pattern {
+        /// The body repeated.
         input: Operand,
         /// How many copies **including the original**.
         ///
@@ -607,6 +711,7 @@ pub enum Node {
         /// resolve, is not a number, rounds to nothing, or comes from a ramp. The 512 ceiling caps,
         /// announced on the row for the same reason the rounding is.
         count: ParamRef,
+        /// A row or a ring, with the step or the axis it repeats along. See [`PatternKind`].
         kind: PatternKind,
         /// Whether the block holds instance zero — the body in its own place — as well as the
         /// copies.
@@ -667,6 +772,7 @@ pub enum Node {
     /// the reflected point is the whole implementation, with no factor to multiply back — which
     /// is the difference between this and `Transform`, where the scale has to be undone.
     Mirror {
+        /// The body reflected.
         input: Operand,
         /// Where the mirror plane is, as a [`Frame`]: its origin is a point on the plane and
         /// its axis is the plane's normal.
@@ -698,6 +804,7 @@ pub enum Node {
     /// block reports its input's own claim. Decided by structure, never by comparing resolved
     /// numbers against a tolerance.
     Scale {
+        /// The body stretched.
         input: Operand,
         /// How much along the frame's X, Y and Z, in that order. `[1, 1, 1]` changes nothing.
         ///
@@ -723,7 +830,10 @@ pub enum Node {
     /// The wall is measured **inward**, so the outside dimensions stay the ones the body was
     /// built to — which is what a wall thickness means on a drawing.
     Shell {
+        /// The body hollowed out.
         input: Operand,
+        /// The wall's thickness, in millimetres, measured inward from the body's surface. One
+        /// number: a ramp cannot drive it.
         thickness: ParamRef,
     },
     /// A body with a solid skin, and its inside filled with something else.
@@ -776,16 +886,23 @@ pub enum Node {
         /// distance to a curve.
         ///
         /// **Optional because "placed but not yet wired" is a real state**, which
-        /// `ramp-decision.md` §7.2 already describes: a ramp put down from the Create menu is a
+        /// the ramp decision note §7.2 already describes: a ramp put down from the Create menu is a
         /// root that draws nothing until it is told what to read. Making this a bare `NodeId`
         /// meant a fresh ramp had to invent something to read, so placing one silently added a
         /// point to the part — reported as exactly that. A ramp with nothing to read is refused
         /// only when something tries to read *it*.
         input: Operand,
+        /// The input's value at and below which the output is `out_min`, in the input field's
+        /// own units — millimetres for a distance.
         in_min: ParamRef,
+        /// The input's value at and above which the output is `out_max`. Below `in_min` runs
+        /// the mapping backwards.
         in_max: ParamRef,
+        /// The output at `in_min` and beyond it, in the unit of whatever the ramp drives.
         out_min: ParamRef,
+        /// The output at `in_max` and beyond it, in the unit of whatever the ramp drives.
         out_max: ParamRef,
+        /// How the output eases from one end to the other. See [`RampShape`].
         shape: RampShape,
     },
     /// Another field's boundary moved by a distance: outward when positive, inward when
@@ -814,6 +931,7 @@ pub enum Node {
     /// real answer to "shrink this by more than its own thickness", and the alternative is
     /// deciding on the user's behalf how much shrinking is too much.
     Offset {
+        /// The body whose boundary moves.
         input: Operand,
         /// Signed, in millimetres. Positive grows, negative shrinks.
         distance: ParamRef,
@@ -840,9 +958,13 @@ pub enum Node {
     /// Rotation is intrinsic XYZ Euler angles in **degrees**, not radians: it is a number the
     /// user types and reads back, and the file is meant to stay legible.
     Transform {
+        /// The body placed.
         input: Operand,
+        /// How far the body moves along X, Y and Z, in millimetres.
         translation: [ParamRef; 3],
+        /// The turn, as intrinsic XYZ Euler angles in degrees, about the pivot.
         rotation: [ParamRef; 3],
+        /// One factor for all three axes, about the pivot; one changes nothing.
         scale: ParamRef,
         /// The point the turn and the scale happen about. The origin unless it is set.
         ///
@@ -2100,7 +2222,7 @@ impl Node {
     /// cost: a body index, a term in the shader's union, and -- bodies being ordered by id -- a
     /// re-rank of every body already there each time one was made. A profile's joints are
     /// points nothing consumes, so every `join`, `ungroup` and paste was a cold shader compile
-    /// for geometry that had not moved (`profile-group-spec.md` §4.5). A point a block reads --
+    /// for geometry that had not moved (the profile group spec §4.5). A point a block reads --
     /// a place, a blend to a point -- was never a body either way.
     pub fn is_body(&self) -> bool {
         !matches!(self, Node::Ramp { .. } | Node::Point { .. })

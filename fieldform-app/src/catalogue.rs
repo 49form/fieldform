@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! Every console verb as data: what it is, where it lives, what it reads (`mcp-server-spec.md`
+//! Every console verb as data: what it is, where it lives, what it reads (the MCP server spec
 //! §6.3).
 //!
 //! **A reading of two tables, never a third.** The registry (`commands.rs`) says what a verb is
@@ -102,7 +102,7 @@ pub fn catalogue() -> Vec<CommandInfo> {
 /// One verb, by its word or any other spelling the console accepts.
 pub fn describe(word: &str) -> Option<CommandInfo> {
     let word = word.to_lowercase();
-    catalogue().into_iter().find(|i| i.verb == word || i.also.iter().any(|a| *a == word))
+    catalogue().into_iter().find(|i| i.verb == word || i.also.contains(&word))
 }
 
 #[cfg(test)]

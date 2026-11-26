@@ -24,7 +24,7 @@ impl App {
 
     /// The same, saying whether a loop this refresh finds newly closed should be held with
     /// joints. A pasted curve re-forming a loop is the one case it should not
-    /// (`profile-group-spec.md` §4.4): nothing rejoins behind your back.
+    /// (the profile group spec §4.4): nothing rejoins behind your back.
     ///
     /// **Joints wait for the hand to come off.** A loop that closes mid-drag under Ctrl would
     /// otherwise be joined on that frame and then dragged off its own joint, which is exactly
@@ -215,7 +215,7 @@ impl App {
     /// A name is keyed by a row's first curve, and when that curve leaves its loop the name
     /// names nothing. Removed on save rather than the moment the loop opens, so a loop that
     /// is opened and closed again in one sitting keeps what it was called
-    /// (`profile-group-spec.md` §3.3).
+    /// (the profile group spec §3.3).
     pub(crate) fn prune_profile_names(&mut self) {
         self.refresh_profiles();
         let keys: std::collections::HashSet<CurveId> = self.curve_ui.profiles.keys().into_iter().collect();
@@ -415,9 +415,9 @@ impl App {
         }
         let continuity = match args.get("g").and_then(|v| v.as_f64()) {
             _ if breaking => None,
-            Some(g) if g == 0.0 => None,
-            Some(g) if g == 1.0 => Some(fieldform_scene::JointContinuity::G1),
-            Some(g) if g == 2.0 => Some(fieldform_scene::JointContinuity::G2),
+            Some(0.0) => None,
+            Some(1.0) => Some(fieldform_scene::JointContinuity::G1),
+            Some(2.0) => Some(fieldform_scene::JointContinuity::G2),
             Some(other) => {
                 self.warn(format!("g={other} — a join is G0, G1 or G2"));
                 return;
@@ -650,7 +650,7 @@ impl App {
     /// and its relations re-derive; a point a relation owns is refused, naming the relation
     /// (§5.2 rule 1). A curve name with a space is quoted with its point: `set "Curve 3.p1"=0,0,0`.
     pub(crate) fn set_command(&mut self, args: &Args) {
-        // **A block's keys first** (`interaction-spec.md` §6.2): `set Sphere_0.radius=12` sets the
+        // **A block's keys first** (the interaction spec §6.2): `set Sphere_0.radius=12` sets the
         // field its create verb reads by that word. A curve's point -- `Line.p1`, `.start`, `.end`
         // -- stays the curve's, as it always was, even where a block shares the name.
         let mut blocks: Vec<(NodeId, String, Args)> = Vec::new();
@@ -899,7 +899,7 @@ impl App {
     }
 
     /// `break slave=<curve>`, or `break` on the selected curve: deletes what drives it, and
-    /// moves nothing (`profile-group-spec.md` §5.4).
+    /// moves nothing (the profile group spec §5.4).
     pub(crate) fn break_command(&mut self, args: &Args) {
         let Some((curve, ids)) = self.relations_driving(args) else { return };
         let name = self.doc.curve(curve).map(|c| c.name.clone()).unwrap_or_default();
@@ -1479,7 +1479,7 @@ impl App {
     }
 
     /// Moves a curve's picked points live: a free point moves itself, a point on a block moves
-    /// the block and every end on that block follows (`profile-group-spec.md` §4.3).
+    /// the block and every end on that block follows (the profile group spec §4.3).
     pub(crate) fn move_curve_points_live(
         &mut self,
         curve: CurveId,

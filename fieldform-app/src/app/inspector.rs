@@ -17,7 +17,7 @@ impl App {
     /// own row (`fieldform_scene::expression` parses it).
     ///
     /// Returns the reference to store, and whether the value changed.
-    /// **One editor for every block's rims** (D9, `round-chamfer-spec.md` §7): Hard, the three
+    /// **One editor for every block's rims** (D9, the round chamfer spec §7): Hard, the three
     /// shapes a blend offers in the same words, and the number under the label a blend's fillet
     /// uses for the same shape, with the line under it saying what it does. An extrude, a sweep
     /// and a loft each call this and get back the rims to write, so the three cannot drift.
@@ -70,7 +70,7 @@ impl App {
                 "How far back from the end the side wall starts to turn, and how far in from \
                  the side the end does. Nought is a hard rim.",
             );
-            // **A chamfer's two legs** (`round-chamfer-spec.md` §9.2): how far back from the
+            // **A chamfer's two legs** (the round chamfer spec §9.2): how far back from the
             // end the side is cut, and how far in from the side the end is, where the two
             // differ. The second is kept through a switch of shape and read only on a chamfer.
             new.second = self.second_leg_rows(
@@ -128,7 +128,7 @@ impl App {
         new
     }
 
-    /// **A box's or a cylinder's edges, in the rims' own rows** (D9, `round-chamfer-spec.md` §7):
+    /// **A box's or a cylinder's edges, in the rims' own rows** (D9, the round chamfer spec §7):
     /// Hard, the three shapes, and the number under the label a fillet of that shape uses.
     /// Every edge alike, so there is no row saying which.
     pub(crate) fn edge_controls(
@@ -226,7 +226,7 @@ impl App {
     }
 
     /// What a swept section does on the way: its taper, its twist, the law that distributes
-    /// them, and the stretch of path it runs over. `sweep-v2-spec.md` section 9.
+    /// them, and the stretch of path it runs over. The sweep v2 spec section 9.
     ///
     /// **One editor, not one per block** (D9): a loft between two sections will take the same
     /// `SweepLaw` and show it here. Each row says what it costs or refuses where its number is
@@ -284,7 +284,7 @@ impl App {
                 let (v, _) = self.parametric_field_in(
                     ui,
                     "End size:",
-                    end.clone(),
+                    *end,
                     0.01,
                     TAPER_SCALE,
                     "How big the section is where the extent ends, as a multiple of the drawn \
@@ -297,14 +297,14 @@ impl App {
                 let (v, _) = self.parametric_field_in(
                     ui,
                     "Draft:",
-                    angle.clone(),
+                    *angle,
                     0.1,
                     DRAFT_DEGREES,
                     "How far every wall leans out, in degrees. Negative leans them in, and a \
                      draft that closes the section before the end of the path is refused.",
                     "\u{b0}",
                 );
-                let leaning = self.resolve(v.clone()) != 0.0;
+                let leaning = self.resolve(v) != 0.0;
                 new.taper = Taper::Draft(v);
                 new.corners = self.corner_controls(ui, new.corners, leaning);
             }
@@ -335,7 +335,7 @@ impl App {
         let (twist, _) = self.parametric_field_in(
             ui,
             "Twist:",
-            new.twist.clone(),
+            new.twist,
             1.0,
             TWIST_DEGREES,
             "How far the section turns about the path over its extent. A section held parallel \
@@ -344,7 +344,7 @@ impl App {
         );
         new.twist = twist;
         if matches!(held, fieldform_scene::Section::Parallel)
-            && self.resolve(new.twist.clone()) != 0.0
+            && self.resolve(new.twist) != 0.0
         {
             ui.horizontal(|ui| {
                 row_label(ui, "");
@@ -376,7 +376,7 @@ impl App {
         let (from, _) = self.parametric_field_in(
             ui,
             "Starts at:",
-            new.extent[0].clone(),
+            new.extent[0],
             1.0,
             PATH_PERCENT,
             "Where along the path the solid begins, as a percentage of its length. The section \
@@ -386,14 +386,14 @@ impl App {
         let (to, _) = self.parametric_field_in(
             ui,
             "Ends at:",
-            new.extent[1].clone(),
+            new.extent[1],
             1.0,
             PATH_PERCENT,
             "Where along the path the solid ends. The start must come before the end.",
             "%",
         );
         new.extent = [from, to];
-        if self.resolve(new.extent[0].clone()) >= self.resolve(new.extent[1].clone()) {
+        if self.resolve(new.extent[0]) >= self.resolve(new.extent[1]) {
             ui.horizontal(|ui| {
                 row_label(ui, "");
                 ui.colored_label(
@@ -816,7 +816,7 @@ impl App {
     /// part (D1): the whole part is aluminium, the way the whole part has a name. The preset
     /// list is what a designer reaches for; the channels are for whoever knows what roughness
     /// means, and are shown closed so they do not become the primary interface by accident
-    /// (`shading-spec.md` §7).
+    /// (the shading spec §7).
     fn material_row(&mut self, ui: &mut egui::Ui) {
         let material = self
             .doc
@@ -894,7 +894,7 @@ impl App {
     ///
     /// Chosen through `set_environment` rather than by assignment, so the first use of a room
     /// still bakes its maps and says so.
-    /// Allow agent (`mcp-server-spec.md` §9.1): off until a person turns it on, and then kept.
+    /// Allow agent (the MCP server spec §9.1): off until a person turns it on, and then kept.
     /// A session started with `--agent-host` already belongs to an agent, so it has no choice to
     /// make and the row says whose it is.
     /// Edit > Allow agent and `allowagent`: turns it the other way, and keeps it for next time.
@@ -1047,10 +1047,11 @@ impl App {
                 ui.separator();
                 // **One heading over all of it, and shut until it is wanted.** These are the
                 // settings for *looking* at the part rather than for what the part is — the
-                // finish, the room it is lit by, the mesh, the draft overlay — and open they
-                // stood permanently between the block list and the bottom of the panel. Behind
-                // one expander they cost a line until somebody is judging a surface, which is
-                // the only time all four are interesting at once.
+                // finish and the room it is lit by -- and open they stood permanently between
+                // the block list and the bottom of the panel. Behind one expander they cost a
+                // line until somebody is judging a surface, which is the only time they are
+                // interesting at once. The mesh went to View and the draft read to Evaluate, as a
+                // block that reads one body (the owner, 2026-11-21).
                 //
                 // Material is inside rather than beside it for the same reason: a finish and
                 // the light on it are one question, and two headings a click apart taught that
@@ -1061,10 +1062,8 @@ impl App {
                         ui.label(egui::RichText::new("Material").weak());
                         self.material_row(ui);
                         self.environment_row(ui);
-                        ui.separator();
                         // Cage detail used to be a row here. It is View › Cage detail now, with
                         // the other settings for how the part is looked at, and `display cage=`.
-                        self.draft_controls(ui);
                     });
                 });
                 // **Outside the scroll area, so it is at the top whichever view is shown.** The

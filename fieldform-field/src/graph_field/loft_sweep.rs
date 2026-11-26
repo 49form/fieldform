@@ -59,12 +59,75 @@ pub fn sweep_law(
 /// the first section's own `+u` axis points, which seeds the frame as a sweep's profile does.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LoftParts {
+    /// Each section's polyline in world millimetres, in the order the block lists them.
     pub sections: Vec<Vec<Point3<f64>>>,
+    /// The centerline's polyline in world millimetres, named or derived.
     pub spine: Vec<Point3<f64>>,
+    /// The first section's own `+u` axis, a unit vector in world space, which seeds the frame;
+    /// `+X` where that section has no plane.
     pub seed: Vector3<f64>,
     /// Whether the centerline was built from the sections rather than named. The panel draws
-    /// a derived one dashed and offers to make it a real curve (`loft-spec.md` §3).
+    /// a derived one dashed and offers to make it a real curve (the loft spec §3).
     pub derived: bool,
+    /// For a thin loft, each section's band and what kind of curve they all are; `None` for a
+    /// solid loft.
+    pub wall: Option<LoftWall>,
+}
+
+/// A thin loft's sections, read: where each one's material lies across its curve, and whether
+/// the curves are loops or open chains. See [`crate::LoftWallKind`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoftWall {
+    /// Each section's band, in the order the block lists them: the two offsets across its curve,
+    /// in millimetres, that its material lies between. Positive is outward from a loop and to
+    /// the left of an open chain, whose band is always centred.
+    pub bands: Vec<(f64, f64)>,
+    /// Whether the sections are closed loops or open chains, and how an open chain is ended.
+    pub kind: crate::LoftWallKind,
+}
+
+impl LoftWall {
+    /// How far past its curve a band puts material at most: outward round a loop, either way
+    /// along an open chain. What the extent grows by.
+    pub fn outer(&self) -> f64 {
+        let open = matches!(self.kind, crate::LoftWallKind::Open { .. });
+        self.bands
+            .iter()
+            .map(|(lo, hi)| if open { lo.abs().max(hi.abs()) } else { hi.max(0.0) })
+            .fold(0.0, f64::max)
+    }
+}
+
+/// Whether the sections of one loft agree on what they are, and the reason by name if not: all
+/// closed profiles, or all walls; and walls all round loops or all along open chains, an open
+/// chain's centred and ended alike. `closes` says whether section `i`'s chain closes.
+fn sections_agree(
+    sections: &[fieldform_scene::Outline],
+    closes: &dyn Fn(usize) -> bool,
+) -> Result<(), CompileError> {
+    use fieldform_scene::{Outline, WallSide};
+    let Some(first) = sections.first() else { return Ok(()) };
+    for (i, section) in sections.iter().enumerate() {
+        if section.is_wall() != first.is_wall() {
+            return Err(CompileError::MixedLoftSections(i));
+        }
+        if let Outline::Wall { side, ends, .. } = section {
+            if closes(i) != closes(0) {
+                return Err(CompileError::MixedLoftChains(i));
+            }
+            if !closes(i) {
+                if *side != WallSide::Centre {
+                    return Err(CompileError::OneSidedOpenLoftWall(i));
+                }
+                if let Outline::Wall { ends: first_ends, .. } = first
+                    && first_ends != ends
+                {
+                    return Err(CompileError::LoftWallEnds(i));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// **One reading for the compile, the extent, the divisor and the shader**, so the four cannot
@@ -90,16 +153,35 @@ pub fn loft_parts(
     // a different key, and nothing else about the document reaches the walk.
     static WALKED: std::sync::Mutex<Vec<(LoftWalkKey, LoftParts)>> = std::sync::Mutex::new(Vec::new());
     let mut members: Vec<Vec<fieldform_scene::Curve>> = Vec::with_capacity(sections.len());
-    for (i, section) in sections.iter().enumerate() {
-        let fieldform_scene::Outline::Closed { profile } = section else {
-            return Err(CompileError::WallAsLoftSection(i));
+    let mut closes: Vec<bool> = Vec::with_capacity(sections.len());
+    let mut walls: Vec<Option<(f64, fieldform_scene::WallSide, fieldform_scene::WallEnds)>> =
+        Vec::with_capacity(sections.len());
+    for section in sections {
+        let seed = &section.curve().ok_or(CompileError::EmptySection)?;
+        let ids = match section {
+            fieldform_scene::Outline::Closed { .. } => {
+                closes.push(true);
+                walls.push(None);
+                crate::loop_from(document, *seed, spine)
+                    .map_err(|e| CompileError::BadLoop(*seed, e))?
+            }
+            fieldform_scene::Outline::Wall { thickness, side, ends, .. } => {
+                let chain = crate::profile::chain_from(document, *seed, spine)
+                    .map_err(|e| CompileError::BadLoop(*seed, e))?;
+                closes.push(chain.closed);
+                let thickness = document.resolve(thickness).ok_or(CompileError::UnresolvedRadius)?;
+                if !(thickness > 0.0) {
+                    return Err(CompileError::BadWall(*seed, crate::WallError::NoThickness(thickness)));
+                }
+                walls.push(Some((thickness, *side, *ends)));
+                chain.curves
+            }
         };
-        let profile = &profile.source().ok_or(CompileError::EmptySection)?;
-        let ids = crate::loop_from(document, *profile, spine)
-            .map_err(|e| CompileError::BadLoop(*profile, e))?;
         members.push(ids.iter().filter_map(|id| document.curves.get(id).cloned()).collect());
     }
+    sections_agree(sections, &|i| closes[i])?;
     let key = LoftWalkKey {
+        walls,
         members,
         spine: spine.and_then(|id| document.curves.get(&id).cloned()),
         turn_degrees,
@@ -111,16 +193,44 @@ pub fn loft_parts(
         return Ok(parts.clone());
     }
     let mut walked = Vec::with_capacity(sections.len());
-    for (i, section) in sections.iter().enumerate() {
-        let fieldform_scene::Outline::Closed { profile } = section else {
-            return Err(CompileError::WallAsLoftSection(i));
-        };
-        let profile = &profile.source().ok_or(CompileError::EmptySection)?;
-        let points = crate::profile_loop_turning(document, *profile, turn_degrees, spine)
-            .map_err(|e| CompileError::BadLoop(*profile, e))?
-            .points;
-        walked.push(points);
+    let mut bands: Vec<(f64, f64)> = Vec::new();
+    for section in sections {
+        match section {
+            fieldform_scene::Outline::Closed { profile } => {
+                let profile = &profile.source().ok_or(CompileError::EmptySection)?;
+                let points = crate::profile_loop_turning(document, *profile, turn_degrees, spine)
+                    .map_err(|e| CompileError::BadLoop(*profile, e))?
+                    .points;
+                walked.push(points);
+            }
+            // **A wall section is laid as a thin extrude lays its own**, in its own plane, and
+            // its band asked of the wall built there: which of left and right is a loop's inside
+            // is its winding in that plane, and only the wall knows it. An open chain's band is
+            // centred, so it is half the thickness either way.
+            fieldform_scene::Outline::Wall { curve, thickness, side, ends } => {
+                let curve = &curve.source().ok_or(CompileError::EmptySection)?;
+                let thickness = document.resolve(thickness).ok_or(CompileError::UnresolvedRadius)?;
+                let laid = super::sections::section_in_its_plane(document, section, spine, None, turn_degrees)?;
+                bands.push(if laid.closed {
+                    wall_in_plane(&laid, *curve, thickness, *side, *ends, f64::INFINITY)?.band()
+                } else {
+                    (-0.5 * thickness, 0.5 * thickness)
+                });
+                walked.push(laid.points);
+            }
+        }
     }
+    let wall = match sections.first() {
+        Some(fieldform_scene::Outline::Wall { ends, .. }) => Some(LoftWall {
+            bands,
+            kind: if closes[0] {
+                crate::LoftWallKind::Loop
+            } else {
+                crate::LoftWallKind::Open { round: *ends == fieldform_scene::WallEnds::Round }
+            },
+        }),
+        _ => None,
+    };
     let (path, derived) = match spine {
         Some(id) => {
             let curve = document.curves.get(&id).ok_or(CompileError::MissingCurve(id))?;
@@ -139,7 +249,7 @@ pub fn loft_parts(
         .and_then(|first| crate::plane_of(first))
         .map(|(_, normal)| rotation_from_z(normal) * Vector3::x())
         .unwrap_or_else(Vector3::x);
-    let parts = LoftParts { sections: walked, spine: path, seed, derived };
+    let parts = LoftParts { sections: walked, spine: path, seed, derived, wall };
     if let Ok(mut kept) = WALKED.lock() {
         kept.insert(0, (key, parts.clone()));
         kept.truncate(8);
@@ -147,10 +257,50 @@ pub fn loft_parts(
     Ok(parts)
 }
 
+/// Which of left and right is the inside of the loop `curve` closes, read as a loft reads its
+/// section -- in its own plane, with the centerline left out of the walk -- or `None` where the
+/// curve closes no loop. **Asked of the wall the loft would build**, so the panel's Inside is the
+/// side the field puts material on; a probe wall whose numbers do not matter stands in.
+pub fn loft_section_inside(
+    document: &Document,
+    curve: fieldform_scene::CurveId,
+    spine: Option<fieldform_scene::CurveId>,
+) -> Option<fieldform_scene::WallSide> {
+    let probe = fieldform_scene::Outline::Wall {
+        curve: curve.into(),
+        thickness: fieldform_scene::ParamRef::Literal(1.0),
+        side: fieldform_scene::WallSide::Left,
+        ends: fieldform_scene::WallEnds::Square,
+    };
+    let laid = super::sections::section_in_its_plane(
+        document,
+        &probe,
+        spine,
+        None,
+        crate::profile::PROFILE_TURN_DEGREES,
+    )
+    .ok()?;
+    if !laid.closed {
+        return None;
+    }
+    wall_in_plane(
+        &laid,
+        curve,
+        1.0,
+        fieldform_scene::WallSide::Left,
+        fieldform_scene::WallEnds::Square,
+        f64::INFINITY,
+    )
+    .ok()?
+    .inside()
+}
+
 /// What a loft's walk depends on, and nothing else: the curves of each section's loop, the
 /// centerline's curve if named, and the two numbers the walk is made at.
 #[derive(Clone, Debug, PartialEq)]
 struct LoftWalkKey {
+    /// Each wall section's thickness, side and ends, which its band is read from.
+    walls: Vec<Option<(f64, fieldform_scene::WallSide, fieldform_scene::WallEnds)>>,
     members: Vec<Vec<fieldform_scene::Curve>>,
     spine: Option<fieldform_scene::Curve>,
     turn_degrees: f64,
@@ -222,7 +372,7 @@ pub(crate) fn build_loft(
         return Ok(built.clone());
     }
     let built = std::sync::Arc::new(
-        crate::Lofted::new(
+        crate::Lofted::walled(
             &parts.sections,
             crate::Spine::new(parts.spine.clone()),
             parts.seed,
@@ -230,6 +380,7 @@ pub(crate) fn build_loft(
                 fieldform_scene::LoftSmooth::G0 => crate::Smooth::Linear,
                 fieldform_scene::LoftSmooth::G1 => crate::Smooth::Hermite,
             },
+            parts.wall.as_ref().map(|w| (w.bands.as_slice(), w.kind)),
         )
         .map_err(CompileError::BadLoft)?,
     );
@@ -248,14 +399,20 @@ pub(crate) fn build_loft(
 /// before either has compiled anything. `1.0` for a sweep that cannot be built -- a missing
 /// curve, an open profile, a fold, a law that closes its section -- since the compile refuses
 /// those by name and there is nothing to buy steps for.
+///
+/// `held` because the number depends on it: a section held square that a law moves is landed on
+/// its own plane and divided by what that landing owes the polyline, not by the bend read at
+/// the joints ([`sweep_lands_on_its_section`]).
 pub fn sweep_stretch(
     document: &Document,
     outline: &fieldform_scene::Outline,
     spine: fieldform_scene::CurveId,
+    held: &fieldform_scene::Section,
     law: &fieldform_scene::SweepLaw,
 ) -> f64 {
     let Some(curve) = document.curves.get(&spine) else { return 1.0 };
     let Some(section) = sweep_section(document, outline, spine) else { return 1.0 };
+    let lands = sweep_lands_on_its_section(document, held, law);
     let Ok(law) = sweep_law(document, law).map(|law| section.law(law)) else { return 1.0 };
     // **At the default tolerance whatever the compile's own is**, because the shader's divisor
     // is written by codegen, which has no tolerance to hand. A corner's curvature does not
@@ -268,12 +425,106 @@ pub fn sweep_stretch(
     if !(product < 1.0) {
         return 1.0;
     }
-    law.stretch_along(section.reach, run) / (1.0 - product)
+    let along_the_bend = law.stretch_along(section.reach, run) / (1.0 - product);
+    // **A section landed on its own plane is divided by what that landing owes the polyline**
+    // (`LandingBend`), as the leaf divides it: the bend read within each leg, the frame's lean
+    // and its twist -- and by the divisor it always had where a leg's own bend is tighter than
+    // the section reaches, as the leaf does there.
+    if lands {
+        let Some(frame) = crate::SpineFrame::along(&path, section.seed) else { return 1.0 };
+        return crate::swept::LandingBend::of(path.points(), &frame)
+            .stretch(law.rate_along(section.reach, run), law.reach_under(section.reach, run))
+            .unwrap_or(along_the_bend);
+    }
+    // A section started flush, likewise by its own (`LandingBend::of_flush`), at its reach: the
+    // leaf divides a point further out by more, and this is what the solid itself is divided by.
+    // Where its planes close in inside that reach the compile refuses it by name, as it does a
+    // fold, and there is nothing to buy steps for.
+    if *held == fieldform_scene::Section::Skewed {
+        return flush_bend(document, outline, spine, &path, section.seed)
+            .and_then(|bend| bend.stretch_leaning(law.rate_along(section.reach, run), law.reach_under(section.reach, run)))
+            .unwrap_or(1.0);
+    }
+    along_the_bend
+}
+
+/// What a flush section's landing owes `path`, the frame along it seeded by `seed`.
+fn flush_bend(
+    document: &Document,
+    outline: &fieldform_scene::Outline,
+    spine: fieldform_scene::CurveId,
+    path: &crate::Spine,
+    seed: Vector3<f64>,
+) -> Option<crate::swept::LandingBend> {
+    let frame = crate::SpineFrame::along(path, seed)?;
+    let (u, v) = sweep_axes(document, outline, spine)?;
+    let (ua, vb) = crate::swept::flush_in_the_frame(&frame, u, v);
+    let planes = crate::swept::flush_planes(&frame, ua, vb);
+    Some(crate::swept::LandingBend::of_flush(path.points(), &frame, &planes, ua, vb))
+}
+
+/// How fast the law moves a flush section along its path, where that section is divided where
+/// each point is: `Some` for a section started flush whose divisor has room at its reach, on
+/// the curve as the leaf flattens it. The shader works the divisor out for itself from this and
+/// from its own walk (`sweep_frame`), as the leaf does from its own cut.
+pub fn sweep_leaning_rate(
+    document: &Document,
+    outline: &fieldform_scene::Outline,
+    spine: fieldform_scene::CurveId,
+    held: &fieldform_scene::Section,
+    law: &fieldform_scene::SweepLaw,
+) -> Option<f64> {
+    if *held != fieldform_scene::Section::Skewed {
+        return None;
+    }
+    let curve = document.curves.get(&spine)?;
+    let section = sweep_section(document, outline, spine)?;
+    let law = section.law(sweep_law(document, law).ok()?);
+    let path = crate::Spine::of_curve(curve, crate::DEFAULT_TOLERANCE_MM);
+    let run = path.length() * (law.window.1 - law.window.0);
+    let rate = law.rate_along(section.reach, run);
+    flush_bend(document, outline, spine, &path, section.seed)?
+        .stretch_leaning(rate, law.reach_under(section.reach, run))
+        .map(|_| rate)
+}
+
+/// How far a swept section reaches from the point that carries it, at its largest under the
+/// law: what the leaf measures the bend against. Nought for a sweep that cannot be read.
+pub fn sweep_reach(
+    document: &Document,
+    outline: &fieldform_scene::Outline,
+    spine: fieldform_scene::CurveId,
+    law: &fieldform_scene::SweepLaw,
+) -> f64 {
+    let read = || {
+        let curve = document.curves.get(&spine)?;
+        let section = sweep_section(document, outline, spine)?;
+        let law = section.law(sweep_law(document, law).ok()?);
+        let run = crate::Spine::of_curve(curve, crate::DEFAULT_TOLERANCE_MM).length() * (law.window.1 - law.window.0);
+        Some(law.reach_under(section.reach, run))
+    };
+    read().unwrap_or(0.0)
+}
+
+/// Whether a sweep reads a point in the section whose plane passes through it, in closed form
+/// on the path's own legs: a section held square that a law moves or a window cuts. The leaf's
+/// own rule, asked of the graph, because the shader has to make the same landing and divide by
+/// the same number and learns both from here.
+///
+/// A section held parallel lands on its own plane too, by its height, and the shader knows
+/// that from how the section is held; this is the one landing that depends on the law's
+/// numbers, which a drag can bring to rest.
+pub fn sweep_lands_on_its_section(
+    document: &Document,
+    held: &fieldform_scene::Section,
+    law: &fieldform_scene::SweepLaw,
+) -> bool {
+    *held == fieldform_scene::Section::Square && sweep_law(document, law).is_ok_and(|law| !law.is_plain())
 }
 
 /// Where a sweep's section reads as it is: the section's reach and the spine's tube, asked of
 /// the graph -- what [`crate::Swept`] works out for itself, for the shader's slots before
-/// anything has compiled (`sweep-spec.md` §4).
+/// anything has compiled (the sweep spec §4).
 ///
 /// `None` wherever the whole reading is still divided by [`sweep_stretch`]: a section held at
 /// an angle, a law that moves the section along the way, a tube no wider than the section
@@ -337,10 +588,6 @@ pub fn sweep_cap_tube(
     (tube > reach).then_some((reach, tube))
 }
 
-/// Whether a sweep reads its walls as they are: [`sweep_tube`]'s tube, round a spine whose frame
-/// meets itself. Round a closed spine out of its plane it does not -- carried round the loop the
-/// frame comes back turned -- and the reading in the tube is the divided one, held to the tube
-/// (`sweep-spec.md` §4.1), so what is asked of it near the surface is as short as ever.
 /// How far a held section leans off square to its path, as the cosine the sweep shortens every
 /// reading by (`Swept::distance`'s `lean`): 1 for a section square to the path, and otherwise the
 /// least `|t·m|` over the path's tangents `t` against the section's plane normal `m`. A flush
@@ -379,6 +626,12 @@ pub fn sweep_lean(
     least.unwrap_or(1.0).max(1e-3)
 }
 
+/// Whether a sweep reads its walls as they are, undivided: a section held square under a plain
+/// law, inside [`sweep_tube`]'s tube, round a spine whose frame meets itself. Round a closed
+/// spine out of its plane it does not -- carried round the loop the frame comes back turned --
+/// and the reading in the tube is the divided one, held to the tube (the sweep spec §4.1), so
+/// what is asked of it near the surface is as short as ever. False wherever any of those fails
+/// or the sweep cannot be read; the shading then scales its readings instead.
 pub fn sweep_reads_true(
     document: &Document,
     outline: &fieldform_scene::Outline,
@@ -432,7 +685,7 @@ fn in_tube(
 /// it, 1e30 where none does ([`crate::swept::frame_tilt`]). All three belong to the walk and not
 /// to the curve -- the same bend walked at two degrees a joint leans its frame twice as far as
 /// at one -- and this is the one place that sees the walk, so the reading in the tube allows for
-/// the polyline it is actually marched against (`sweep-spec.md` §4.1).
+/// the polyline it is actually marched against (the sweep spec §4.1).
 ///
 /// `None` when the section cannot be read or the spine has no direction -- both refused by the
 /// compile with a message, so the caller only has to say that nothing could be supplied.
@@ -443,11 +696,60 @@ pub fn sweep_frame(
     spine_points: &[Point3<f64>],
 ) -> Option<Vec<Point3<f64>>> {
     let section = sweep_section(document, outline, spine)?;
-    let path = crate::Spine::new(spine_points.to_vec());
+    // Which of the walk's points are the curve's own corners, for the cubic the section is read
+    // from (`spine_bulge` in the shader, `leg_bulge` here).
+    let corners = document
+        .curves
+        .get(&spine)
+        .map_or_else(|| vec![true; spine_points.len()], |curve| crate::spine::corner_marks(curve, spine_points));
+    let path = crate::Spine::with_corners(spine_points.to_vec(), corners.clone());
     let frame = crate::SpineFrame::along(&path, section.seed)?;
+    let bulge = crate::swept::walk_bulge(&path, frame.tangents());
     let tilt = crate::swept::frame_tilt(spine_points, &frame)?;
     let lean = Point3::new(1.0 - tilt.cos, tilt.twist.unwrap_or(-1.0), tilt.closes.min(1e30));
-    Some(frame.normals().iter().map(|n| Point3::from(*n)).chain(std::iter::once(lean)).collect())
+    // **And how fast this walk's frame turns about its own tangent**, one entry further on: a
+    // section landed on its own plane is divided by its frame's lean and twist as well as by
+    // the bend (`LandingBend`), and both belong to the polyline the shader is walking, not to
+    // the curve the divisor in its slot was worked out on.
+    //
+    // **And, for a section started flush, its planes along this walk and what its landing owes
+    // the walk**: beside the twist the most squarely the path crosses the section, then the
+    // three numbers of `LandingBend::of_flush`, then the plane at every point of the walk, facing
+    // along it. Sent for every sweep, since this function is not told how the section is held;
+    // only a flush section's shader reads them.
+    let square = crate::swept::LandingBend::of(spine_points, &frame);
+    let flush = sweep_axes(document, outline, spine).map(|(u, v)| {
+        let (ua, vb) = crate::swept::flush_in_the_frame(&frame, u, v);
+        let planes = crate::swept::flush_planes(&frame, ua, vb);
+        (crate::swept::LandingBend::of_flush(spine_points, &frame, &planes, ua, vb), planes)
+    });
+    let (bend, planes) = flush.unwrap_or((square, Vec::new()));
+    // The third is the most the cubic the section is read from stands off a leg (`walk_bulge`),
+    // in an entry every landing reads already, so the shader pays no read for it.
+    let turn = Point3::new(square.twist.min(1e30), bend.lean, bulge);
+    let owed = Point3::new(bend.cos, bend.within.min(1e30), bend.twist.min(1e30));
+    // **And which of the walk's points are the curve's own corners**, one entry a leg after the
+    // planes: one in `x` where the leg's first joint is one, and in `y` where its second is, so
+    // the shader reads a leg's two in one. It reads a section from a cubic through the walk's
+    // joints and keeps these as corners (`spine_bulge`), as the kernel's sweep does from its own
+    // walk. The planes are padded to one a point so the marks start at the same place for every
+    // sweep.
+    let mark = |corner: bool| if corner { 1.0 } else { 0.0 };
+    let marks: Vec<Point3<f64>> = (0..corners.len())
+        .map(|i| Point3::new(mark(corners[i]), mark(corners[(i + 1).min(corners.len() - 1)]), 0.0))
+        .collect();
+    let padded = spine_points.len().saturating_sub(planes.len());
+    Some(
+        frame
+            .normals()
+            .iter()
+            .map(|n| Point3::from(*n))
+            .chain([lean, turn, owed])
+            .chain(planes.into_iter().map(Point3::from))
+            .chain(std::iter::repeat_n(Point3::origin(), padded))
+            .chain(marks)
+            .collect(),
+    )
 }
 
 /// The profile's own two axes in the world, for a shader that has to hold a section the way the

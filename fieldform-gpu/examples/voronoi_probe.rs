@@ -2,7 +2,7 @@
 // Copyright (c) 2026 49form
 //! Runs the shader's own Voronoi arithmetic on the device and holds it against the field's.
 //!
-//! **`voronoi-lattice-spec.md` §4.1 asks for the first half of this, and says why**: the two
+//! **the voronoi lattice spec §4.1 asks for the first half of this, and says why**: the two
 //! copies of the hash have to agree bit for bit at every jitter, and `gpu_matches_cpu` *will*
 //! catch a mismatch — but it catches it as a completely rearranged foam in one awkward scene,
 //! which is a miserable way to find a hash bug.

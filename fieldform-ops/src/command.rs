@@ -4,20 +4,38 @@
 
 use crate::Document;
 
+/// Why an operation did not run, worded for the person who asked for it.
 #[derive(thiserror::Error, Debug)]
 pub enum OpError {
+    /// No operation is registered under the name asked for.
     #[error("unknown operation \"{0}\"")]
     UnknownOp(String),
+    /// The operation needs an argument the call did not give.
     #[error("operation \"{op}\" is missing required argument \"{arg}\"")]
-    MissingArg { op: String, arg: String },
+    MissingArg {
+        /// The operation's registered name.
+        op: String,
+        /// The argument it needs.
+        arg: String,
+    },
+    /// An argument was given as something the operation cannot read it as.
     #[error("operation \"{op}\": argument \"{arg}\" has the wrong type ({detail})")]
     BadArg {
+        /// The operation's registered name.
         op: String,
+        /// The argument that was wrong.
         arg: String,
+        /// What was given, and what was wanted.
         detail: String,
     },
+    /// The operation ran and could not do what it was asked.
     #[error("operation \"{op}\" failed: {detail}")]
-    Failed { op: String, detail: String },
+    Failed {
+        /// The operation's registered name.
+        op: String,
+        /// Why, in the operation's own words.
+        detail: String,
+    },
 }
 
 /// A single reversible edit.
@@ -31,7 +49,9 @@ pub trait Command: Send {
     /// the registry and keymap.
     fn name(&self) -> &str;
 
+    /// Makes the edit, recording whatever `undo` will need. Run again for a redo.
     fn execute(&mut self, doc: &mut Document) -> Result<(), OpError>;
+    /// Puts back exactly the state `execute` found.
     fn undo(&mut self, doc: &mut Document) -> Result<(), OpError>;
 
     /// What this entry holds, in bytes, for the stack's budget. Nought for the ordinary command,
@@ -162,10 +182,12 @@ impl CommandStack {
         Some(name)
     }
 
+    /// Whether there is an entry to undo.
     pub fn can_undo(&self) -> bool {
         !self.done.is_empty()
     }
 
+    /// Whether there is an undone entry to redo; any new entry clears them.
     pub fn can_redo(&self) -> bool {
         !self.undone.is_empty()
     }
@@ -175,8 +197,15 @@ impl CommandStack {
         self.done.last().map(|c| c.name())
     }
 
+    /// Name of the command the next redo would replay, for UI labels.
     pub fn peek_redo(&self) -> Option<&str> {
         self.undone.last().map(|c| c.name())
+    }
+
+    /// How many entries can be undone. With [`Self::peek_undo`] it is how a gesture tells that
+    /// the entry on top is still the one it put there, before it replaces it.
+    pub fn depth(&self) -> usize {
+        self.done.len()
     }
 
     /// Names of the commands that can be undone, most recent first.
@@ -205,7 +234,7 @@ impl CommandStack {
     }
 
     /// Where the history stands, for a tool session that will later be kept as one entry or taken
-    /// back without trace (`interaction-spec.md` §3).
+    /// back without trace (the interaction spec §3).
     ///
     /// **The redo list is set aside, not cleared.** The session's first edit would clear it, as
     /// any new edit does; a cancel has to put it back, since a cancel is defined as leaving the

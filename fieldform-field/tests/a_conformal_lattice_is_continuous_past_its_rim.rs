@@ -133,7 +133,7 @@ fn it_never_overstates_the_room_before_its_material_past_the_rim() {
 
 /// **A smaller step that is not the rim's, measured so it cannot grow unnoticed.** Each face
 /// carries its own `(s, t)`, continuous across a shared edge but with a gradient that is not
-/// (`conformal-cell-map-spec.md` section 6: the parametrization is C0). A wall's isovalue is
+/// (the conformal cell map spec section 6: the parametrization is C0). A wall's isovalue is
 /// scaled by that gradient, so it steps a little from one face to the next, and the value with
 /// it. On this dome that is under a tenth of a millimetre; on faces more dissimilar than these
 /// it would be more, and a remesh toward even quads is what brings it down.

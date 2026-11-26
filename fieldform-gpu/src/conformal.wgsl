@@ -90,7 +90,7 @@ struct SurfaceHit {
 // reaches its nearest leaf first and has its bound from there, so the seed spares it a dozen box
 // tests. What is left is inherent to an exact closest point: a sample far from the surface has
 // to visit every leaf nearer than it is. The lever that would pay is a bound that stops
-// descending into a box small for its distance -- see `conformal-cell-map-spec.md` section 9.
+// descending into a box small for its distance -- see the conformal cell map spec section 9.
 fn surface_at(index: u32, p: vec3<f32>) -> SurfaceHit {
     let l = surface_layouts[index];
     var miss: SurfaceHit;
@@ -427,7 +427,7 @@ fn conformal_lattice_distance(
     if phase < 0.5 {
         // `‖∇arg‖` per argument: `2*pi*N*‖∇s‖` across the surface and `2*pi/depth` through it.
         // Shear in the quad's parametrization makes `∇s` and `∇t` neither orthogonal nor axis
-        // aligned, and only their norms reach this formula -- `cell-map-family.md` §1.
+        // aligned, and only their norms reach this formula -- the cell map family note §1.
         let w = vec3<f32>(
             n * length(hit.ds),
             n * length(hit.dt),

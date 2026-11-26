@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
 //! What each key's field holds on the block its verb makes when no keys are given
-//! (`mcp-server-spec.md` §5.3).
+//! (the MCP server spec §5.3).
 //!
 //! **Read from the application, then held to it.** `app_tests::derived_key_defaults` runs every
 //! create verb bare on a scratch document and reads the field each key covers; [`DEFAULTS`] is that
@@ -27,6 +27,7 @@ pub const DEFAULTS: &[(&str, &str, &str)] = &[
     ("create.extrude", "depth", "25.0"),
     ("create.extrude", "draft", "0.0"),
     ("create.extrude", "height", "25.0"),
+    ("create.extrude", "sweep", "\"normal\""),
     ("create.loft", "sections", "[]"),
     ("create.oloid", "centre", "[0.0,0.0,0.0]"),
     ("create.oloid", "radius", "30.0"),

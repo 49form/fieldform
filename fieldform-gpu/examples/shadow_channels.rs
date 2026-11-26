@@ -38,11 +38,10 @@ fn main() {
     if std::env::var_os("NOBLEND").is_some() {
         let blends: Vec<NodeId> = graph.nodes().filter(|(_, n)| matches!(n, Node::Blend { .. })).map(|(id, _)| id).collect();
         for id in blends {
-            if let Some(node) = graph.node_mut(id) {
-                if let Node::Blend { op, inputs, .. } = node.clone() {
+            if let Some(node) = graph.node_mut(id)
+                && let Node::Blend { op, inputs, .. } = node.clone() {
                     *node = Node::Boolean { op, inputs };
                 }
-            }
         }
     }
     if !keep.is_empty() {

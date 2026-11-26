@@ -31,6 +31,7 @@ mod frame;
 mod helix;
 mod hole;
 mod sweep;
+mod surface_read;
 mod curve_slot;
 mod outline;
 mod corners;
@@ -42,6 +43,7 @@ pub mod id;
 mod material;
 mod mesh;
 mod ownership;
+mod patch;
 pub mod relation;
 mod sketch;
 mod surface_axis;
@@ -96,12 +98,14 @@ pub use loft::LoftSmooth;
 pub use sides::{AngleSides, Sides};
 pub use id::{
     CageId, CurveId, ExportId, MeshId, NodeId, ParamId, PartId, QuadMeshId, RelationId,
-    SaveImageId, SectionCutId, TessellationId, CombId,
+    SaveImageId, SectionCutId, TessellationId, CombId, ReadId,
 };
+pub use surface_read::{CurvatureMeasure, ReadKind, SurfaceRead};
 pub use section_cut::SectionCut;
 pub use comb::{
-    curvature_vector, fitted_scale, fitted_scale_path, path_backwards, read_comb, read_comb_path, CombReading,
-    CurvatureComb, JointReading, Tooth,
+    curvature_vector, fitted_scale, fitted_scale_outline, fitted_scale_path, path_backwards, read_comb,
+    read_comb_path, read_outline_comb, CombReading, CombSection, CurvatureComb, JointReading, OutlineRun,
+    OutlineSample, Tooth,
 };
 pub use output::{
     Capture, Export, ImageBackground, ImageFormat, ImageQuality, MeshDetail, MeshTolerance,
@@ -112,6 +116,10 @@ pub use output::{
 // should be able to name, which only the root can promise now that `material` is private.
 pub use material::{Channel, Kind, Material, MaterialValues, Preset};
 
+pub use patch::{
+    square, Patch, PatchData, PatchDirection, PatchError, PatchPoint, PatchSide, Square, SquareCurves,
+    SquareEdge, SquareError, PATCH_DEGREE_MAX, PATCH_DEGREE_MIN,
+};
 pub use place::Place;
 pub use mesh::MeshData;
 pub use ownership::{BlockKey, Ownership, OwnershipChange};

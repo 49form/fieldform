@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! The command palette's matching and ranking (`interaction-spec.md` §5).
+//! The command palette's matching and ranking (the interaction spec §5).
 //!
 //! **Every command in a few keystrokes.** The palette searches the registry -- display name,
 //! console verb and the aliases a command answers to -- and orders what it finds by how surely it
@@ -73,7 +73,7 @@ pub fn ranked(query: &str, recent: &[&str], ctx: &Ctx) -> Vec<Hit> {
             Some((key, Hit { command: c, available }))
         })
         .collect();
-    scored.sort_by(|a, b| a.0.cmp(&b.0));
+    scored.sort_by_key(|a| a.0);
     scored.into_iter().map(|(_, hit)| hit).collect()
 }
 

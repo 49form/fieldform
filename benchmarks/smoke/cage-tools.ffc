@@ -1,0 +1,73 @@
+# The cage tools (backlog items 74-79), as far as the console reaches them. A subdivision surface
+# has no closed form for its volume, so nearly every check here is a ratio the cube's own symmetry
+# fixes at exactly one: the same edit on two faces a rotation or a mirror carries into each other,
+# or an edit that leaves the limit surface where it was. A pass means the tool did the same thing
+# wherever it was pointed, and the one absolute number -- a cube creased on every edge is the cube
+# -- means a crease is sharp. What only an eye can judge, the tools' handles and their sessions, is
+# the hand test.
+#
+#   fieldform.exe --run benchmarks/smoke/cage-tools.ffc --keep-going --report cage-tools.json --exit
+#
+# Exit code 0 when every expect passed. Every line here is meant to succeed: a `!!` in
+# %TEMP%\fieldform-console.log is a regression, not a deliberate refusal. The last section's lines
+# are refused on purpose and are marked so.
+#
+# Every cage is the default: 100 mm on a side, centred on the origin, so its vertices are
+#   0 (-,-,-)  1 (+,-,-)  2 (+,+,-)  3 (-,+,-)  4 (-,-,+)  5 (+,-,+)  6 (+,+,+)  7 (-,+,+)
+# and its faces 0 -Z, 1 +Z, 2 -Y, 3 +Y, 4 -X, 5 +X. Two cages are in the part from the second line
+# on, so every tool is told which by name.
+
+new
+cage 'K1'
+cage 'K2'
+
+# --- Refine is a Catmull-Clark step: more points, the same limit surface.
+refine cage=K1
+expect ratio=K1,K2 volume=1 tol=0.5%
+
+# --- A cube creased on all twelve edges is the cube: 100³ = 1 000 000 mm³.
+crease cage=K2 edges=0-1,1-2,2-3,3-0,4-5,5-6,6-7,7-4,0-4,1-5,2-6,3-7
+expect target=K2 volume=1000000 tol=0.5%
+
+# --- Extrude: the +X face and the -X face, pushed out alike, are mirror images.
+cage 'K3'
+cage 'K4'
+cageextrude cage=K3 faces=5 distance=50
+cageextrude cage=K4 faces=4 distance=50
+expect ratio=K3,K4 volume=1 tol=0.5%
+
+# --- Inset: the +X face and the +Z face, a quarter turn apart.
+cage 'K5'
+cage 'K6'
+cageinset cage=K5 faces=5 thickness=10
+cageinset cage=K6 faces=1 thickness=10
+expect ratio=K5,K6 volume=1 tol=0.5%
+
+# --- An edge ring halfway along an X edge and halfway along a Y edge, a quarter turn apart.
+cage 'K7'
+cage 'K8'
+insertring cage=K7 edge=0-1 t=0.5
+insertring cage=K8 edge=0-3 t=0.5
+expect ratio=K7,K8 volume=1 tol=0.5%
+
+# --- A face deleted and its hole filled is the cube again; then the points moved to twice as far
+# out scale the surface by two, eight times the volume.
+cage 'K9'
+cage 'K10'
+deletefaces cage=K9 faces=5
+fillhole cage=K9 edge=1-2
+expect ratio=K9,K10 volume=1 tol=0.5%
+setpositions cage=K10 vertices=0,1,2,3,4,5,6,7 to=-100,-100,-100;100,-100,-100;100,100,-100;-100,100,-100;-100,-100,100;100,-100,100;100,100,100;-100,100,100
+expect ratio=K10,K9 volume=8 tol=0.5%
+
+# --- Saved and opened again, the creases and the edits are still there.
+saveas file=target/cage-tools.fform
+open file=target/cage-tools.fform
+expect target=K2 volume=1000000 tol=0.5%
+expect ratio=K3,K4 volume=1 tol=0.5%
+expect ratio=K10,K9 volume=8 tol=0.5%
+
+# --- Refused on purpose: a word that names no cage, and a block that is not one.
+sphere radius=10 'ball'
+cageextrude cage=nothing faces=0 distance=5
+cageextrude cage=ball faces=0 distance=5

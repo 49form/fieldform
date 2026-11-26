@@ -2,7 +2,7 @@
 // Copyright (c) 2026 49form
 //! What a lattice's stiffness and strength are estimated to be, read from the published fits in
 //! `fieldform_field::property_table`, and the number a target stiffness asks of the phase.
-//! Backlog item 94; `lattice-qualification-spec.md` §9 and the rulings in §9.1.
+//! Backlog item 94; the lattice qualification spec §9 and the rulings in §9.1.
 //!
 //! **Free of the `App`, as `console_keys` is, so every rule here is held by a test.** The panel
 //! and the console's `estimate` read the same [`lattice_readout`], so a script asks for exactly

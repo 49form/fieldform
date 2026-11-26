@@ -126,21 +126,21 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// `sweep` and migrates it — `read_sweep` says why straight-out is the faithful answer — so
 /// documents written either side of the change open on both.
 ///
-/// 3.1 added a graph's `critical` list (`blend-integrity-spec.md` §4). Left out of the file when
+/// 3.1 added a graph's `critical` list (the blend integrity spec §4). Left out of the file when
 /// empty, so a part with no marks is byte for byte what 3.0 wrote and a 3.0 build opens it. A
 /// part *with* marks is refused by a 3.0 build — `GraphData` denies fields it does not know —
 /// rather than opened with the marks dropped. That is deliberate and is why this is not the
 /// "ignores it and round-trips" the spec first described: once a mark tapers a fillet (§6) it
 /// changes the shape, and dropping it silently would be opening the file wrongly.
 ///
-/// 3.2 added `history/relations.json` (`profile-group-spec.md` §5.5): which curve follows
+/// 3.2 added `history/relations.json` (the profile group spec §5.5): which curve follows
 /// which, and how. The other kind of side entry from 3.1's: a relation changes no shape, since
 /// the points it drives are already in the curves, so a 3.1 build opens the file, draws it
 /// exactly, and carries the entry through byte-intact. What it cannot do is keep the relation
 /// true while editing, and a 3.2 build reports that on the next open rather than snapping
 /// anything.
 ///
-/// 3.3 added two kinds of relation, concentric and mirror (`profile-group-spec.md` §5.1). They
+/// 3.3 added two kinds of relation, concentric and mirror (the profile group spec §5.1). They
 /// are written to `history/relations-added.json` rather than beside the others, because a 3.2
 /// build reads `relations.json` strictly and one kind it did not know there would stop it
 /// opening the file. In an entry of their own a 3.2 build opens the file, draws it exactly --
@@ -149,7 +149,7 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// Four changes to what a file holds came with no minor of their own, so the number does
 /// not tell a reader about them.
 ///
-/// `history/profile-names.json` (`profile-group-spec.md` §3.3) went in within 3.1, as
+/// `history/profile-names.json` (the profile group spec §3.3) went in within 3.1, as
 /// `history/curves-created.json` had within 2.1. A name changes no shape, so an older build
 /// draws the file exactly and carries the entry through byte-intact.
 ///
@@ -160,12 +160,12 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// round-trips the fields that are written only when they are not the default.
 ///
 /// Since 2026-09-26 an expression says a parameter name that is not an identifier in square
-/// brackets: `[cap-1] * 2` (`expression-parameters-spec.md` §3). An older build cannot parse
+/// brackets: `[cap-1] * 2` (the expression parameters spec §3). An older build cannot parse
 /// the bracket, and its `parameters_from_json` turns that into [`FormatError::Parameter`], so
 /// it refuses the whole file at open, naming the parameter, rather than misreading it. This
 /// arrived during 3.2, so a 3.2 file written from then on may not open in an earlier 3.2 build.
 ///
-/// `history/arrangement.json` (`block-order-spec.md`, 2026-09-27) holds where a person has dragged
+/// `history/arrangement.json` (the block order spec, 2026-09-27) holds where a person has dragged
 /// each block in the list. It went in within 3.3, and as an entry of its own rather than a field
 /// on `NodeMeta`, which is `deny_unknown_fields` and read with `get_json(..)?` — so a field there
 /// would be a failed load in an older build rather than a dropped name. An older build carries the
@@ -195,7 +195,7 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// rows the list shows and no geometry, and carries the entry through byte-intact. Left out when empty.
 ///
 /// 3.7 let an extrude be built on a *wall* -- a curve given a thickness -- where it had only
-/// been built on a closed profile (`outline-wall-spec.md` §4). A wall is written in the
+/// been built on a closed profile (the outline wall spec §4). A wall is written in the
 /// profile's place: `wall` and `thickness`, then `side` and `ends` where they are not the
 /// defaults. Additive in 2.2's sense and for 2.2's reason: a 3.6 reader meets `wall` in the
 /// field list it holds for `"extrude"`, does not recognise it, and preserves the node
@@ -205,7 +205,7 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 ///
 /// 3.8 gave an extrude a `start` -- where along the sweep its material begins -- and a second
 /// side, `height_2` and `draft_2`, where it had one side or the `symmetric` flag
-/// (`extrude-revolve-options-spec.md` §2.1). Each is written only when it is not what an
+/// (the extrude revolve options spec §2.1). Each is written only when it is not what an
 /// older document means, so an extrude using none of them writes 3.7's bytes. Additive for
 /// 2.2's reason: a 3.7 reader meets `height_2` or `start` in the field list it holds for
 /// `"extrude"` and preserves the node unevaluated rather than building half of a solid.
@@ -238,7 +238,7 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// 3.12 gave a sweep a **section law**: how its section tapers (`taper_scale` or
 /// `taper_draft`, never both), how far it turns (`twist`), how the two are spread along the
 /// path (`law`, one of the three a ramp has), and the stretch of path it runs over (`extent`,
-/// two percentages) -- `sweep-v2-spec.md` §6. Each is written only when it is not the default,
+/// two percentages) -- the sweep v2 spec §6. Each is written only when it is not the default,
 /// so a sweep that has not asked writes the bytes it wrote before, and its shader is the call
 /// it always was. Additive for 2.2's reason: an older reader meets `twist` in the field list
 /// it holds for `"sweep"`, does not recognise it, and preserves the node unevaluated rather
@@ -259,7 +259,7 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// It was written as 3.12 and renumbered here, for the reason the entry above gives.
 ///
 /// 3.14 added a node kind, `"loft"`: closed sections interpolated along a centerline
-/// (`loft-spec.md` §7). Its `sections` are a list of outline objects spelled exactly as an
+/// (the loft spec §7). Its `sections` are a list of outline objects spelled exactly as an
 /// extrude's profile is; `spine` is written only when a centerline is named, absent meaning one
 /// derived from the sections; `smooth` only when it is not G0. A new kind rather than new fields
 /// on an old one, so an older reader meets `"kind": "loft"`, does not know it, and preserves the
@@ -268,7 +268,7 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// It was written as 3.13 and renumbered here, for the reason the entries above give.
 ///
 /// 3.15 added `history/ownership.json` (`Document::ownership_nodes` and `ownership_curves`,
-/// 2026-10-11, `block-ownership-spec.md` §9): where every block sits in the list — inside the one
+/// 2026-10-11, the block ownership spec §9): where every block sits in the list — inside the one
 /// block that owns it, free, or a variable — stored where it had been read off each block's name
 /// and how many blocks read it. The same bargain as 3.5 and every side entry since 3.1: an older
 /// build opens the file and draws it **identically**, because where a row sits changes no geometry,
@@ -290,7 +290,7 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// It was specified as 3.7 and renumbered here: walls had taken 3.7, and 3.14 was the latest when
 /// it was built.
 ///
-/// 3.16 respells what that entry *holds* (`notebook-spec.md` §12, backlog item 112, 2026-10-16):
+/// 3.16 respells what that entry *holds* (the notebook spec §12, backlog item 112, 2026-10-16):
 /// a nested block is written `"nested"` where 3.15 wrote `{"inside": "<id>"}`, because a block
 /// nested in the notebook's model is drawn inside **every** block that reads it and so names no
 /// one parent.
@@ -312,13 +312,13 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// `len() < 2` filter still names the same curves.
 ///
 /// 3.17 adds a value, not a field: a fillet's `"continuity"` may be `"chamfer"` (backlog item 66,
-/// `round-chamfer-spec.md` §2), the same form at exponent one. A blend or a pattern carrying it is
+/// the round chamfer spec §2), the same form at exponent one. A blend or a pattern carrying it is
 /// kept byte for byte and refused by a build that has not heard of it, the vocabulary's own
 /// arrangement, so the bargain holds in both directions again: a 3.17 file opens in a 3.16 build
 /// with only its chamfered joins unread, and every 3.16 file is a 3.17 file.
 ///
 /// And it adds two fields to the profile solids, `rims` and `rims_continuity` on an extrude, a
-/// sweep and a loft (`round-chamfer-spec.md` §4): how far back the rims are cut where the side
+/// sweep and a loft (the round chamfer spec §4): how far back the rims are cut where the side
 /// meets each end, and at which shape, written flat as a blend's fillet is and only when the rims
 /// are not hard. A 3.16 build meets an unknown field and keeps the node rather than drawing it
 /// with a hard rim it does not have, so the bargain is the same one in the same direction.
@@ -328,18 +328,18 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// file. A 3.17 build meets the unknown field and keeps the node rather than rounding an end it
 /// was told to leave sharp.
 ///
-/// 3.19 adds `edge` and `edge_continuity` to a cuboid and a cylinder (`round-chamfer-spec.md`
+/// 3.19 adds `edge` and `edge_continuity` to a cuboid and a cylinder (the round chamfer spec
 /// §3): every edge rounded or chamfered alike, written flat and only when not hard. A 3.18 build
 /// keeps such a node rather than drawing it with the sharp edges it does not have.
 ///
-/// 3.20 adds the same two fields to a cone (`round-chamfer-spec.md` §3.2): its circular edges,
+/// 3.20 adds the same two fields to a cone (the round chamfer spec §3.2): its circular edges,
 /// and its apex where a radius is nought, cut back alike. The same bargain with a 3.19 build.
 ///
-/// 3.21 adds `rims`, `rims_continuity` and `rims_at` to a revolve (`round-chamfer-spec.md`
+/// 3.21 adds `rims`, `rims_continuity` and `rims_at` to a revolve (the round chamfer spec
 /// §4.3): a partial revolve's two flat ends rounded or chamfered where the turned side meets
 /// them, written as an extrude's are and only when not hard. A 3.20 build keeps such a node.
 ///
-/// 3.22 adds a chamfer's second leg (`round-chamfer-spec.md` §9.2): `second` on a blend and
+/// 3.22 adds a chamfer's second leg (the round chamfer spec §9.2): `second` on a blend and
 /// `rims_second` on an extrude, a sweep, a loft and a revolve, how far the bevel reaches along
 /// the second face where that differs from the first, written only when it does. A 3.21 build
 /// keeps such a node rather than drawing the bevel with equal legs it was not given.
@@ -356,7 +356,7 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// countersunk or tapped, blind or through, flat or drill-pointed. A 3.24 build keeps it rather
 /// than leaving the body it was cut from whole.
 ///
-/// `history/graph-layout.json` (`notebook-graph-view-spec.md`, 2026-10-30) holds which view the blocks
+/// `history/graph-layout.json` (the notebook graph view spec, 2026-10-30) holds which view the blocks
 /// panel shows and where nodes were dragged in the graph. Written only once somebody has used the
 /// graph, and read as absent otherwise, so it did not move the minor: an older build carries the
 /// entry through untouched, and a node's position changes no shape.
@@ -414,37 +414,63 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// 3.36 adds the `oloid` node: the convex hull of two equal circles in perpendicular planes, by
 /// a centre, a radius, the spread between the circles' centres in radii, and a turn. A 3.35
 /// build keeps the node rather than drawing nothing.
-pub(crate) const FORMAT_MINOR: u32 = 36;
+///
+/// 3.37 adds `history/reads.json` (`Document::reads`, 2026-11-22): surface reads, which paint one
+/// body with isophotes, highlight lines or a curvature colour map, or tint it with a draft read --
+/// which until then was a view setting, never saved. A read changes no shape, so a 3.36 build
+/// draws every body lit as saved and carries the entry through. Left out when there are none.
+/// The same minor lets a curvature comb read the outline a section cuts from a body: `section`, a
+/// section and a body, in place of `curve`, which is then left out. A curve comb is written as
+/// before; a 3.36 build refuses one on a section by its unknown field, as 3.34 refuses a crease.
+pub(crate) const FORMAT_MINOR: u32 = 37;
 
+/// Why a `.fform` container or the document in it could not be read or written.
 #[derive(thiserror::Error, Debug)]
 pub enum FormatError {
+    /// The file itself could not be read or written.
     #[error("failed to read or write the archive: {0}")]
     Io(#[from] std::io::Error),
+    /// The bytes are not a zip archive, or an entry in it is damaged.
     #[error("the file is not a valid zip container: {0}")]
     Zip(#[from] zip::result::ZipError),
+    /// A zip with no manifest: not a fieldform file at all.
     #[error("the archive has no {MANIFEST_PATH}, so it is not a fieldform document")]
     MissingManifest,
+    /// A container with a manifest and no document entry.
     #[error(
         "the archive has no {}, so it is a container but not a document",
         crate::document::DOCUMENT_PATH
     )]
     MissingDocument,
+    /// An entry, named by its path, under a directory this build lays out and does not
+    /// recognise -- which is a file from a newer build, not one to load in part.
     #[error(
         "entry {0:?} is not something this build knows how to read, and it sits where this \
          build owns the layout — the file was written by a newer fieldform"
     )]
     UnexpectedEntry(String),
+    /// An entry that would not parse as, or serialise to, the JSON its path calls for.
     #[error("{path} is not valid JSON: {source}")]
     Json {
+        /// The entry's path inside the archive.
         path: String,
+        /// What the JSON library said.
         #[source]
         source: serde_json::Error,
     },
+    /// The manifest names a major format revision this build does not read.
     #[error(
         "the file is format {found_major}.{found_minor}, and this build reads up to \
          {FORMAT_MAJOR} — it was written by a newer fieldform and cannot be read safely"
     )]
-    UnsupportedVersion { found_major: u32, found_minor: u32 },
+    UnsupportedVersion {
+        /// The major revision the manifest names.
+        found_major: u32,
+        /// The minor revision beside it, reported but not the cause.
+        found_minor: u32,
+    },
+    /// An entry whose path is absolute or climbs out with `..`, refused before anything is
+    /// read from it.
     #[error("entry path {0:?} is not permitted: it escapes the archive root")]
     UnsafePath(String),
     /// A parameter the file describes cannot be what it says: an expression naming a
@@ -452,11 +478,21 @@ pub enum FormatError {
     /// a loop of parameters reading one another. Refused and reported (D3), never opened with
     /// a number substituted.
     #[error("parameter {name:?}: {reason}")]
-    Parameter { name: String, reason: String },
+    Parameter {
+        /// The parameter's name as the file gives it; for a loop, the first in the loop.
+        name: String,
+        /// What is wrong with it, in a sentence.
+        reason: String,
+    },
     /// An Expression block's text that does not parse under the document's parameters -- a
     /// name it reads is not there. Refused by node rather than drawn as nothing (D3).
     #[error("the written field {node}: {reason}")]
-    Expression { node: String, reason: String },
+    Expression {
+        /// The block's name, or its id where it has none.
+        node: String,
+        /// The parser's account of what it could not read.
+        reason: String,
+    },
 }
 
 /// What the container is, independent of what it holds.
@@ -553,7 +589,7 @@ enum ImportedAs {
         /// count — what a future re-import would stand to recover.
         unconverted: BTreeMap<String, usize>,
     },
-    /// Kept, and not interpreted by this build at all.
+    /// Compressed, and not interpreted by this build at all.
     ///
     /// A file imported by a plugin the core knows nothing about lands here, and rides along
     /// under the same rule as everything else it does not understand.
@@ -567,7 +603,7 @@ enum ImportedAs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct TopologyFingerprint {
     pub vertex_count: usize,
-    /// Face-vertex indices, in file order. Kept in full rather than hashed: it is small, it
+    /// Face-vertex indices, in file order. Compressed in full rather than hashed: it is small, it
     /// makes a mismatch inspectable in the file rather than merely reported, and an open
     /// format should not require the reader to know which hash was used.
     pub faces: Vec<Vec<u32>>,
@@ -605,6 +641,73 @@ impl TopologyFingerprint {
 #[derive(Debug, Clone, Default)]
 pub struct Archive {
     entries: BTreeMap<String, Vec<u8>>,
+}
+
+/// Entries as they were last compressed, kept from one write of an archive to the next.
+///
+/// **Saving a document compressed every entry again every time, and nearly all of that was
+/// meshes that had not changed since they were imported.** An imported mesh is written as text,
+/// a hundred megabytes of it for a million triangles, and compressing that is a second and a
+/// half -- at every save, and at every recovery copy, which the application writes from its own
+/// interface thread as often as once a minute while a document is being worked on. So a
+/// document holding a large import stopped answering for that long, that often
+/// (`fieldform-field/examples/kernel_audit.rs`, `io`).
+///
+/// An entry that is large enough to matter is compressed once, as an archive of itself, and
+/// that is what is copied into each file written until its bytes change. Whether they have
+/// changed is asked of the bytes and not of whoever made them -- a length and a hash -- so
+/// nothing that builds an archive has to know this exists or say what it touched, and a caller
+/// that does not use it loses nothing.
+///
+/// **The file is the same file to the byte**, which the tests hold: an entry copied in is what
+/// compressing it in place would have written. What it costs is the compressed size held in
+/// memory, about nine megabytes for a million triangles, and for no longer than the entry goes
+/// on being written.
+#[derive(Default)]
+pub struct Compressed {
+    held: std::collections::HashMap<String, Held>,
+    /// How many archives have been written with this.
+    writes: u64,
+    /// How many entries have been compressed for it.
+    made: u64,
+}
+
+/// One entry as it was compressed.
+struct Held {
+    /// What its bytes were, as far as telling them from others goes.
+    length: usize,
+    hash: u64,
+    /// An archive of the one entry.
+    zipped: Vec<u8>,
+    /// The last write that asked for it.
+    used: u64,
+}
+
+impl Compressed {
+    /// Smaller than this, an entry is compressed as it always was: it takes less than asking
+    /// whether it has changed.
+    const WORTH_KEEPING: usize = 64 * 1024;
+    /// How many writes an entry may go unasked for before it is let go. More than one, because
+    /// a document is written two ways turn about -- its own file, and the recovery copy that
+    /// has only what the application itself wrote -- and an entry in one and not the other has
+    /// not left the document.
+    const UNUSED_FOR: u64 = 4;
+
+    /// How many entries have been compressed for this so far: one for each that was new or had
+    /// changed, at each write.
+    pub fn made(&self) -> u64 {
+        self.made
+    }
+
+    /// The same for the same bytes, in this process and the next; sixty-four bits, with the
+    /// length beside it, against the one mistake there is to make: taking a changed entry for
+    /// the one it was.
+    fn hash_of(bytes: &[u8]) -> u64 {
+        use std::hash::Hasher;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        hasher.write(bytes);
+        hasher.finish()
+    }
 }
 
 impl Archive {
@@ -697,17 +800,85 @@ impl Archive {
     /// Writes to any seekable sink.
     pub fn write_to<W: Write + Seek>(&self, writer: W) -> Result<(), FormatError> {
         let mut zip = zip::ZipWriter::new(writer);
-        // The host an entry says it was made on is written as one value everywhere. Left to the
-        // writer it is the machine's own, so a document saved on two platforms would be two
-        // files; this is the value every archive written so far carries.
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .system(zip::System::Unix);
+        let options = Self::as_written();
         for (name, bytes) in &self.entries {
             zip.start_file(name, options)?;
             zip.write_all(bytes)?;
         }
         zip.finish()?;
+        Ok(())
+    }
+
+    /// How every entry is written.
+    fn as_written() -> zip::write::SimpleFileOptions {
+        // The host an entry says it was made on is written as one value everywhere. Left to the
+        // writer it is the machine's own, so a document saved on two platforms would be two
+        // files; this is the value every archive written so far carries.
+        zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .system(zip::System::Unix)
+    }
+
+    /// [`Self::write`], compressing only what has changed since `kept` last saw it.
+    ///
+    /// The file is the file [`Self::write`] writes, to the byte; see [`Compressed`] for what is saved
+    /// and why it is worth a second way in.
+    pub fn write_keeping(&self, path: &Path, kept: &mut Compressed) -> Result<(), FormatError> {
+        let mut temporary = path.as_os_str().to_os_string();
+        temporary.push(".saving");
+        let temporary = std::path::PathBuf::from(temporary);
+
+        let result = (|| {
+            let file = std::fs::File::create(&temporary)?;
+            self.write_to_keeping(std::io::BufWriter::new(file), kept)?;
+            std::fs::rename(&temporary, path).map_err(FormatError::from)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result
+    }
+
+    /// [`Self::write_to`], compressing only what has changed since `kept` last saw it.
+    pub fn write_to_keeping<W: Write + Seek>(
+        &self,
+        writer: W,
+        kept: &mut Compressed,
+    ) -> Result<(), FormatError> {
+        let mut zip = zip::ZipWriter::new(writer);
+        let options = Self::as_written();
+        kept.writes += 1;
+        for (name, bytes) in &self.entries {
+            if bytes.len() < Compressed::WORTH_KEEPING {
+                zip.start_file(name, options)?;
+                zip.write_all(bytes)?;
+                continue;
+            }
+            let hash = Compressed::hash_of(bytes);
+            let known = kept
+                .held
+                .get(name)
+                .is_some_and(|held| held.length == bytes.len() && held.hash == hash);
+            if !known {
+                // Compressed as an archive of the one entry, written exactly as it would be
+                // written here: what is copied out of it below is then the bytes this archive
+                // would have had from compressing the entry in place.
+                let mut alone = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+                alone.start_file(name, options)?;
+                alone.write_all(bytes)?;
+                let zipped = alone.finish()?.into_inner();
+                kept.made += 1;
+                kept.held
+                    .insert(name.clone(), Held { length: bytes.len(), hash, zipped, used: 0 });
+            }
+            let held = kept.held.get_mut(name).expect("found there, or just put there");
+            held.used = kept.writes;
+            let mut alone = zip::ZipArchive::new(std::io::Cursor::new(&held.zipped[..]))?;
+            zip.raw_copy_file(alone.by_index_raw(0)?)?;
+        }
+        zip.finish()?;
+        let writes = kept.writes;
+        kept.held.retain(|_, held| writes - held.used < Compressed::UNUSED_FOR);
         Ok(())
     }
 
@@ -774,7 +945,7 @@ impl Archive {
     /// Stores an imported file exactly as it arrived, under `sources/`.
     ///
     /// Only the tests store a source until the application writes `sources/` on import, which
-    /// `cad-import-block-spec.md` §6 still lists as open, so only the tests compile it.
+    /// the cad import block spec §6 still lists as open, so only the tests compile it.
     /// `pub(crate)` because the document's tests store one too, and they are not a child of
     /// this module.
     #[cfg(test)]
@@ -1149,6 +1320,84 @@ mod tests {
             assert_eq!(entry.system(), zip::System::Unix);
             assert_eq!(entry.last_modified(), Some(zip::DateTime::DEFAULT));
         }
+    }
+
+    /// Text long enough to be worth keeping, and not all one character, so compressing it is
+    /// work and its compressed bytes are not trivially alike.
+    fn a_large_entry(seed: u64) -> Vec<u8> {
+        let mut state = seed;
+        let mut text = String::new();
+        while text.len() < 5 * Compressed::WORTH_KEEPING {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            text.push_str(&format!("      {:.6},\n", (state >> 11) as f64 / (1u64 << 53) as f64));
+        }
+        text.into_bytes()
+    }
+
+    /// **An archive written from kept entries is the archive written from none, to the byte**:
+    /// the first time, when everything is compressed afresh, and the second, when the large
+    /// entries are copied in. Reproducible output is the container's own promise, and a quicker
+    /// way to write it that wrote something else would have broken it quietly.
+    #[test]
+    fn an_archive_written_from_kept_entries_is_the_archive_written_from_none() {
+        let mut archive = Archive::new(&Manifest::default());
+        archive.put("document.json", b"{}".to_vec());
+        archive.put("meshes/a.json", a_large_entry(1));
+        archive.put("meshes/b.json", a_large_entry(2));
+        archive.put("sources/small.obj", b"v 0 0 0".to_vec());
+
+        let mut plain = Vec::new();
+        archive.write_to(Cursor::new(&mut plain)).unwrap();
+        let mut kept = Compressed::default();
+        for write in 0..3 {
+            let mut again = Vec::new();
+            archive.write_to_keeping(Cursor::new(&mut again), &mut kept).unwrap();
+            assert!(again == plain, "write {write} from kept entries is not the plain file");
+        }
+        assert_eq!(kept.made(), 2, "each large entry compressed once in three writes");
+    }
+
+    /// **An entry is compressed again when its bytes change, and only then**, and what is
+    /// written is the entry as it now is: one byte different, at the same length, is a
+    /// different entry.
+    #[test]
+    fn an_entry_is_compressed_again_only_when_it_has_changed() {
+        let mut archive = Archive::new(&Manifest::default());
+        archive.put("meshes/a.json", a_large_entry(1));
+        archive.put("meshes/b.json", a_large_entry(2));
+        let mut kept = Compressed::default();
+        archive.write_to_keeping(Cursor::new(Vec::new()), &mut kept).unwrap();
+        archive.write_to_keeping(Cursor::new(Vec::new()), &mut kept).unwrap();
+        assert_eq!(kept.made(), 2);
+
+        let mut changed = a_large_entry(1);
+        let last = changed.len() - 3;
+        changed[last] = if changed[last] == b'7' { b'8' } else { b'7' };
+        archive.put("meshes/a.json", changed.clone());
+        let mut written = Vec::new();
+        archive.write_to_keeping(Cursor::new(&mut written), &mut kept).unwrap();
+        assert_eq!(kept.made(), 3, "the changed entry, and not the other");
+
+        let read = Archive::read_from(Cursor::new(written)).unwrap();
+        assert!(read.get("meshes/a.json") == Some(&changed[..]), "the entry as it now is");
+        assert!(read.get("meshes/b.json") == Some(&a_large_entry(2)[..]));
+    }
+
+    /// **What has left the archive is let go**, after the few writes an entry may sit out: a
+    /// mesh deleted from a document is not held compressed for as long as the document is open.
+    #[test]
+    fn an_entry_that_has_left_the_archive_is_not_kept() {
+        let mut archive = Archive::new(&Manifest::default());
+        archive.put("meshes/a.json", a_large_entry(1));
+        let mut kept = Compressed::default();
+        archive.write_to_keeping(Cursor::new(Vec::new()), &mut kept).unwrap();
+        assert_eq!(kept.held.len(), 1);
+
+        archive.remove("meshes/a.json");
+        for _ in 0..Compressed::UNUSED_FOR {
+            archive.write_to_keeping(Cursor::new(Vec::new()), &mut kept).unwrap();
+        }
+        assert!(kept.held.is_empty(), "still held after {} writes without it", Compressed::UNUSED_FOR);
     }
 
     /// An entry naming its way out of the archive is rejected on read, since the entry map is

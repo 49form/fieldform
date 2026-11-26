@@ -88,6 +88,26 @@ opt-level = 2
 [profile.dev.package.fieldform-scene]
 opt-level = 2
 
+[workspace.lints.rust]
+# Every public item says what it is for, so a crate read from outside needs no source to use.
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+# The workspace's own crates opt in with `[lints] workspace = true`; the vendored crates do not, so
+# nothing here reaches them. CI denies every other warning, so each of these says why it is off.
+#
+# `!(a < b)` is how this code says "not less, NaN included". The rewrite clippy offers, `a >= b`, is
+# false for a NaN where the original is true, and a NaN reaching a radius or a bound is the case
+# the original is written for.
+neg_cmp_op_on_partial_ord = "allow"
+# An index loop over several arrays at once reads as the mathematics does; `enumerate` over one of
+# them and indexing the rest is the same loop, harder to check against the formula beside it.
+needless_range_loop = "allow"
+# Types spelled where they are used, and functions that take what they read rather than a struct
+# made to carry it, are the style here; neither lint has found a fault in this codebase.
+type_complexity = "allow"
+too_many_arguments = "allow"
+
 [workspace.dependencies]
 # --- shared with the vendored crates, which inherit these through `.workspace = true` ---
 approx = "0.5.1"
@@ -113,7 +133,7 @@ nalgebra = { version = "0.35", features = ["serde-serialize"] }
 ordered-float = "5"
 rand = "0.10"
 pollster = "0.4.0"
-# The MCP server inside the application (`mcp-server-spec.md` §3). Official SDK, Apache-2.0; only
+# The MCP server inside the application (the MCP server spec §3). Official SDK, Apache-2.0; only
 # the server half and its generic read/write transport are built.
 rmcp = { version = "3.10.0", default-features = false, features = ["server", "transport-async-rw"] }
 # What rmcp runs on, and the local socket the relay connects to. No macros, no process, no fs.

@@ -254,7 +254,7 @@ pub(crate) fn arc_crossing(d: f64, k: f64, exponent: f64) -> Option<f64> {
 }
 
 /// How a profile solid's rims are cut, resolved: the reach typed, the shape's exponent and which
-/// ends (`round-chamfer-spec.md` §4). A reach of nought is a hard rim and leaves every solid as
+/// ends (the round chamfer spec §4). A reach of nought is a hard rim and leaves every solid as
 /// it was.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rim {
@@ -267,7 +267,7 @@ pub struct Rim {
     /// which holds at any angle. The compile decides, since only it knows the solid.
     pub square: Option<f64>,
     /// A chamfer's second leg: how far in from the side the end is cut, where that differs
-    /// from `reach`, how far back from the end the side is (`round-chamfer-spec.md` §9.2). Only
+    /// from `reach`, how far back from the end the side is (the round chamfer spec §9.2). Only
     /// a chamfer carries one; the compile leaves it `None` for every other shape.
     pub second: Option<f64>,
 }
@@ -432,7 +432,7 @@ impl Rim {
 /// ```
 ///
 /// Nought on the critical surface and across its clearance band, the whole radius once the gap
-/// exceeds it, and in between a fillet that thins as it approaches (`blend-integrity-spec.md`
+/// exceeds it, and in between a fillet that thins as it approaches (the blend integrity spec
 /// §6). `gap` is infinite in a part with no marks, so this is `k` and nothing is tapered.
 pub(crate) fn tapered(k: f64, gap: f64) -> f64 {
     gap.max(0.0).min(k)

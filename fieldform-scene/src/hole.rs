@@ -15,14 +15,42 @@ use crate::graph::ParamRef;
 #[serde(rename_all = "snake_case")]
 pub enum HoleKind {
     /// One diameter all the way down.
-    Simple { diameter: ParamRef },
+    Simple {
+        /// The hole's diameter, in millimetres; positive.
+        diameter: ParamRef,
+    },
     /// A wider, shallower bore at the entry, for a cap screw's head.
-    Counterbore { diameter: ParamRef, bore_diameter: ParamRef, bore_depth: ParamRef },
+    Counterbore {
+        /// The diameter of the hole below the bore, in millimetres; positive.
+        diameter: ParamRef,
+        /// The bore's diameter, in millimetres; wider than `diameter`.
+        bore_diameter: ParamRef,
+        /// How far the bore runs along the axis from the entry, in millimetres; positive and
+        /// short of a blind hole's depth.
+        bore_depth: ParamRef,
+    },
     /// A cone at the entry, for a countersunk head: its widest diameter and its included angle.
-    Countersink { diameter: ParamRef, sink_diameter: ParamRef, sink_angle: ParamRef },
+    Countersink {
+        /// The diameter of the hole below the cone, in millimetres; positive.
+        diameter: ParamRef,
+        /// The cone's widest diameter, at the entry, in millimetres; wider than `diameter`.
+        sink_diameter: ParamRef,
+        /// The cone's included angle, in degrees, between nought and 180 exclusive.
+        sink_angle: ParamRef,
+    },
     /// Drilled to the thread's minor diameter and threaded to a depth of its own, from the metric
     /// coarse table, with a clearance opening the thread for fit.
-    Tapped { designation: String, thread_depth: ParamRef, clearance: ParamRef },
+    Tapped {
+        /// `"M6"` and the like, from [`crate::THREAD_TABLE`]; a name the table does not hold is
+        /// refused at compile.
+        designation: String,
+        /// How far the thread runs along the axis from the entry, in millimetres; positive and
+        /// no deeper than a blind hole.
+        thread_depth: ParamRef,
+        /// A radial offset of the thread's profile, in millimetres: positive opens it for fit,
+        /// nought is the basic profile.
+        clearance: ParamRef,
+    },
 }
 
 impl Default for HoleKind {
@@ -126,12 +154,16 @@ impl HoleKind {
 /// (ISO 273), H12, H13 and H14 when a tolerance is wanted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fit {
+    /// The tightest series, H12.
     Fine,
+    /// The middle series, H13.
     Medium,
+    /// The loosest series, H14.
     Coarse,
 }
 
 impl Fit {
+    /// The word a file and the console use for the series.
     pub fn name(self) -> &'static str {
         match self {
             Fit::Fine => "fine",
@@ -140,6 +172,7 @@ impl Fit {
         }
     }
 
+    /// The series a word names, if it names one.
     pub fn parse(word: &str) -> Option<Self> {
         match word {
             "fine" => Some(Fit::Fine),
@@ -421,6 +454,7 @@ impl Default for HoleDepth {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum HoleTip {
+    /// A flat bottom, square to the axis at the hole's depth; the default.
     #[default]
     Flat,
     /// A drill's point, of this included angle in degrees (118° for a twist drill).

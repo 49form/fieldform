@@ -2,12 +2,12 @@
 // Copyright (c) 2026 49form
 //! What a part looks like in the viewport.
 //!
-//! One material per part, never per face — D1 in `commercial-readiness.md`: a machined bracket
+//! One material per part, never per face — D1 in the commercial readiness notes: a machined bracket
 //! is aluminium, the whole part is, and hanging appearance off cage faces would contradict the
 //! thesis that the cage is scaffolding.
 //!
 //! The channels are the glTF 2.0 metallic-roughness model plus its clearcoat and anisotropy
-//! extensions, adopted as the *data model* rather than designed here (`shading-spec.md` §6.1):
+//! extensions, adopted as the *data model* rather than designed here (the shading spec §6.1):
 //! a material then round-trips to every DCC and CAD tool without a mapping layer, the maths can
 //! be checked against open reference implementations, and "which materials do we support" is a
 //! citation instead of an open-ended conversation.
@@ -80,15 +80,22 @@ impl Kind {
 /// One numeric channel of a material, for the panel to name and bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
+    /// [`Material::metallic`].
     Metallic,
+    /// [`Material::roughness`].
     Roughness,
+    /// [`Material::clearcoat`].
     Clearcoat,
+    /// [`Material::clearcoat_roughness`].
     ClearcoatRoughness,
+    /// [`Material::anisotropy`].
     Anisotropy,
+    /// [`Material::flake`].
     Flake,
 }
 
 impl Channel {
+    /// What the panel calls the channel, colon included.
     pub fn label(self) -> &'static str {
         match self {
             Channel::Metallic => "Metallic base:",
@@ -100,6 +107,7 @@ impl Channel {
         }
     }
 
+    /// What the channel does, in a sentence or two, for the panel's hover text.
     pub fn hint(self) -> &'static str {
         match self {
             Channel::Metallic => {
@@ -119,6 +127,7 @@ impl Channel {
         }
     }
 
+    /// The values the channel may take: `[-1, 1]` for anisotropy, `[0, 1]` for every other.
     pub fn range(self) -> std::ops::RangeInclusive<f64> {
         match self {
             Channel::Anisotropy => -1.0..=1.0,
@@ -126,6 +135,7 @@ impl Channel {
         }
     }
 
+    /// This channel's value in `m`.
     pub fn get(self, m: &Material) -> f64 {
         match self {
             Channel::Metallic => m.metallic,
@@ -137,6 +147,8 @@ impl Channel {
         }
     }
 
+    /// Writes this channel of `m`, unclamped: [`Self::range`] is the bound the panel's control
+    /// holds it to.
     pub fn set(self, m: &mut Material, value: f64) {
         match self {
             Channel::Metallic => m.metallic = value,
@@ -202,22 +214,32 @@ fn is_zero(v: &f64) -> bool {
 /// A named starting point for a material. See [`Material::presets`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Preset {
+    /// What the panel calls it, and what [`Material::preset_name`] answers for a match.
     pub name: &'static str,
     /// What it is, in one line — shown where the preset is picked.
     pub hint: &'static str,
+    /// The channels the preset sets.
     pub material: MaterialValues,
 }
 
 /// The numeric part of a [`Material`], constructible in a `const` so the preset table can be.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialValues {
+    /// What sort of thing this is; [`Material::kind`].
     pub kind: Kind,
+    /// Linear-light RGB in `[0, 1]`; [`Material::base_color`].
     pub base_color: [f64; 3],
+    /// `0` a dielectric, `1` a metal; [`Material::metallic`].
     pub metallic: f64,
+    /// Perceptual roughness in `[0, 1]`; [`Material::roughness`].
     pub roughness: f64,
+    /// Weight of the clear lacquer layer, `[0, 1]`; [`Material::clearcoat`].
     pub clearcoat: f64,
+    /// Roughness of the lacquer layer, `[0, 1]`; [`Material::clearcoat_roughness`].
     pub clearcoat_roughness: f64,
+    /// Highlight stretch along the brush direction, `[-1, 1]`; [`Material::anisotropy`].
     pub anisotropy: f64,
+    /// Strength of the flake in the base lobe, `[0, 1]`; [`Material::flake`].
     pub flake: f64,
 }
 

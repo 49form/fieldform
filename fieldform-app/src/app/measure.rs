@@ -13,7 +13,7 @@ use crate::*;
 /// refusal drift the same way, so this is the one copy and they ask it.
 ///
 /// **Refused rather than answered, which is the owner's ruling and not a shortcut**
-/// (`notebook-spec.md` §7.2). A body with an empty slot is *pruned* from what is drawn, so the
+/// (the notebook spec §7.2). A body with an empty slot is *pruned* from what is drawn, so the
 /// display graph these three would otherwise sweep is a part with a body silently missing.
 /// Measuring that answers confidently about something nobody has: wall thickness is "a statement
 /// about the part that someone is about to make", and a number that gets copied into a quote has

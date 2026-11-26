@@ -61,8 +61,11 @@ use std::collections::{HashMap, HashSet};
 /// needs the whole parameter table to turn names into ids, which is `fieldform-io`'s job.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Parameter {
+    /// Its stable identity. Expressions and slots refer to it by this, so a rename moves nothing.
     pub id: ParamId,
+    /// What expressions and console lines call it, unique in the document.
     pub name: String,
+    /// What it holds. Its value is [`Document::parameter_value`]'s answer, never read off this.
     pub value: ParamValue,
 }
 
@@ -71,13 +74,17 @@ pub struct Parameter {
 /// longer exists is harmless and is dropped the next time the graph is drawn.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GraphLayout {
+    /// Whether the blocks panel shows the graph rather than the notebook list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shown: bool,
+    /// Where nodes were dragged to, in the graph view's own coordinates. A re-layout clears
+    /// them.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pins: std::collections::BTreeMap<NodeId, [f32; 2]>,
 }
 
 impl GraphLayout {
+    /// Whether there is nothing to save: the list shown and no node dragged anywhere.
     pub fn is_default(&self) -> bool {
         !self.shown && self.pins.is_empty()
     }
@@ -139,7 +146,7 @@ impl NodeMeta {
     /// `hidden`, from when `shown` mattered only beside a name. Once it did not, an unnamed block
     /// drawn because a pattern or the eye asked for it held a slot this called empty — so the save
     /// dropped it, and clearing a shown variable's name dropped it at once
-    /// (`block-ownership-spec.md` §1). A field added here belongs in this test too.
+    /// (the block ownership spec §1). A field added here belongs in this test too.
     pub fn is_empty(&self) -> bool {
         self.name.is_none() && !self.hidden && !self.shown && !self.locked
     }
@@ -167,13 +174,18 @@ pub enum LockBroken {
     /// The locked block would no longer be in the graph.
     Removed(NodeId),
     /// `by` would start reading `locked`.
-    Taken { locked: NodeId, by: NodeId },
+    Taken {
+        /// The locked block.
+        locked: NodeId,
+        /// The block that would start reading it.
+        by: NodeId,
+    },
 }
 
 /// Which of a block's two stored flags its eye means: [`NodeMeta::hidden`] or
 /// [`NodeMeta::shown`].
 ///
-/// **Two flags and one eye** (`block-ownership-spec.md` §7). The flags stay two because one could
+/// **Two flags and one eye** (the block ownership spec §7). The flags stay two because one could
 /// not say what draws today without something rewriting it every time a block was consumed or let
 /// go of; what was wrong was that the eye spoke to them from several places that each chose a flag
 /// for themselves. Which one it is depends on where the block sits in its graph, so the choice is
@@ -199,6 +211,7 @@ pub enum EyeFlag {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportSource {
+    /// Its stable identity, which every mesh the file produced carries.
     pub id: SourceId,
     /// The file's own name, which is what the block is called.
     pub name: String,
@@ -233,22 +246,25 @@ pub struct ImportSource {
 /// carries its own unit and is converted rather than tessellated.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(Default)]
 pub enum ImportSettings {
+    /// A STEP file, tessellated as these options say.
     Step(StepOptions),
     /// The scale one unit of the file meant, in millimetres. An OBJ declares no unit.
-    Obj { unit_mm: f64 },
+    Obj {
+        /// Millimetres per unit of the file.
+        unit_mm: f64,
+    },
     /// IGES declares its own unit, and the importer reports what it used.
     Iges,
     /// A format this build has no settings for, or a mesh that came from none.
+    #[default]
     None,
 }
 
-impl Default for ImportSettings {
-    fn default() -> Self {
-        ImportSettings::None
-    }
-}
 
+/// What a parameter holds: a number typed, or an expression over other parameters. Its value
+/// either way is [`Document::parameter_value`]'s answer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ParamValue {
     /// A number, in canonical millimetres where it denotes a length.
@@ -267,6 +283,7 @@ impl ParamValue {
         }
     }
 
+    /// The expression it computes, or `None` if it is a number typed.
     pub fn expression(&self) -> Option<&Expression> {
         match self {
             ParamValue::Literal(_) => None,
@@ -278,11 +295,13 @@ impl ParamValue {
 /// Why an expression could not be stored on a parameter.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum ExpressionError {
+    /// The text did not parse against the document's parameter names.
     #[error(transparent)]
     Parse(#[from] ParseError),
     /// The names that would read each other, first and last the same: `a → b → a`.
     #[error("would loop: {}", .0.join(" \u{2192} "))]
     Cycle(Vec<String>),
+    /// The id asked about, which the document holds no parameter for.
     #[error("no parameter has id {0}")]
     NoSuchParameter(ParamId),
 }
@@ -290,10 +309,14 @@ pub enum ExpressionError {
 /// Why a parameter could not be given a name.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum RenameError {
+    /// The text asked for, which [`Document::is_parameter_name`] refuses: empty, spaced at an
+    /// end, or holding a square bracket.
     #[error("`{0}` cannot be a name \u{2014} a name has something in it and no `[` or `]`")]
     NotAName(String),
+    /// The name asked for, which another parameter already has.
     #[error("`{0}` is already a parameter")]
     Taken(String),
+    /// The id asked about, which the document holds no parameter for.
     #[error("no parameter has id {0}")]
     NoSuchParameter(ParamId),
 }
@@ -334,14 +357,19 @@ pub(crate) const MAX_PARAMETER_DEPTH: usize = 64;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InputPort {
+    /// What the containing scope would bind it by.
     pub name: String,
+    /// What kind of thing it takes.
     pub kind: InputKind,
 }
 
+/// What an [`InputPort`] takes from its containing scope.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InputKind {
+    /// A curve.
     Curve,
+    /// A number, as a parameter.
     Parameter,
 }
 
@@ -354,7 +382,9 @@ pub enum InputKind {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Part {
+    /// Its stable identity, durable because a PLM system may hold it for years.
     pub id: PartId,
+    /// The name it is listed under.
     pub name: String,
     /// Materials belong to parts, as they do in manufacturing — a machined bracket is
     /// aluminium, the whole part is. Never per face.
@@ -364,6 +394,8 @@ pub struct Part {
     /// would have to be recognised as one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<Material>,
+    /// The composition its shape evaluates from. Its bodies are the graph's roots, the nodes
+    /// nothing else consumes, and the part's field is their union.
     pub graph: Graph,
     /// Empty in v1 — nothing binds these yet, so an empty list is the norm and is left out
     /// of the file rather than written as `[]` on every part.
@@ -416,8 +448,11 @@ pub struct Document {
     /// The amber checks' thresholds, this document's own: they are about this model's scale and
     /// intent, not a preference of the application.
     pub validation: fieldform_cage::validate::Thresholds,
+    /// Every curve, by id: parametric leaves that the parts' graphs and the curve blocks read.
     pub curves: HashMap<CurveId, Curve>,
+    /// The named numbers, one namespace for the whole document (see [`Parameter`]).
     pub parameters: HashMap<ParamId, Parameter>,
+    /// The parts, each owning the graph its shape evaluates from.
     pub parts: HashMap<PartId, Part>,
     /// When each node was made, in **microseconds** since the Unix epoch.
     ///
@@ -469,7 +504,7 @@ pub struct Document {
     /// built it", and that is the reason the two are separate rather than a drag overwriting the
     /// stamp: when a block was made is a *fact*, and where a person wants it is an *intention*.
     ///
-    /// **A map from node to rank, never a list of rows**, for the reason `body-order-decision.md`
+    /// **A map from node to rank, never a list of rows**, for the reason the body order decision note
     /// §3 gives: a list can name a block that no longer exists or omit one that does, and a map
     /// can do neither.
     ///
@@ -487,7 +522,7 @@ pub struct Document {
     pub arrangement: HashMap<NodeId, u32>,
 
     /// How the blocks panel shows this document, and where nodes were dragged in its graph view
-    /// (`notebook-graph-view-spec.md` §5, ruling 2: shared, so everyone who opens the file sees
+    /// (the notebook graph view spec §5, ruling 2: shared, so everyone who opens the file sees
     /// the same layout). Presentation only (G1): nothing reads it to build, evaluate or write
     /// generated source. Its own archive entry, for the reason `arrangement` has one.
     pub graph_layout: GraphLayout,
@@ -498,13 +533,13 @@ pub struct Document {
     /// this unreadable. Two entries beside each other cost nothing; a migration costs a format
     /// decision.
     pub curves_created: HashMap<CurveId, u64>,
-    /// A name for a profile row, keyed by the row's first curve (`profile-group-spec.md`
+    /// A name for a profile row, keyed by the row's first curve (the profile group spec
     /// §3.3). The only stored piece of a row, and optional: which curves make the row is
     /// derived by walking, every time it is asked. When the key curve leaves its loop the
     /// name no longer names a row, and the application drops it on the next save rather than
     /// carrying it forever.
     ///
-    /// **A label, and nothing reads it to decide a row** (`block-ownership-spec.md` §10). It was
+    /// **A label, and nothing reads it to decide a row** (the block ownership spec §10). It was
     /// the profile row's declaration until the ownership was stored, so naming a row lifted the
     /// loop out of the block made from it; the row's V writes [`Self::ownership_curves`] now. The
     /// rule a file from before that is placed by still reads a name as a declaration
@@ -516,7 +551,7 @@ pub struct Document {
     /// **Read once, when a file is opened, and by nothing after.** The curve row's V was this flag
     /// from 2026-10-01 (backlog item 73: an extrude names one curve of its loop, so when the loop
     /// opened that curve stayed inside the extrude with no way out) until the ownership was stored
-    /// (`block-ownership-spec.md` §10). Now the V writes [`Self::ownership_curves`], and this is
+    /// (the block ownership spec §10). Now the V writes [`Self::ownership_curves`], and this is
     /// what [`Self::legacy_ownership`] reads to place a curve a file does not place — every curve,
     /// in a file from before 3.15. Nothing writes it while a document is open: a save writes the
     /// entry from the ownership, for an older build to read
@@ -566,7 +601,7 @@ pub struct Document {
     /// where it last lay; this is only the rule that re-lays those points from the plane. A record
     /// outlives its curve in the document, so undoing a delete finds it again.
     pub sketches: std::collections::BTreeMap<CurveId, crate::Sketch>,
-    /// Relations between curves (`profile-group-spec.md` §5): which curve follows which, how,
+    /// Relations between curves (the profile group spec §5): which curve follows which, how,
     /// and whether it was found not to hold on open. Beside the curves rather than on them,
     /// since a curve referencing another curve is the dependency direction this document
     /// refuses; a `BTreeMap` so a file lists them in one order.
@@ -590,8 +625,13 @@ pub struct Document {
     /// the outputs rather than nodes, as the sections are: a comb composes nothing and is not a
     /// reader of its curve, so adding one moves no row (see [`crate::CurvatureComb`]).
     pub combs: Vec<crate::CurvatureComb>,
+    /// Surface reads, in the order made: bodies painted with isophotes, highlight lines or a
+    /// curvature colour map, or tinted by a draft read. Records beside the combs, for the comb's reason: a read composes
+    /// nothing and does not own its body, so adding one moves no row (see
+    /// [`crate::SurfaceRead`]).
+    pub reads: Vec<crate::SurfaceRead>,
     /// Where each node is drawn in the list: inside the one block that owns it, free, or a
-    /// variable — see [`Ownership`] and `block-ownership-spec.md`.
+    /// variable — see [`Ownership`] and the block ownership spec.
     ///
     /// **Stored, where the list used to read the name and the reader count again every frame**,
     /// so that a rename, an eye or an edit made for another reason can no longer move a row. The
@@ -607,7 +647,7 @@ pub struct Document {
     /// [`Self::ownership_nodes`], for curves — whose readers are counted in every part, since a
     /// curve belongs to the document rather than to one part. What curve rows and profile rows
     /// are drawn from, and what their V writes — a profile row's on its loop's first curve, the
-    /// key the row is drawn under (`block-ownership-spec.md` §10).
+    /// key the row is drawn under (the block ownership spec §10).
     pub ownership_curves: HashMap<CurveId, Ownership>,
     /// What settling has moved since the application last looked, for it to name and announce
     /// (spec §4.2). Never saved: it is news about the document, not a fact in it.
@@ -680,7 +720,7 @@ impl Nesting {
     /// input that is `Inside` a block nested in that block's row, and one that is a `Variable` as
     /// a row of its own at the top — and then drew nothing at all where the block reads it. A
     /// sweep with one of its profiles made a variable showed one profile fewer than it takes, and
-    /// nothing in the block said which input had gone or where. `block-ownership-spec.md` §2.1
+    /// nothing in the block said which input had gone or where. The block ownership spec §2.1
     /// already reads every input as a value, an owned block or a *reference*; this is the third
     /// kind, which was never given a way to be drawn.
     ///
@@ -709,7 +749,7 @@ impl Nesting {
     /// Every block this one is drawn inside, ascending, or empty for a row of its own.
     ///
     /// **A list, not one owner, since 112.** A nested block is drawn inside *every* block that
-    /// reads it and is the same block in each (`notebook-spec.md` R1, §7.3), so a row is no longer
+    /// reads it and is the same block in each (the notebook spec R1, §7.3), so a row is no longer
     /// identified by its [`NodeId`] alone — the same block is a row in as many places as read it.
     pub fn owners_of(&self, id: NodeId) -> &[NodeId] {
         self.nodes.get(&id).map(Vec::as_slice).unwrap_or(&[])
@@ -743,7 +783,7 @@ impl Nesting {
     /// shape: "the list is redrawn every frame, and *who consumes this* asked per block walks every
     /// node once per block — which is the shape that turns a hundred-block part into ten thousand
     /// `inputs()` allocations a frame." The panel needs the same number to say in how many places
-    /// a block is drawn — a shared instance is one block in every reader (`notebook-spec.md`
+    /// a block is drawn — a shared instance is one block in every reader (the notebook spec
     /// §7.3) — and taking it from the walk that already ran is the difference between one pass and
     /// one pass per row.
     pub fn readers_of(&self, id: NodeId) -> usize {
@@ -755,7 +795,7 @@ impl Nesting {
     ///
     /// Asked by a curve's row and a profile's, which a second reader draws in both places like any
     /// other shared instance: the count is how many places that is. It is not a guard — putting a
-    /// curve back inside is never refused for the number of readers (`notebook-spec.md` §6.6).
+    /// curve back inside is never refused for the number of readers (the notebook spec §6.6).
     pub fn readers_of_curve(&self, id: CurveId) -> usize {
         self.curve_readers.get(&id).copied().unwrap_or(0)
     }
@@ -777,7 +817,9 @@ impl Nesting {
 /// overlay's readings (refactor plan step 3.4).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ListReadings {
+    /// Which block each row is drawn inside.
     pub nesting: Nesting,
+    /// Every block in the order the list shows it.
     pub listed: Vec<NodeId>,
 }
 
@@ -825,6 +867,7 @@ impl Document {
             images: Vec::new(),
             sections: Vec::new(),
             combs: Vec::new(),
+            reads: Vec::new(),
             ownership_nodes: HashMap::new(),
             ownership_curves: HashMap::new(),
             pending_ownership_changes: Vec::new(),
@@ -896,6 +939,7 @@ impl Document {
         id
     }
 
+    /// The imported mesh with id `id`, or `None` if the document holds none.
     pub fn mesh(&self, id: MeshId) -> Option<&MeshData> {
         self.meshes.get(&id)
     }
@@ -958,7 +1002,7 @@ impl Document {
     /// needs to **not move** when an unrelated body is created, and a list needs to be what was
     /// asked for. Keeping them one thing would mean a row dragged two places rebuilt the whole
     /// shader — 1.1 s to 3.8 s cold — for a gesture that changes nothing about the model, which is
-    /// the cost `body-order-decision.md` removed. `block-order-spec.md` §4 is that argument.
+    /// the cost the body order decision note removed. The block order spec §4 is that argument.
     ///
     /// **Why this function exists at all.** Ids are random by design (`id.rs`), so ranking bodies
     /// by id ranks them by nothing. A new body then took a rank drawn uniformly among the roots —
@@ -966,7 +1010,7 @@ impl Document {
     /// position, so the other 67% to 83% of creations renamed a body that had not changed and the
     /// driver compiled the whole part again, seconds at a time.
     /// `fieldform-gpu/examples/body_order_probe.rs` measures all of it and
-    /// `body-order-decision.md` carries the ruling.
+    /// the body order decision note carries the ruling.
     ///
     /// Three things worth knowing about the key:
     ///
@@ -1002,14 +1046,14 @@ impl Document {
     /// A post-order walk from the unconsumed nodes rather than a sort, because two things have to
     /// hold at once and neither is a key:
     ///
-    /// - **Nothing appears above what it is made from.** `interface-modality.md` fixes this: a
+    /// - **Nothing appears above what it is made from.** the interface modality note fixes this: a
     ///   block above its own operand reads as though it came first. A post-order walk emits a
     ///   node's inputs before the node, so it holds by construction.
     /// - **A body and the blocks only it reads sit together.** They did not, and that was measured
     ///   (`a_bodys_own_blocks_are_not_contiguous_in_the_list`): the walk this replaces took the
     ///   earliest-stamped of everything whose operands were placed, so a cube, an unrelated sphere
     ///   and a shell of the cube listed as `cube, sphere, shell` — an unrelated body inside the
-    ///   shell's own branch. Nothing contiguous to drag, which is what `block-order-spec.md` §2.1
+    ///   shell's own branch. Nothing contiguous to drag, which is what the block order spec §2.1
     ///   found and what the owner ruled to fix.
     ///
     /// **A block two branches share belongs to the first of them.** It has to stay above both, so
@@ -1117,13 +1161,13 @@ impl Document {
     /// union of a sphere and a cube holds both of them because the union adopted them when it
     /// first read them — they are what that union *is* — which is the nesting the owner asked
     /// for, "dependent blocks should be nested... the notebook and codeblock layout"
-    /// (`block-order-spec.md` §9). An extrude holds the curve it names the same way.
+    /// (the block order spec §9). An extrude holds the curve it names the same way.
     ///
     /// **Read, not decided here.** This used to decide every row again on every frame, from
     /// whether a block had a name and how many blocks read it — and a rule recomputed from facts
     /// other features also write moved rows whenever any of them was written: a name typed for
     /// another reason lifted a block out, a second reader took it out and its going put it back
-    /// (`block-ownership-spec.md` §1). Now only the person (make variable, put back inside, a
+    /// (the block ownership spec §1). Now only the person (make variable, put back inside, a
     /// drop on the list) and an edit to who reads a block, by [`Self::settle_ownership`]'s fixed
     /// rules, move a row. A name is a label — a profile row's too — and the eye says only whether
     /// a block draws.
@@ -1303,6 +1347,8 @@ impl Document {
             .unwrap_or(0)
     }
 
+    /// Puts a closed cage in the document and hands back its fresh id. It is not in any part
+    /// until a graph names it.
     pub fn add_cage(&mut self, cage: Cage) -> CageId {
         self.add_cage_body(cage.into())
     }
@@ -1315,12 +1361,16 @@ impl Document {
         id
     }
 
+    /// Puts `part` in the document under its own id, replacing any part with that id, and hands
+    /// the id back.
     pub fn add_part(&mut self, part: Part) -> PartId {
         let id = part.id;
         self.parts.insert(id, part);
         id
     }
 
+    /// Adds a parameter holding the number `value` and hands back its fresh id. The name is
+    /// taken as given: holding names unique is [`Self::rename_parameter`]'s business.
     pub fn add_parameter(&mut self, name: impl Into<String>, value: f64) -> ParamId {
         let id = ParamId::new();
         self.parameters.insert(
@@ -1482,6 +1532,8 @@ impl Document {
             || self.surface_axes.values().any(|a| a.params().any(|r| *r == ParamRef::Named(id)))
             // And a point on a surface: its U, V or seed may name one.
             || self.surface_points.values().any(|p| p.params().any(|r| *r == ParamRef::Named(id)))
+            // And a surface read: its direction, its line count, its lights' height or its scale.
+            || self.reads.iter().any(|read| read.params().any(|r| *r == ParamRef::Named(id)))
             || self.parts.iter().any(|(&p, part)| match pending {
                 Some((edited, graph)) if edited == p => reads(graph),
                 _ => reads(&part.graph),
@@ -1687,10 +1739,14 @@ impl Document {
         self.cages.get(&id).and_then(CageBody::cage)
     }
 
+    /// The cage's mesh whether it is closed or open, or `None` for an id the document does not
+    /// hold.
     pub fn cage_body(&self, id: CageId) -> Option<&CageBody> {
         self.cages.get(&id)
     }
 
+    /// The cage's body to change, closed or open, or `None` for an id the document does not
+    /// hold. A vertex move wants [`Self::cage_mesh_mut`].
     pub fn cage_body_mut(&mut self, id: CageId) -> Option<&mut CageBody> {
         self.cages.get_mut(&id)
     }
@@ -1736,10 +1792,12 @@ impl Document {
         found
     }
 
+    /// The curve with id `id`, or `None` if the document holds none.
     pub fn curve(&self, id: CurveId) -> Option<&Curve> {
         self.curves.get(&id)
     }
 
+    /// The curve with id `id` to change, or `None` if the document holds none.
     pub fn curve_mut(&mut self, id: CurveId) -> Option<&mut Curve> {
         self.curves.get_mut(&id)
     }
@@ -1826,7 +1884,7 @@ mod tests {
     /// one took the earliest-stamped of everything whose operands were placed, so an unrelated body
     /// made between a block and the block built from it sat between them: a cube, a sphere, and a
     /// shell of the cube listed as `cube, sphere, shell`, with nothing contiguous to drag.
-    /// Measured before it was changed, which is what `block-order-spec.md` §2.1 rests on.
+    /// Measured before it was changed, which is what the block order spec §2.1 rests on.
     ///
     /// Three blocks: a cube, then a sphere, then a shell of the cube. The shell depends on the
     /// cube and the sphere depends on nothing, so dependency permits either arrangement — which
@@ -1872,7 +1930,7 @@ mod tests {
     ///
     /// The nesting the owner asked for, in its own example: a union of a sphere and a cube that
     /// have not been declared variables holds both of them, since the union adopted both when it
-    /// first read them. `block-order-spec.md` §9, `block-ownership-spec.md` §4.
+    /// first read them. The block order spec §9, the block ownership spec §4.
     #[test]
     fn an_unnamed_block_with_one_consumer_nests_inside_it() {
         use crate::{BooleanOp, Node, ParamRef, Place};
@@ -1924,7 +1982,7 @@ mod tests {
     ///
     /// The rows used to be read off names and reader counts every frame, so a name typed for any
     /// reason lifted a block out of the block it belonged to — the mechanism behind every row
-    /// that moved on its own (`block-ownership-spec.md` §1). Read from the stored ownership
+    /// that moved on its own (the block ownership spec §1). Read from the stored ownership
     /// instead: a block named inside its union stays inside it, a variable has a row of its own
     /// whether or not it has a name, and a block no settle has placed yet reads as free (§3) —
     /// a row of its own until the next settle puts it somewhere. The graph is never rewired by
@@ -1979,12 +2037,12 @@ mod tests {
 
     /// **A block two others read has a row of its own, and each reader references it.**
     ///
-    /// `notebook-spec.md` R1 and §7.3 as amended 2026-10-24 (§17): a slot holds the block it
+    /// The notebook spec R1 and §7.3 as amended 2026-10-24 (§17): a slot holds the block it
     /// reads, so a block is in one slot or none, and two readers cannot each hold it. The block is
     /// declared instead and the two readers chip it.
     ///
     /// **Asserted both ways over three rulings, which is why the history is here.** It was
-    /// "stays above both consumers" before 112 — `interface-modality.md`'s objection to indenting
+    /// "stays above both consumers" before 112 — the interface modality note'ss objection to indenting
     /// a boolean's operands — then "drawn inside both" under 112, now a variable again, this time
     /// argued from containment rather than from what is stored. The readers are still the graph's
     /// to answer and it still answers both; what changed is that two of them declare the block.
@@ -2174,7 +2232,7 @@ mod tests {
     /// sphere, and the list reads where the curve is stored.
     ///
     /// A profile row's name used to be its declaration, so naming the row pulled the loop out of
-    /// the extrude made from it, which is the defect a block's name had (`block-ownership-spec.md`
+    /// the extrude made from it, which is the defect a block's name had (the block ownership spec
     /// §1, §10). It is a label now, keyed as before by the loop's first curve.
     #[test]
     fn an_extrude_holds_the_profile_it_was_drawn_from_and_a_profile_s_name_moves_no_row() {
@@ -2224,7 +2282,7 @@ mod tests {
         );
     }
 
-    /// **A curve's readers are counted in every part**, as `block-ownership-spec.md` I2 counts
+    /// **A curve's readers are counted in every part**, as the block ownership spec I2 counts
     /// them, because a curve belongs to the document and not to one part.
     ///
     /// So a pipe in a part not on screen reads it as much as one in the part that is, and the count
@@ -2288,7 +2346,7 @@ mod tests {
     }
 
     /// **A curve made a variable has a row of its own, and put back it is inside its reader
-    /// again** — where the list reads it (`block-ownership-spec.md` §10, refactor plan 2.19).
+    /// again** — where the list reads it (the block ownership spec §10, refactor plan 2.19).
     ///
     /// The case a curve needed a handle for, reported 2026-10-01: an extrude stores a single
     /// `profile: CurveId` and derives the rest of its loop by walking meetings, so the graph edge
@@ -2463,7 +2521,7 @@ mod tests {
     ///
     /// The property the two orders came apart for. A drag is presentation — it changes nothing about
     /// the model — so it must not reach the generated program, where a changed body order renames
-    /// the body functions and rebuilds the whole shader. `block-order-spec.md` §4 is the argument
+    /// the body functions and rebuilds the whole shader. The block order spec §4 is the argument
     /// and `arranging_the_list_does_not_change_the_generated_source` is the same property asserted
     /// on the text the driver is actually handed.
     #[test]
@@ -2658,7 +2716,7 @@ mod tests {
 
         let mut drawn = graph.clone();
         let copy = drawn.add_stand_in(inner).expect("the block is in the graph");
-        assert!(doc.created.get(&copy).is_none(), "a stand-in is never stamped");
+        assert!(!doc.created.contains_key(&copy), "a stand-in is never stamped");
         assert_eq!(
             doc.made_at(copy),
             doc.made_at(inner),

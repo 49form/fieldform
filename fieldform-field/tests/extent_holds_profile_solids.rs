@@ -44,7 +44,7 @@ fn spline(doc: &mut Document, degree: usize, control: Vec<Point3<f64>>) -> Curve
     for i in 1..(n - degree) {
         knots.push(i as f64);
     }
-    knots.extend(std::iter::repeat((n - degree) as f64).take(degree + 1));
+    knots.extend(std::iter::repeat_n((n - degree) as f64, degree + 1));
     let weights = vec![1.0; n];
     let curve =
         Curve::new(CurveId::new(), "s", degree, control, weights, knots, false).expect("a spline");
@@ -343,7 +343,7 @@ fn a_straight_extrude_of_a_spline_profile_holds_every_solid_point() {
 /// drawn wall can read solid. The extent is the drawn profile's box exactly, with nothing to
 /// spare.
 #[test]
-#[ignore = "drawn-surface slack of a few tenths of a millimetre or less (bake margin, tessellation, rounding) -- tile-mask-design-01941c5.md 1.8 R7"]
+#[ignore = "drawn-surface slack of a few tenths of a millimetre or less (bake margin, tessellation, rounding) -- the tile mask design note 1.8 R7"]
 fn a_straight_extrude_baked_at_display_tolerance_holds_every_solid_point() {
     let mut doc = Document::new();
     let p = polyline(&mut doc, l_shape(), true);
@@ -544,7 +544,7 @@ fn a_revolved_profile_crossing_its_axis_holds_every_solid_point() {
 /// (`profile_loop`), and so does the extent.
 ///
 /// It read only the curve the node names until a revolve took an outline, and this case was
-/// 11.7 mm outside its box (`tile-mask-design-01941c5.md` 1.8, R6). A wall's chain may be several
+/// 11.7 mm outside its box (the tile mask design note 1.8, R6). A wall's chain may be several
 /// curves too, so the arm had to walk what the compile walks for either kind, and the loop
 /// came with it.
 #[test]
@@ -1015,7 +1015,7 @@ fn an_open_section_sweep_holds_every_solid_point() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Extrudes with a start, and with two sides (`extrude-revolve-options-spec.md` §2)
+// Extrudes with a start, and with two sides (the extrude revolve options spec §2)
 // ---------------------------------------------------------------------------------------------
 
 fn extrude_sides(

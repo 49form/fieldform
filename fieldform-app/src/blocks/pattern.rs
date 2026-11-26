@@ -66,7 +66,7 @@ impl App {
         let (new_count, count_changed) = self.count_field(
             ui,
             "Copies:",
-            count.clone(),
+            count,
             1.0..=f64::from(fieldform_scene::PATTERN_COUNT_MAX),
             "Including the original. The body's expression is written out once per \
              copy, so a large count is a large shader — 512 copies of a \
@@ -287,7 +287,7 @@ impl App {
         if let Some(slot) = trial.node_mut(id) {
             *slot = Node::Pattern {
                 input: picked,
-                count: new_count.clone(),
+                count: new_count,
                 kind: new_kind,
                 join: new_join,
                 fillet,
@@ -313,7 +313,7 @@ impl App {
             row_label(ui, "Shape:");
             // **No Chamfer here, by the owner's ruling (2026-10-17)** -- not offered disabled,
             // which is this panel's usual rule, but left out. A chamfer has no order-free form
-            // across many copies (`round-chamfer-spec.md` §2): where three meet, the bevel
+            // across many copies (the round chamfer spec §2): where three meet, the bevel
             // between two of them is cut again by the third, and which pair is cut first changes
             // the shape. The compile still refuses one by name, for a file or a line that asks.
             for shape in Continuity::ALL.into_iter().filter(|s| *s != Continuity::Chamfer) {
@@ -368,7 +368,7 @@ impl App {
                 id,
                 Node::Pattern {
                     input: picked,
-                    count: new_count.clone(),
+                    count: new_count,
                     kind: new_kind,
                     join: new_join,
                     fillet: new_fillet,

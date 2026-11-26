@@ -31,3 +31,6 @@ fieldform-cage.workspace = true
 fieldform-subd.workspace = true
 serde_json.workspace = true
 image.workspace = true
+
+[lints]
+workspace = true

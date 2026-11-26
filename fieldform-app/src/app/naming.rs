@@ -8,7 +8,7 @@ impl App {
     /// Clears `hidden` on a block an operation has just consumed, so it draws if it is ever let go
     /// of.
     ///
-    /// **Not the eye, and never to become it** (`block-ownership-spec.md` §7.2). Every operation
+    /// **Not the eye, and never to become it** (the block ownership spec §7.2). Every operation
     /// that consumes a block calls this right after, and it names its flag rather than asking
     /// [`Self::eye_flag`]: the block is no longer a body, so the eye's flag is `shown` by then,
     /// and writing that would draw every operand beside its result. A body hidden by hand and
@@ -128,7 +128,7 @@ impl App {
     /// Cleared rather than stored empty, so a name typed and then deleted leaves the body back
     /// where it started — described by what it *is* — rather than showing a blank row.
     ///
-    /// **A name is a label, and writing one moves no row** (`block-ownership-spec.md` §5.3). It
+    /// **A name is a label, and writing one moves no row** (the block ownership spec §5.3). It
     /// goes on the history as a `SetOwnership` carrying the ownership the block already has, so a
     /// rename and the V are one kind of entry. It used to be what lifted a block out of the block
     /// it was drawn inside, so a name typed for any reason moved the row. **A variable's name may
@@ -266,12 +266,11 @@ impl App {
                 // expression with it would silently turn a relationship into a constant. The
                 // field is disabled for a computed value, so nothing routes a drag here from
                 // the panel; this is the guard for the manipulator.
-                if let Some(param) = self.doc.parameters.get_mut(&id) {
-                    if param.value.as_literal().is_some() {
+                if let Some(param) = self.doc.parameters.get_mut(&id)
+                    && param.value.as_literal().is_some() {
                         param.value = fieldform_scene::ParamValue::Literal(value);
                         self.mark_changed();
                     }
-                }
                 r
             }
             // A driven reference has no single value to write. Nothing routes a drag here —
@@ -331,7 +330,7 @@ impl App {
     ///
     /// **One wording for the hole, because these rows are read by scanning the list's left
     /// edge.** A slot is empty while a block waits to be told what to read
-    /// (`notebook-spec.md` §7.2), five of the labels below name what their block is applied
+    /// (the notebook spec §7.2), five of the labels below name what their block is applied
     /// to, and each spelling that state its own way would make one state look like five. The
     /// row is not the place to explain why it is empty: the block says, where the slot is.
     pub(crate) fn operand_label_in(&self, graph: &Graph, slot: &fieldform_scene::Operand) -> String {
@@ -392,12 +391,7 @@ impl App {
             Some(Node::Thread { designation: Some(name), .. }) => format!("{name} thread"),
             Some(Node::Thread { .. }) => "Thread".to_string(),
             // What kind of hole it is, which is what reads down a list of several.
-            Some(Node::Hole { kind, .. }) => match kind {
-                fieldform_scene::HoleKind::Simple { .. } => "Hole".to_string(),
-                fieldform_scene::HoleKind::Counterbore { .. } => "Counterbored hole".to_string(),
-                fieldform_scene::HoleKind::Countersink { .. } => "Countersunk hole".to_string(),
-                fieldform_scene::HoleKind::Tapped { designation, .. } => format!("{designation} tapped hole"),
-            },
+            Some(Node::Hole { kind, .. }) => crate::names::hole_label(kind),
             Some(Node::Plane { .. }) => "Plane".to_string(),
             Some(Node::Point { .. }) => "Point".to_string(),
             // Its own name, because an import is a thing the user brought in and will look for

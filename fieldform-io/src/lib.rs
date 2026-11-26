@@ -21,7 +21,7 @@ pub mod stl;
 pub mod step;
 
 pub use document::{from_archive, open, save_new, to_archive, update_archive};
-pub use format::{Archive, FormatError};
+pub use format::{Archive, Compressed, FormatError};
 pub use iges::{import_iges, IgesError, IgesImport};
 // Re-exported from `fieldform-scene`, where the settings moved so the *document* can hold
 // them: an import is a block now, and a block's settings have to survive a save. Nothing about
@@ -36,24 +36,35 @@ use fieldform_scene::{MeshData, Unit};
 use nalgebra::Point3;
 use std::path::Path;
 
+/// Why an OBJ file could not be imported as cages or surfaces.
 #[derive(thiserror::Error, Debug)]
 pub enum ImportError {
+    /// The OBJ reader could not load the file.
     #[error("failed to load OBJ file: {0}")]
     Obj(#[from] tobj::LoadError),
+    /// The file loaded and holds no object or group.
     #[error("OBJ file contains no objects")]
     Empty,
+    /// An object the mesh constructor refused, with its first fault.
     #[error("object {index} (\"{name}\") is not a valid cage: {source}")]
     InvalidCage {
+        /// The object's position in the file, from nought.
         index: usize,
+        /// The object's name as the file gives it; empty where it has none.
         name: String,
+        /// The constructor's refusal.
         #[source]
         source: CageError,
     },
     /// A mesh breaking the structural invariants, with every offender rather than the first.
     #[error("object {index} (\"{name}\") is not a valid mesh: {}", errors.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; "))]
     InvalidMesh {
+        /// The object's position in the file, from nought.
         index: usize,
+        /// The object's name as the file gives it; empty where it has none.
         name: String,
+        /// Every structural fault found: each face's, then each edge's, then each unused
+        /// vertex.
         errors: Vec<CageError>,
     },
 }

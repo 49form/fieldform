@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) 2026 49form
 //! A field written as arithmetic -- the Expression block's value on the CPU (backlog item 40,
-//! `expression-field-spec.md` §3).
+//! the expression field spec §3).
 //!
 //! **The contract is the spec.** `ScalarField::distance` must never overestimate the distance,
 //! and an arbitrary expression honours that by construction nowhere, so the value is the
@@ -73,10 +73,12 @@ impl WrittenField {
         crate::Cuboid { centre: Point3::origin(), size: self.half * 2.0 }.distance(p)
     }
 
+    /// The Lipschitz divisor the expression's value is read over, always above nought.
     pub fn divisor(&self) -> f64 {
         self.divisor
     }
 
+    /// Half the region's extent along each axis, millimetres: the box is `±half` about the origin.
     pub fn half(&self) -> Vector3<f64> {
         self.half
     }

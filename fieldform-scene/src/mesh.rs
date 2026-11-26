@@ -66,7 +66,7 @@ pub struct MeshData {
     ///
     /// They are *decoration on the same tessellation*, not a second opinion about where the
     /// surface is: they come from the same OCCT mesh pass the triangles do. That distinction is
-    /// the one `import.md` warns about — two descriptions of one solid that disagree is the
+    /// the one the import note warns about — two descriptions of one solid that disagree is the
     /// failure a second display path would be.
     ///
     /// Empty for a format that has no edges to give, which is every one except STEP.
@@ -93,10 +93,12 @@ impl MeshData {
         uses.values().filter(|c| **c != 2).count()
     }
 
+    /// How many triangles the mesh has.
     pub fn triangle_count(&self) -> usize {
         self.triangles.len()
     }
 
+    /// How many vertex positions the mesh has.
     pub fn vertex_count(&self) -> usize {
         self.positions.len()
     }

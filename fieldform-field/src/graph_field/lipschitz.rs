@@ -31,7 +31,7 @@ pub fn graph_lipschitz(document: &Document, graph: &Graph, node: NodeId) -> f64 
 /// [`graph_lipschitz`] of what a slot reads, and nought for a slot with nothing in it.
 ///
 /// **Nothing to read is a rate of nothing** — the answer [`Node::Ramp`]'s arm has given an unwired
-/// input since `ramp-decision.md` §7.2, now that every slot can be one. A rate is a statement
+/// input since the ramp decision note §7.2, now that every slot can be one. A rate is a statement
 /// about a value, and a block with a hole has no value to make one about; nought is the only
 /// reading that cannot be mistaken for a gentle slope by anything above it.
 ///
@@ -64,7 +64,7 @@ fn lipschitz_of_node(document: &Document, graph: &Graph, node: NodeId, depth: us
     let resolve = |r: &fieldform_scene::ParamRef| -> f64 { document.resolve(r).unwrap_or(0.0) };
     match node {
         Node::Boolean { inputs, .. } | Node::Blend { inputs, .. } => {
-            inputs.iter().map(|i| recurse(i)).fold(0.0, f64::max)
+            inputs.iter().map(&recurse).fold(0.0, f64::max)
         }
         // The larger of the two, which is what a convex combination can reach: at `t = 0` it is
         // exactly `a` and at `t = 1` exactly `b`, and in between it cannot rise faster than the
@@ -219,7 +219,7 @@ fn true_distance_at(document: &Document, graph: &Graph, node: NodeId, depth: usi
         Node::Blend { fillet, .. } if rounds(fillet) => false,
         // A radius of nought is a hard boolean: both operands, since min and max of a distance
         // and a bound is a bound.
-        Node::Boolean { inputs, .. } | Node::Blend { inputs, .. } => inputs.iter().all(|i| recurse(i)),
+        Node::Boolean { inputs, .. } | Node::Blend { inputs, .. } => inputs.iter().all(&recurse),
         // What its lowering says, and held to that by
         // `an_infill_claims_what_its_lowering_claims`: a blend once a join rounds, which is never
         // exact, and otherwise booleans over a fixed offset, which need both operands. A wall of
@@ -264,7 +264,7 @@ fn true_distance_at(document: &Document, graph: &Graph, node: NodeId, depth: usi
         Node::Ramp { .. } => false,
         // A lower bound always: the section planes converge on the inside of every bend and
         // the value is divided by that. A straight spine would be exact, and a straight spine
-        // is what an extrude is for -- `sweep-spec.md` section 5.
+        // is what an extrude is for -- the sweep spec section 5.
         Node::Sweep { .. } => false,
         // Never: an interpolation of distances is not a distance, and a bent centerline
         // stretches the section planes besides. The leaf says `LowerBound` for both reasons.
@@ -401,7 +401,7 @@ fn true_distance_at(document: &Document, graph: &Graph, node: NodeId, depth: usi
 ///
 /// **A blend with a hole below it is left out, and that is not a claim that its radius is
 /// honest.** It has no radius to speak of: the block cannot be evaluated at all, so what the panel
-/// says about it is that the slot is empty (`notebook-spec.md` §7.2), and marking it
+/// says about it is that the slot is empty (the notebook spec §7.2), and marking it
 /// `≈ approximate` beside a number would be a second, wronger story about the same block —
 /// a radius that will not be the radius asked for is still a radius, and this is not one.
 /// [`carries_true_distance`] answers `false` for it either way, which is the answer the
@@ -643,19 +643,6 @@ pub fn step_multiplier_with(
     })
 }
 
-/// How far short of the distance a reading taken just outside the surface falls, over the
-/// whole graph: what the shading multiplies a reading by before treating it as a distance
-/// (`Camera::value_scale` in `fieldform-gpu`).
-///
-/// [`step_multiplier_with`]'s number but for one thing. **A sweep read in its tube** reads its
-/// walls truly and divides only its caps read from inside ([`super::sweep_reads_true`],
-/// `sweep-spec.md` §4). The step budget still buys steps for those -- a sweep subtracted from a
-/// body is marched through its inside -- but the shading samples outside the surface and never
-/// meets them, and scaling a true reading by the stretch would read every crease on the sweep
-/// as open: at the glyph's stretch of 14 a crease would have to be fourteen times nearer to
-/// darken at all. Within the frame's allowance of the surface -- 0.14 mm on the glyph walked at
-/// two degrees -- the reading is the divided one again, which is far inside the first sample
-/// the occlusion takes, 1.2 % of the scene's radius out.
 /// Whether any block of `graph` is of a kind that can divide its reading -- whatever its numbers
 /// are now.
 ///
@@ -688,6 +675,21 @@ pub fn may_divide(graph: &Graph) -> bool {
     })
 }
 
+/// How far short of the distance a reading taken just outside the surface falls, over the
+/// whole graph: what the shading multiplies a reading by before treating it as a distance
+/// (`Camera::value_scale` in `fieldform-gpu`), told what each driven morph was divided by.
+///
+/// [`step_multiplier_with`]'s number but for one thing. **A sweep read in its tube** reads its
+/// walls truly and divides only its caps read from inside ([`super::sweep_reads_true`],
+/// the sweep spec §4). The step budget still buys steps for those -- a sweep subtracted from a
+/// body is marched through its inside -- but the shading samples outside the surface and never
+/// meets them, and scaling a true reading by the stretch would read every crease on the sweep
+/// as open: at the glyph's stretch of 14 a crease would have to be fourteen times nearer to
+/// darken at all. Within the frame's allowance of the surface -- 0.14 mm on the glyph walked at
+/// two degrees -- the reading is the divided one again, which is far inside the first sample
+/// the occlusion takes, 1.2 % of the scene's radius out.
+///
+/// **And a held section's sweep is divided by its lean as well** ([`super::sweep_lean`]).
 pub fn value_scale_with(
     document: &Document,
     graph: &Graph,
@@ -758,7 +760,7 @@ fn divided_along_chains(graph: &Graph, own: &dyn Fn(NodeId, &Node) -> f64) -> f6
 /// through them ([`extent_below`]), since a node that divides by `D` reads below `g` wherever its
 /// input reads below `D · g`. They were one `match` inside the step walk, so the extent walk had
 /// no way to ask and grew its boxes as though nothing divided —
-/// `tile-mask-design-01941c5.md` §1.8 R2.
+/// the tile mask design note §1.8 R2.
 ///
 /// `morph_divisors` is what a compiled field measured, where there is one; a morph not named in it
 /// falls back to the box bound, which is looser. See [`GraphField::morph_divisors`].
@@ -802,8 +804,8 @@ pub(crate) fn own_divisor(
             Node::Lattice { .. } => driven_lattice_divisor(document, graph, id),
             // A sweep divides by the convergence of its section planes on the inside of its
             // tightest bend, so it costs steps the way the attractor below does.
-            Node::Sweep { outline, spine, law, .. } => {
-                spine.source().map_or(1.0, |spine| sweep_stretch(document, outline, spine, law))
+            Node::Sweep { outline, spine, section, law, .. } => {
+                spine.source().map_or(1.0, |spine| sweep_stretch(document, outline, spine, section, law))
             }
             // A loft divides by its interpolation's rate and its centerline's bend together,
             // so it costs steps the way a sweep does. One for a loft that cannot be built,
@@ -976,7 +978,7 @@ pub(crate) fn mitre_rate_of(
 /// Neither of the two walks that have to know about a division knew about this one:
 /// `step_multiplier` bought the step budget against the undivided value, and `extent_of` grew a
 /// blend's box by the radius typed where the operand's value reads five times short of its
-/// distance (`tile-mask-design-01941c5.md` §1.8 R2).
+/// distance (the tile mask design note §1.8 R2).
 ///
 /// **One for an unbounded body**, which is the case `CompileError::TwistNeedsBounds` refuses, so
 /// nothing is ever drawn from the answer; one for an empty slot, which has no body to bound and is
@@ -1003,7 +1005,7 @@ pub(crate) fn twist_stretch(document: &Document, graph: &Graph, twist: NodeId) -
 /// millimetre. Both operands are already 1-Lipschitz, which is the `1`; the rest is what the
 /// ramp does to the gap between them.
 ///
-/// **`sup|B − A|` from the extents, which is looser than `morph-spec.md` §4.3 wants and is the
+/// **`sup|B − A|` from the extents, which is looser than the morph spec §4.3 wants and is the
 /// bound both paths can actually share.** The spec prefers the two operands' intervals over the
 /// enclosing box, and that is tighter — but it is read over a compiled op list, and `generate`
 /// has only the graph. Compiling a field there to ask would bake every profile and cage in it,
@@ -1065,7 +1067,7 @@ pub(crate) fn driven_refusal(node: &Node) -> Option<CompileError> {
         // arithmetic with the spine standing in for the body: a pipe of a varying radius *is*
         // its own curve offset by that radius, which is why it costs one bound and no new
         // machinery. Backlog item 2.
-        // And a blend's radius, the fourth (`round-chamfer-spec.md` §9.1): the blend's zero set
+        // And a blend's radius, the fourth (the round chamfer spec §9.1): the blend's zero set
         // moves by at most the radius's own change, so the bound is `1 + s` again and the
         // reading is divided by it -- see [`driven_blend_divisor`].
         Node::Offset { .. }
@@ -1092,7 +1094,7 @@ pub(crate) fn driven_refusal(node: &Node) -> Option<CompileError> {
         Node::Point { .. } => "a point's position",
         // The phase's own number may follow a ramp -- a graded wall, density or strut -- and
         // nothing else on the block may. A cell size that varies is not a number that varies:
-        // it is a coordinate warp, and `graded-lattice-spec.md` section 5 says why that is a
+        // it is a coordinate warp, and the graded lattice spec section 5 says why that is a
         // different problem rather than a bigger one.
         Node::Lattice { phase, map, .. } => {
             // The map's own list, which `Node::param_refs` also reads, rather than a second copy of
@@ -1136,7 +1138,7 @@ pub(crate) fn driven_refusal(node: &Node) -> Option<CompileError> {
         // The law's numbers are amounts, and amounts get ramps by the 2026-09-02 ruling -- but
         // a ramp is a *spatial* field and the law runs along the *path*, so a driven taper or
         // twist would be two different things at one station. Refused in V1; a law driven by a
-        // curve is the guide rail (`sweep-v2-spec.md` §6). A wall's thickness goes through here
+        // curve is the guide rail (the sweep v2 spec §6). A wall's thickness goes through here
         // too, as an extrude's does.
         Node::Sweep { .. } => "a sweep's taper, twist, extent or thickness",
         Node::Loft { .. } => "a loft's sections",
@@ -1218,6 +1220,18 @@ pub(crate) fn lipschitz_of(ops: &[Op], index: usize) -> f64 {
 /// [`GraphField::normalization_at`] over a bare slice, so it can be called during compilation
 /// while the op list is still being built and no `GraphField` exists yet.
 pub(crate) fn normalization_of(ops: &[Op], index: usize) -> Normalization {
+    // **No op claims more than the weakest thing it reads.** Each arm below says what the op
+    // itself does to the claim; the meet with every input is taken after, so a sign-only operand
+    // stays sign-only through a boolean, a pattern or a placement rather than being read as a
+    // bound by an arm written when there were two kinds.
+    ops[index]
+        .inputs()
+        .into_iter()
+        .fold(own_normalization(ops, index), |claim, input| claim.meet(normalization_of(ops, input)))
+}
+
+/// What an op itself does to the claim of what it reads; see [`normalization_of`].
+fn own_normalization(ops: &[Op], index: usize) -> Normalization {
     match &ops[index] {
         Op::Leaf(field) => field.normalization(),
         // A bound whatever the cell: a graded beam is no longer a distance to anything, so a

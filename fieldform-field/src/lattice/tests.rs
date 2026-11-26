@@ -1073,7 +1073,7 @@
 
     /// A 2 mm wall comes out between the two numbers its doc comment promises.
     ///
-    /// **The acceptance test `tpms-infill-spec.md` §14 asked for and never got.** A thickness is
+    /// **The acceptance test the TPMS infill spec §14 asked for and never got.** A thickness is
     /// converted to an isovalue through an *average* gradient, so the wall is nominal: thinner
     /// where the surface is steeper, thicker where it is flatter. `tpms_profile.rs` measures how
     /// much, and the table on [`TpmsKind::surface_gradient`] records it. Until now nothing
@@ -1627,7 +1627,7 @@
     }
 
     /// The hash is the thing two devices have to agree on exactly, and a table is the only way
-    /// to say so that a shader can be held to. `voronoi-lattice-spec.md` section 4.1 disqualifies
+    /// to say so that a shader can be held to. The voronoi lattice spec section 4.1 disqualifies
     /// the float-sine idiom on determinism grounds; this is PCG3D instead, and these values were
     /// produced by an independent implementation of the same paper rather than by running the
     /// code below -- so the table is a check on the transcription and not a photograph of it.
@@ -1705,7 +1705,7 @@
     /// **The ring radius is a correctness parameter.** One ring does not always hold the true
     /// nearest seed, and if it does not, the difference of order statistics can move either way
     /// -- a wall locally too thin, and a tracer through it. The clamp is what makes the cheap
-    /// path sound, and this is the brute-force check `beam-lattice-spec.md` section 4 asks for
+    /// path sound, and this is the brute-force check the beam lattice spec section 4 asks for
     /// by the same name: the cheap answer against an unfolded reference, at every jitter.
     #[test]
     fn the_clamped_ring_never_overstates_a_search_wide_enough_to_be_the_truth() {
@@ -1857,8 +1857,8 @@
     }
 
     /// **The thickness is at least the number typed, and that is the whole reason there is no
-    /// slack constant.** `voronoi-lattice-spec.md` section 4.5 asked for a per-kind constant
-    /// calibrated the way `tpms-infill-spec.md` calibrated `g_kind`, so the wall measured comes
+    /// slack constant.** the voronoi lattice spec section 4.5 asked for a per-kind constant
+    /// calibrated the way the TPMS infill spec calibrated `g_kind`, so the wall measured comes
     /// out the width asked for on average. Measurement said not to: the measure understates, so
     /// the wall is thicker in places and never thinner, and dividing out the *median* would put
     /// the thinnest places at half the number typed -- which for a minimum wall is the one

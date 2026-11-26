@@ -16,6 +16,19 @@ impl App {
     /// One place, so the canvas and `find` read the same names.
     pub(crate) fn graph_model(&mut self) -> (crate::graph_view::model::GraphModel, Option<NodeId>) {
         self.refresh_profiles();
+        // What the notebook says is wrong with each read and comb, asked before the borrows below:
+        // a comb on a section traces its body to know.
+        let reads: Vec<(fieldform_scene::SurfaceRead, Option<String>)> = self
+            .doc
+            .reads
+            .iter()
+            .filter(|r| r.part == self.active_part)
+            .map(|r| (r.clone(), self.read_not_painting(r)))
+            .collect();
+        let combs: Vec<fieldform_scene::CurvatureComb> =
+            self.doc.combs.iter().filter(|c| c.part == self.active_part).cloned().collect();
+        let combs: Vec<(fieldform_scene::CurvatureComb, Option<String>)> =
+            combs.into_iter().map(|c| { let why = self.section_comb_trouble(&c); (c, why) }).collect();
         let list = self.list_readings();
         let label = |id: NodeId| -> String {
             self.body_name(id).map(str::to_owned).unwrap_or_else(|| self.derived_label(id))
@@ -26,7 +39,7 @@ impl App {
             None => self.curve_ui.profiles.key_of(c).map_or(CurveRow::Own, CurveRow::Inside),
             Some(_) => CurveRow::Own,
         };
-        let sources = crate::graph_view::sources(
+        let mut sources = crate::graph_view::sources(
             &self.doc,
             self.part_graph(),
             &list.nesting,
@@ -38,9 +51,79 @@ impl App {
             },
             &curve_row,
         );
+        // **The reads and the combs are blocks in the notebook, so they are nodes here**, each wired
+        // from what it reads -- its body, its curve or its loop -- and from the named numbers it
+        // uses, as a block's other inputs are. Records of the document rather than nodes of the
+        // part, which is why they are added here and not read off the part's graph. Their rows are
+        // called by the slot they fill, in the panel's words, since a read knows its slots: `Reads`
+        // for what it reads, `Angle` for the number in its angle (the owner, 2026-11-22).
+        const READS: &str = "Reads";
+        let status = |why: &Option<String>| match why {
+            Some(why) => crate::graph_view::model::Status::Warning(why.clone()),
+            None => crate::graph_view::model::Status::Ok,
+        };
+        for (read, why) in &reads {
+            let mut references = vec![read.body];
+            let mut slots = vec![(read.body, READS.to_string())];
+            for (slot, r) in crate::read_block::read_slots(read) {
+                if let fieldform_scene::ParamRef::Named(p) = r
+                    && self.doc.parameters.contains_key(&p)
+                {
+                    let number = crate::graph_view::number_id(p);
+                    if !references.contains(&number) {
+                        references.push(number);
+                    }
+                    slots.push((number, slot.to_string()));
+                }
+            }
+            sources.push(crate::graph_view::model::Source {
+                id: crate::graph_view::read_id(read.id),
+                label: read.title().to_string(),
+                variable: false,
+                owners: Vec::new(),
+                children: Vec::new(),
+                references,
+                slots,
+                eye: Some(!read.hidden),
+                number: None,
+                status: status(why),
+                kind: crate::graph_view::model::Kind::Read(read.id),
+                family: Block::Read(read.id).family(self.part_graph()),
+            });
+        }
+        for (comb, why) in &combs {
+            let reads_from = match (comb.curve, comb.section) {
+                (Some(c), _) => Some(match curve_row(c) {
+                    CurveRow::Inside(key) => crate::graph_view::curve_id(key),
+                    _ => crate::graph_view::curve_id(c),
+                }),
+                (None, Some(section)) => Some(section.body),
+                (None, None) => None,
+            };
+            sources.push(crate::graph_view::model::Source {
+                id: crate::graph_view::comb_id(comb.id),
+                label: comb.title().to_string(),
+                variable: false,
+                owners: Vec::new(),
+                children: Vec::new(),
+                references: reads_from.into_iter().collect(),
+                slots: reads_from.into_iter().map(|id| (id, READS.to_string())).collect(),
+                eye: Some(!comb.hidden),
+                number: None,
+                status: status(why),
+                kind: crate::graph_view::model::Kind::Comb(comb.id),
+                family: Block::Comb(comb.id).family(self.part_graph()),
+            });
+        }
         let model = crate::graph_view::model::build(&sources);
-        // A selected curve lights the node that draws it: its own, or its loop's.
-        let selected = self.selected_body.or_else(|| {
+        // A selected read or comb lights its own node; a selected curve the node that draws it: its
+        // own, or its loop's.
+        let record = match self.selected_block {
+            Some(crate::outputs::BlockRef::Read(r)) => Some(crate::graph_view::read_id(r)),
+            Some(crate::outputs::BlockRef::Comb(c)) => Some(crate::graph_view::comb_id(c)),
+            _ => None,
+        };
+        let selected = record.or(self.selected_body).or_else(|| {
             self.selected_curve.map(|c| match curve_row(c) {
                 CurveRow::Inside(key) => crate::graph_view::curve_id(key),
                 _ => crate::graph_view::curve_id(c),
@@ -66,7 +149,19 @@ impl App {
             self.dispatch(op, &args);
         }
         if let Some(id) = outcome.eye {
-            self.toggle_visibility(id);
+            // A read's or a comb's eye is its own, not a body's visibility.
+            match model.nodes.iter().find(|n| n.id == id).map(|n| n.kind) {
+                Some(crate::graph_view::model::Kind::Read(r)) => self.toggle_read_eye(r),
+                Some(crate::graph_view::model::Kind::Comb(c)) => self.toggle_comb_eye(c),
+                _ => self.toggle_visibility(id),
+            }
+        }
+        if let Some(block) = outcome.clicked_record {
+            self.select_block(block);
+        }
+        if let Some(block) = outcome.open_record {
+            self.select_block(block);
+            self.doc.graph_layout.shown = false;
         }
         if let Some(c) = outcome.clicked_curve {
             self.select_curve(c);

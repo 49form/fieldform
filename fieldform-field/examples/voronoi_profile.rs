@@ -2,7 +2,7 @@
 // Copyright (c) 2026 49form
 //! What a Voronoi cell actually costs and actually builds.
 //!
-//! `voronoi-lattice-spec.md` §4.2 asks for three numbers to be *measured* rather than assumed,
+//! The voronoi lattice spec §4.2 asks for three numbers to be *measured* rather than assumed,
 //! and §4.5 asks for a fourth:
 //!
 //! 1. **How far the measure understates the true distance.** The measure is exact on the axis
@@ -126,11 +126,10 @@ fn chords(field: &dyn ScalarField, from: Point3<f64>, along: Vector3<f64>, far: 
         let inside = field.distance(from + dir * t) < 0.0;
         if inside && !was {
             entered = Some(t);
-        } else if !inside && was {
-            if let Some(a) = entered.take() {
+        } else if !inside && was
+            && let Some(a) = entered.take() {
                 out.push(t - a);
             }
-        }
         was = inside;
     }
     out

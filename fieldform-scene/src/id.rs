@@ -62,6 +62,7 @@ macro_rules! stable_id {
                 Self(raw)
             }
 
+            /// The id's raw 64-bit value, never zero.
             pub fn raw(self) -> u64 {
                 self.0
             }
@@ -133,7 +134,7 @@ stable_id!(
 stable_id!(ParamId, "Identifies a named parameter within a document.");
 stable_id!(
     RelationId,
-    "Identifies a relation between two curves (`profile-group-spec.md` §5): one curve \
+    "Identifies a relation between two curves (the profile group spec §5): one curve \
      following another, one way."
 );
 stable_id!(
@@ -144,6 +145,7 @@ stable_id!(ExportId, "Identifies an export block: a file written from a tessella
 stable_id!(SaveImageId, "Identifies a Save Image block: the viewport written as an image file.");
 stable_id!(SectionCutId, "Identifies a section cut: a plane the viewport cuts the part away at.");
 stable_id!(CombId, "Identifies a curvature comb: a curve's curvature, drawn along it.");
+stable_id!(ReadId, "Identifies a surface read: a body painted with a diagnostic of its surface.");
 stable_id!(NodeId, "Identifies a node inside one part's composition graph.");
 
 /// Draws a fresh 64-bit value.

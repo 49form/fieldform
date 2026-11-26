@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParamRef {
+    /// A fixed number, in whatever unit the field it fills is read in.
     Literal(f64),
+    /// A named document parameter. Its value is asked of the document, which evaluates an
+    /// expression through what it reads, rather than read off the parameter.
     Named(ParamId),
     /// A [`Node::Ramp`], read at whatever point the field is being evaluated at.
     ///
@@ -123,6 +126,7 @@ pub enum RampShape {
 }
 
 impl RampShape {
+    /// Every shape, in the order a picker offers them.
     pub const ALL: [RampShape; 3] = [RampShape::Linear, RampShape::Smooth, RampShape::Smoother];
 
     /// What to call each shape in a panel.
@@ -207,7 +211,7 @@ pub enum Continuity {
     G2,
     /// A flat bevel: each face cut back `k` from the other, and a plane between the two cuts.
     ///
-    /// **The same form at exponent one, not a form of its own** (`round-chamfer-spec.md` §2).
+    /// **The same form at exponent one, not a form of its own** (the round chamfer spec §2).
     /// `max(k, min(a, b)) − ((k − a)₊ⁿ + (k − b)₊ⁿ)^(1/n)` at n = 1 is `a + b − k` inside the
     /// join and the nearer operand outside it, which is the spec's bevel `(a + b − k)` to the
     /// same zero set; the reach is the bevel's leg by the property every member shares; and the
@@ -232,6 +236,7 @@ impl Continuity {
         }
     }
 
+    /// What a picker calls the shape.
     pub fn label(self) -> &'static str {
         match self {
             Continuity::G1 => "G1",
@@ -292,7 +297,7 @@ pub struct Fillet {
     /// second operand, a rim's end) the bevel reaches from the first. `None` is the one number
     /// both ways, which is every fillet written before this existed and every rounded one
     /// still -- a round has one radius, and only a chamfer may take two
-    /// (`round-chamfer-spec.md` §9.2).
+    /// (the round chamfer spec §9.2).
     pub second: Option<ParamRef>,
 }
 
@@ -470,10 +475,15 @@ impl Rims {
     }
 }
 
+/// Which of the three set operations a [`Node::Boolean`] or a [`Node::Blend`] performs over its
+/// operands.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BooleanOp {
+    /// Everything inside any operand; a hard one is the minimum of their fields.
     Union,
+    /// The first operand with each of the rest taken out of it, so order matters here alone.
     Difference,
+    /// Only what is inside every operand; a hard one is the maximum of their fields.
     Intersection,
 }

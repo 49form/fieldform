@@ -6,7 +6,7 @@
 //! against the CPU *field* — is this point on a surface? — and a ray that tunnels through one wall
 //! and stops on the next passes that test, because it is on a surface. That is how the hop that
 //! skipped V8's vouch stayed invisible from the day the grid and the relaxation were combined
-//! until a 2 mm shell showed it (`tile-mask-design-01941c5.md` §1.7c). What catches a march that
+//! until a 2 mm shell showed it (the tile mask design note §1.7c). What catches a march that
 //! stops in the wrong place is a march that stops in the right one: the same loop, the same
 //! numbers, the same grid, in `f32` on the CPU, compared hit for hit.
 //!
@@ -394,12 +394,11 @@ pub fn march(arm: &Arm, origin: V3, dir: V3, start: f32, far: f32, epsilon: f32,
                     if log {
                         println!("    step {step:3}: t={t:.3} d={d:.6} confirmed on the bake: reading the outline from here");
                     }
+                    // The ray's own last step kept, as the shader keeps it.
                     exact_reads = true;
                     refused_at = -1.0;
                     reach = 0.0;
                     rest = RELAX_REST;
-                    came_from = d;
-                    came_by = 0.0;
                     continue;
                 }
                 if arm.settles {
@@ -648,9 +647,57 @@ mod tests {
             crate::codegen::PRELUDE.contains("let local = outline_distance_local(span, q);"),
             "the profile read honours the flip"
         );
+        // The reach is the bake's own, handed over per span: a copy of the four margins in the
+        // shader stopped short of a drafted wall's contours, which the field reads exactly.
         assert!(
-            crate::codegen::PRELUDE.contains(&format!("const LIST_REACH: f32 = {:.1};", fieldform_field::LIST_REACH)),
-            "the shader lists segments as far as the bake does"
+            crate::codegen::PRELUDE.contains("if (best > span.reach) {"),
+            "the shader reads its lists as far as the bake listed them"
         );
+        assert!(!crate::codegen::PRELUDE.contains("LIST_REACH * span.margin"), "and not to four margins of its own");
+        // The confirmed flip keeps the ray's last step: between it and its `continue` nothing
+        // resets where the ray came from.
+        let flip = "if HAS_OUTLINES && camera.jitter.z > 0.5 && !exact_reads {";
+        let second = MARCH.match_indices(flip).nth(1).map(|(i, _)| i).expect("the confirmed flip");
+        let body = &MARCH[second..second + MARCH[second..].find("continue;").expect("its continue")];
+        assert!(!body.contains("came_by") && !body.contains("came_from"), "the confirmed flip keeps the ray's step: {body}");
+    }
+
+    /// **A still's ray settles onto a face its outline reads as its bake does, as a draft's
+    /// does.** A cap is such a face: nothing shapes it but the plane. The still's switch onto the
+    /// outline used to forget the ray's last step, so the reading taken again was confirmed with
+    /// no slope to settle by and the hit stood where the reading first got small -- up to a
+    /// threshold proud. Marched here on a plane, slanting rays at many heights, the still lands
+    /// no further from the plane than the draft does, and on some rays the draft settles nearer
+    /// than the threshold, so the comparison is not vacuous.
+    #[test]
+    fn a_stills_switch_onto_the_outline_settles_a_cap_as_a_draft_does() {
+        let plane = |p: V3| p.z;
+        let arm = |exact: Option<&'static dyn Fn(V3) -> f32>| Arm {
+            field: &plane,
+            grid: None,
+            relax: 1.0,
+            hop: Hop::Vouched,
+            settles: true,
+            exact,
+        };
+        static PLANE: fn(V3) -> f32 = |p: V3| p.z;
+        let epsilon = 0.05f32;
+        let mut settled_nearer = 0;
+        for i in 0..60 {
+            let slant = (25.0 + i as f32).to_radians();
+            let origin = V3::new(0.0, 0.0, 20.0 + 0.37 * i as f32);
+            let dir = V3::new(slant.sin(), 0.0, -slant.cos());
+            let off = |hit: Option<f32>| {
+                let t = hit.expect("a ray down onto a plane hits it");
+                (origin + dir * t).z.abs()
+            };
+            let draft = off(march(&arm(None), origin, dir, 0.0, 400.0, epsilon, 512, false).hit);
+            let still = off(march(&arm(Some(&PLANE)), origin, dir, 0.0, 400.0, epsilon, 512, false).hit);
+            assert!(still <= draft + 1e-5, "ray {i}: the still stands {still:.5} from the plane, the draft {draft:.5}");
+            if draft < 0.5 * epsilon {
+                settled_nearer += 1;
+            }
+        }
+        assert!(settled_nearer > 10, "the draft settles nearer than half a threshold on {settled_nearer} rays");
     }
 }

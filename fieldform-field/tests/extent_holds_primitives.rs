@@ -93,7 +93,7 @@ fn read(doc: &Document, graph: &Graph, node: NodeId, fallback: (Point3<f64>, Poi
                 };
                 if out > 1e-6 {
                     reading.outside += 1;
-                    if reading.worst.map_or(true, |(w, _, _)| out > w) {
+                    if reading.worst.is_none_or(|(w, _, _)| out > w) {
                         reading.worst = Some((out, p, v));
                     }
                 }
@@ -302,7 +302,7 @@ fn a_torus_whose_tube_is_wider_than_its_ring_s_extent_holds_every_solid_point() 
 /// A point's extent is the one place it sits.
 ///
 /// **Not read through `read`, unlike every case above it, because a point cannot be compiled on
-/// its own.** `Node::is_body` stopped admitting one on 2026-09-26 (`profile-group-spec.md`
+/// its own.** `Node::is_body` stopped admitting one on 2026-09-26 (the profile group spec
 /// §4.5, and the project notes' "a body is a root of its graph"), so a part holding only a point has no
 /// roots and `compile_graph` answers `Empty`. That is the rule working, not a gap: sampling a
 /// field for solid points is the wrong question to ask of something whose field is never

@@ -109,17 +109,24 @@ pub enum PatternShape {
     Row {
         /// The gap between neighbours, after [`Spacing::Extent`] has divided the run.
         step: Vector3<f64>,
+        /// How many copies, the body's own among them; at least one.
         count: u32,
         /// Steps from the body to copy 0: nought, or `−(count − 1)/2` when symmetric.
         bias: f64,
     },
     /// A row repeated along a second step: `count` columns by `count2` rows.
     Grid {
+        /// The gap between neighbouring columns, millimetres, as a row's step.
         step: Vector3<f64>,
+        /// How many columns.
         count: u32,
+        /// Steps along `step` from the body to column 0, as for a row.
         bias: f64,
+        /// The gap between neighbouring rows, millimetres; never along `step`.
         step2: Vector3<f64>,
+        /// How many rows.
         count2: u32,
+        /// Steps along `step2` from the body to row 0, as for a row.
         bias2: f64,
     },
     /// Copies about an axis.
@@ -128,6 +135,7 @@ pub enum PatternShape {
         at: Point3<f64>,
         /// The rotation that takes +Z onto the axis, as the frame resolves it.
         axis: Rotation3<f64>,
+        /// How many copies, the body's own among them; at least one.
         count: u32,
         /// The angle between neighbours, in radians.
         step: f64,
@@ -217,6 +225,7 @@ impl PatternRefusal {
 /// Where a pattern's copies are and which of them exist. See the module's account.
 #[derive(Clone, Debug)]
 pub struct PatternLayout {
+    /// Where every copy stands, the left-out ones included.
     pub shape: PatternShape,
     /// How many copies there are before any is left out.
     pub total: u32,

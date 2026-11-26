@@ -5,11 +5,17 @@
 //! The block is a document thing (`fieldform_scene::CurvatureComb`); what it draws is derived from
 //! its curve every time the curve or the comb changes and never saved, for the reason a mesh is not:
 //! a stored reading would be a second description of the curve that could disagree with it.
+//!
+//! **A comb can read a body's own curves too** (the owner, 2026-11-22): the outline a section cuts
+//! from a body, which is no `Curve` and is traced from the body's field
+//! (`fieldform_field::section_outline`). A body's edges are not offered: an edge of a field is
+//! where two surfaces happen to meet, with nothing that names it, so there is nothing yet to pick.
 
 use crate::outputs::row_title;
 use crate::*;
 use fieldform_ops::Command;
-use fieldform_scene::{CombId, CombReading, CurvatureComb};
+use fieldform_field::{CutPlane, GraphField};
+use fieldform_scene::{CombId, CombReading, CombSection, CurvatureComb, OutlineRun};
 use std::time::Instant;
 
 /// Everything about drawing and editing combs, none of it saved.
@@ -18,9 +24,29 @@ pub(crate) struct CombRuns {
     /// The comb being edited and when, with the combs as they were when the edit began -- the
     /// rule `set_images` follows, so a scrub on Scale is one entry on the history.
     pub(crate) gesture: Option<(CombId, Instant, Vec<CurvatureComb>)>,
-    /// What each comb reads, against the curve revision and the combs it was read for. A comb
-    /// is recomputed when either moves and at no other time.
-    drawn: Option<(u64, Vec<CurvatureComb>, Vec<(CombId, Vec<fieldform_scene::CurveId>, CombReading)>)>,
+    /// What each comb reads, against the curve revision, the document's moves and the combs it was
+    /// read for. A comb is recomputed when any of them moves and at no other time.
+    drawn: Option<(u64, u64, Vec<CurvatureComb>, Vec<(CombId, Vec<fieldform_scene::CurveId>, CombReading)>)>,
+    /// Each section comb's outline as last traced, against what it was traced from. A trace asks
+    /// the body's field some tens of thousands of times, so it is kept until the document moves.
+    outlines: Vec<(OutlineKey, Result<Vec<OutlineRun>, String>)>,
+}
+
+/// What a section comb's outline was traced from.
+#[derive(Clone, Copy, PartialEq)]
+struct OutlineKey {
+    moves: u64,
+    input: CombSection,
+    teeth: u32,
+    plane: CutPlane,
+}
+
+/// What a comb is told to read.
+#[derive(Clone, Copy, PartialEq)]
+enum CombInput {
+    /// A curve, or the whole profile it is in.
+    Curve(fieldform_scene::CurveId, bool),
+    Section(CombSection),
 }
 
 impl App {
@@ -78,10 +104,11 @@ impl App {
         self.set_combs(combs, gesture.then_some(id));
     }
 
-    /// `comb [curve= | profile=] [scale=] [teeth=] [-flip] [-hidden] ['name']` makes a comb on the
-    /// named or selected curve -- or on a whole profile, closed or open -- fitted unless `scale=`
-    /// says; `comb block=<comb> …` changes one that exists, and `-fit` re-fits its scale.
-    /// `comb -fit` alone re-fits the selected comb.
+    /// `comb [curve= | profile= | section= [body=]] [scale=] [teeth=] [-flip] [-hidden] ['name']`
+    /// makes a comb on the named or selected curve -- or on a whole profile, closed or open, or on
+    /// the outline a section cuts from a body -- fitted unless `scale=` says; `comb block=<comb> …`
+    /// changes one that exists, and `-fit` re-fits its scale. `comb -fit` alone re-fits the
+    /// selected comb. A section with no curve in hand is read on the selected body, or the only one.
     pub(crate) fn comb_command(&mut self, args: &Args) {
         let verb = "comb";
         let named_block = args.get("block").map(|v| v.text());
@@ -89,7 +116,7 @@ impl App {
             Some(outputs::BlockRef::Comb(id)) => Some(id),
             _ => None,
         };
-        let names_input = args.get("curve").is_some() || args.get("profile").is_some();
+        let names_input = args.get("curve").is_some() || args.get("profile").is_some() || args.get("section").is_some();
         let existing = match &named_block {
             Some(name) => match self.comb_named(name) {
                 Some(id) => Some(id),
@@ -108,14 +135,63 @@ impl App {
             },
             None => None,
         };
-        // What it reads: `(curve, whole profile)`.
+        let named_body = match console_keys::block_named(verb, "body", args, &|t| self.lookup(t)) {
+            Ok(b) => b,
+            Err(why) => {
+                self.warn(why);
+                return;
+            }
+        };
+        if let Some(body) = named_body
+            && !self.part_graph().roots().contains(&body)
+        {
+            self.warn(format!(
+                "`{verb} body=` reads a body's outline, and {} is not a body: another block reads it",
+                quoted(&self.body_label(body))
+            ));
+            return;
+        }
+        let named_section = match args.get("section").map(|v| v.text()) {
+            Some(name) => match self.section_cut_named(&name) {
+                Some(id) => Some(id),
+                None => {
+                    self.warn(format!("No section is called {}: name one as `Section 2`, or by its number", quoted(&name)));
+                    return;
+                }
+            },
+            None => None,
+        };
+        if named_section.is_some() && (args.get("curve").is_some() || args.get("profile").is_some()) {
+            self.warn("`comb` reads a curve, a profile or a section's outline — one of curve=, profile= or section=");
+            return;
+        }
+        // A section's outline: on the body named, else the body it read already, else the one in hand.
+        let existing_body = existing.and_then(|id| self.comb(id)).and_then(|c| c.section).map(|s| s.body);
+        let section_input = match named_section {
+            Some(section) => match named_body.or(existing_body).or_else(|| self.body_in_hand()) {
+                Some(body) => Some(CombInput::Section(CombSection { section, body })),
+                None => {
+                    self.warn(format!("`{verb} section=` reads a body's outline: select one, or name it with `body=`"));
+                    return;
+                }
+            },
+            None => match (named_body, existing.and_then(|id| self.comb(id)).and_then(|c| c.section)) {
+                (Some(body), Some(was)) => Some(CombInput::Section(CombSection { body, ..was })),
+                (Some(_), None) if existing.is_some() => {
+                    self.warn(format!("`{verb} body=` goes with a section: this comb reads a curve"));
+                    return;
+                }
+                _ => None,
+            },
+        };
+        // What it reads: a curve or a whole profile.
         let input = match (args.get("curve").map(|v| v.text()), args.get("profile").map(|v| v.text())) {
             (Some(_), Some(_)) => {
                 self.warn("`comb` reads a curve or a profile — curve= or profile=, not both");
                 return;
             }
             (Some(name), None) => match self.curve_named(&name) {
-                Some(id) => Some((id, false)),
+                Some(id) => Some(CombInput::Curve(id, false)),
                 None => {
                     self.warn(format!("No curve is called {}", quoted(&name)));
                     return;
@@ -125,7 +201,7 @@ impl App {
                 let found = self.curve_or_profile_named(&name);
                 self.refresh_profiles();
                 match found.and_then(|id| self.curve_ui.profiles.key_of(id)) {
-                    Some(key) => Some((key, true)),
+                    Some(key) => Some(CombInput::Curve(key, true)),
                     None => {
                         self.warn(format!(
                             "{} is not a profile: a closed loop, or open curves held end to end by a continuity at each join",
@@ -135,7 +211,7 @@ impl App {
                     }
                 }
             }
-            (None, None) => None,
+            (None, None) => section_input,
         };
         let scale = match args.get("scale") {
             Some(v) => match v.as_f64() {
@@ -168,9 +244,18 @@ impl App {
 
         if let Some(id) = existing {
             let Some(mut comb) = self.comb(id).cloned() else { return };
-            if let Some((curve, whole)) = input {
-                comb.curve = curve;
-                comb.whole_loop = whole;
+            match input {
+                Some(CombInput::Curve(curve, whole)) => {
+                    comb.curve = Some(curve);
+                    comb.whole_loop = whole;
+                    comb.section = None;
+                }
+                Some(CombInput::Section(section)) => {
+                    comb.curve = None;
+                    comb.whole_loop = false;
+                    comb.section = Some(section);
+                }
+                None => {}
             }
             if let Some(n) = teeth {
                 comb.teeth = n;
@@ -182,7 +267,7 @@ impl App {
                 match self.fit_for(&comb) {
                     Some(s) => comb.scale = s,
                     None => {
-                        self.warn(format!("{} reads a curve that is gone, so there is nothing to fit to", comb.title()));
+                        self.warn(format!("{} reads nothing that is there now, so there is nothing to fit to", comb.title()));
                         return;
                     }
                 }
@@ -206,20 +291,50 @@ impl App {
             return;
         }
 
-        // A profile row selected is a request for the whole profile, as an extrude takes it.
+        // A profile row selected is a request for the whole profile, as an extrude takes it; with
+        // no curve in hand, a selected section is a request for its outline on the body in hand.
         let in_hand = match self.selected_block {
-            Some(outputs::BlockRef::Profile(key)) => Some((key, true)),
-            _ => self.curve_in_hand().map(|id| (id, false)),
+            Some(outputs::BlockRef::Profile(key)) => Some(CombInput::Curve(key, true)),
+            _ => self.curve_in_hand().map(|id| CombInput::Curve(id, false)).or_else(|| {
+                let section = self.section_selected?;
+                let body = named_body.or_else(|| self.body_in_hand())?;
+                Some(CombInput::Section(CombSection { section, body }))
+            }),
         };
-        let Some((curve_id, whole)) = input.or(in_hand) else {
-            self.warn("A curvature comb reads a curve: select one or a profile, or name it with `comb curve=…` or `profile=…`");
+        let Some(input) = input.or(in_hand) else {
+            self.warn(
+                "A curvature comb reads a curve: select one or a profile, or name it with `comb curve=…` or \
+                 `profile=…` -- or a section's outline on a body, `comb section=… body=…`",
+            );
             return;
         };
-        let Some(curve) = self.doc.curve(curve_id).cloned() else { return };
-        let mut comb = CurvatureComb::new(self.active_part, &curve);
-        comb.whole_loop = whole;
+        let mut comb = match input {
+            CombInput::Curve(curve_id, whole) => {
+                let Some(curve) = self.doc.curve(curve_id).cloned() else { return };
+                let mut comb = CurvatureComb::new(self.active_part, &curve);
+                comb.whole_loop = whole;
+                comb
+            }
+            CombInput::Section(section) => CurvatureComb::on_section(self.active_part, section.section, section.body),
+        };
         if let Some(n) = teeth {
             comb.teeth = n;
+        }
+        // An outline that is not there is refused now, by what is wrong, rather than made as a row
+        // that reads nothing.
+        if let Some(section) = comb.section {
+            match self.outline_runs(section, comb.teeth_drawn()) {
+                Err(why) => {
+                    self.warn(why);
+                    return;
+                }
+                Ok(runs) if runs.is_empty() => {
+                    let reads = self.comb_reads(&comb);
+                    self.warn(format!("{} cuts nothing there: the plane misses the body", quoted(&reads)));
+                    return;
+                }
+                Ok(_) => {}
+            }
         }
         if let Some(s) = self.fit_for(&comb) {
             comb.scale = s;
@@ -253,55 +368,142 @@ impl App {
     /// whether the profile it was made on has come apart -- in which case it reads its curve
     /// alone until the profile is whole again. Nothing about the profile is stored.
     pub(crate) fn comb_path(&mut self, comb: &CurvatureComb) -> (Vec<fieldform_scene::CurveId>, bool, bool) {
+        let Some(curve) = comb.curve else { return (Vec::new(), false, false) };
         if !comb.whole_loop {
-            return (vec![comb.curve], false, false);
+            return (vec![curve], false, false);
         }
         self.refresh_profiles();
         let row = self
             .curve_ui.profiles
-            .key_of(comb.curve)
+            .key_of(curve)
             .and_then(|key| self.curve_ui.profiles.members(key).map(|m| (key, m.to_vec())));
         match row {
             Some((key, members)) => (members, !self.curve_ui.profiles.is_open(key), false),
-            None => (vec![comb.curve], false, true),
+            None => (vec![curve], false, true),
         }
     }
 
-    /// The comb read off its curves now, with the curves it read, or `None` with one gone.
+    /// The section named on a line: by its title, `Section 2`, or by its number alone.
+    fn section_cut_named(&self, name: &str) -> Option<fieldform_scene::SectionCutId> {
+        let wanted = name.trim();
+        self.doc
+            .sections
+            .iter()
+            .filter(|c| c.part == self.active_part)
+            .find(|c| c.title().eq_ignore_ascii_case(wanted) || wanted.parse::<u32>().ok() == Some(c.number))
+            .map(|c| c.id)
+    }
+
+    /// The outline a section comb reads, traced from its body's field, or why there is none.
+    pub(crate) fn outline_runs(&mut self, input: CombSection, teeth: u32) -> Result<Vec<OutlineRun>, String> {
+        let Some(cut) = self.doc.sections.iter().find(|c| c.id == input.section).copied() else {
+            return Err("Its section is gone: choose another to read.".to_string());
+        };
+        let section = self.resolve_section(&cut);
+        let plane = CutPlane { origin: section.origin, normal: section.normal() };
+        let key = OutlineKey { moves: self.document_moves, input, teeth, plane };
+        if let Some((_, kept)) = self.comb_runs.outlines.iter().find(|(k, _)| *k == key) {
+            return kept.clone();
+        }
+        let traced = self.trace_outline(input, plane, teeth);
+        let moves = self.document_moves;
+        self.comb_runs.outlines.retain(|(k, _)| k.moves == moves);
+        self.comb_runs.outlines.push((key, traced.clone()));
+        traced
+    }
+
+    fn trace_outline(&mut self, input: CombSection, plane: CutPlane, teeth: u32) -> Result<Vec<OutlineRun>, String> {
+        let body = {
+            let graph = self.part_graph();
+            if !graph.roots().contains(&input.body) {
+                return Err("It reads a body that is gone, or that another block now reads. Choose another.".to_string());
+            }
+            graph.subtree(input.body)
+        };
+        let Some(body) = body else {
+            return Err("It reads a body that is gone. Choose another.".to_string());
+        };
+        let Some((lo, hi)) = fieldform_field::graph_extent(&self.doc, &body, input.body).as_box() else {
+            return Err("Its body has no limit to trace inside: it is empty, or it reaches forever.".to_string());
+        };
+        // Tight, because a curvature is a second difference of the field: one answered from a grid,
+        // or from a solve left loose, would read the grid's or the solve's own steps as bends.
+        let tolerance = ((hi - lo).norm() * 1e-6).max(1e-7);
+        let field = GraphField::compile_cached(&self.doc, &body, tolerance, &mut self.leaves)
+            .map_err(|e| format!("Its body cannot be evaluated: {e}"))?;
+        Ok(fieldform_field::section_outline(&field, plane, (lo, hi), teeth))
+    }
+
+    /// The comb read off what it reads now, with the curves it read, or `None` with that gone.
     fn read_comb_now(&mut self, comb: &CurvatureComb) -> Option<(CombReading, Vec<fieldform_scene::CurveId>, bool)> {
+        if let Some(input) = comb.section {
+            let runs = self.outline_runs(input, comb.teeth_drawn()).ok()?;
+            let reading = fieldform_scene::read_outline_comb(&runs, comb.scale.max(0.0), comb.flip);
+            return Some((reading, Vec::new(), false));
+        }
         let (members, closed, opened) = self.comb_path(comb);
+        if members.is_empty() {
+            return None;
+        }
         let pieces: Vec<&fieldform_scene::Curve> = members.iter().map(|id| self.doc.curve(*id)).collect::<Option<_>>()?;
         let reading =
             fieldform_scene::read_comb_path(&pieces, closed, comb.scale.max(0.0), comb.teeth_drawn(), comb.flip);
         Some((reading, members, opened))
     }
 
-    /// The scale a fit gives the comb over everything it reads, or `None` with a curve gone.
+    /// The scale a fit gives the comb over everything it reads, or `None` with that gone.
     fn fit_for(&mut self, comb: &CurvatureComb) -> Option<f64> {
+        if let Some(input) = comb.section {
+            let runs = self.outline_runs(input, comb.teeth_drawn()).ok()?;
+            return (!runs.is_empty()).then(|| fieldform_scene::fitted_scale_outline(&runs));
+        }
         let (members, _, _) = self.comb_path(comb);
+        if members.is_empty() {
+            return None;
+        }
         let pieces: Vec<&fieldform_scene::Curve> = members.iter().map(|id| self.doc.curve(*id)).collect::<Option<_>>()?;
         Some(fieldform_scene::fitted_scale_path(&pieces, comb.teeth_drawn()))
     }
 
-    /// What its row says it reads: the profile's label, or the curve's name.
+    /// What its row says it reads: the profile's label, the curve's name, or the section and body.
     fn comb_reads(&mut self, comb: &CurvatureComb) -> String {
+        if let Some(input) = comb.section {
+            let section = self
+                .doc
+                .sections
+                .iter()
+                .find(|c| c.id == input.section)
+                .map(|c| c.title())
+                .unwrap_or_else(|| "missing section".to_string());
+            return format!("{section} on {}", self.body_label(input.body));
+        }
+        let Some(curve) = comb.curve else { return "nothing".to_string() };
         if comb.whole_loop {
             self.refresh_profiles();
-            if let Some(key) = self.curve_ui.profiles.key_of(comb.curve) {
+            if let Some(key) = self.curve_ui.profiles.key_of(curve) {
                 return self.profile_label(key);
             }
         }
-        self.doc.curve(comb.curve).map(|k| k.name.clone()).unwrap_or_else(|| "missing".to_string())
+        self.doc.curve(curve).map(|k| k.name.clone()).unwrap_or_else(|| "missing".to_string())
+    }
+
+    /// Why a comb on a section draws nothing now, or `None` where it draws.
+    pub(crate) fn section_comb_trouble(&mut self, comb: &CurvatureComb) -> Option<String> {
+        let input = comb.section?;
+        match self.outline_runs(input, comb.teeth_drawn()) {
+            Err(why) => Some(why),
+            Ok(runs) if runs.is_empty() => Some("The section's plane misses its body, so there is no outline to read.".to_string()),
+            Ok(_) if !self.drawn_bodies().contains(&input.body) => Some("Its body is hidden, so its comb is too.".to_string()),
+            Ok(_) => None,
+        }
     }
 
     /// Every comb the viewport should draw now, read from its curves: the active part's, shown,
     /// on curves that are there and not all hidden.
     pub(crate) fn comb_readings(&mut self) -> Vec<(CombId, CombReading)> {
-        let fresh = self
-            .comb_runs
-            .drawn
-            .as_ref()
-            .is_some_and(|(revision, combs, _)| *revision == self.curve_ui.revision && *combs == self.doc.combs);
+        let fresh = self.comb_runs.drawn.as_ref().is_some_and(|(revision, moves, combs, _)| {
+            *revision == self.curve_ui.revision && *moves == self.document_moves && *combs == self.doc.combs
+        });
         if !fresh {
             let combs = self.doc.combs.clone();
             let mut readings = Vec::new();
@@ -311,16 +513,21 @@ impl App {
                 }
             }
             // The revision as it stands after the profiles were refreshed for the reading.
-            self.comb_runs.drawn = Some((self.curve_ui.revision, combs, readings));
+            self.comb_runs.drawn = Some((self.curve_ui.revision, self.document_moves, combs, readings));
         }
-        let Some((_, _, readings)) = &self.comb_runs.drawn else { return Vec::new() };
+        let drawn = self.drawn_bodies();
+        let Some((_, _, _, readings)) = &self.comb_runs.drawn else { return Vec::new() };
         readings
             .iter()
             .filter(|(id, members, _)| {
                 self.comb(*id).is_some_and(|c| {
                     c.part == self.active_part
                         && !c.hidden
-                        && !members.iter().all(|m| self.curve_ui.hidden.contains(m))
+                        // A curve comb hides with its curves, a section comb with its body.
+                        && match c.section {
+                            Some(input) => drawn.contains(&input.body),
+                            None => !members.iter().all(|m| self.curve_ui.hidden.contains(m)),
+                        }
                 })
             })
             .map(|(id, _, reading)| (*id, reading.clone()))
@@ -339,14 +546,37 @@ impl App {
             .iter()
             .map(|m| self.doc.curve(*m).map(|k| k.name.clone()).unwrap_or_default())
             .collect();
-        // The dropdown's choices: every profile, then every curve.
+        // The dropdown's choices: every profile, then every curve, then every section's outline on
+        // every body drawn.
         self.refresh_profiles();
-        let mut choices: Vec<(String, fieldform_scene::CurveId, bool)> =
-            self.curve_ui.profiles.keys().into_iter().map(|key| (self.profile_label(key), key, true)).collect();
-        let mut curves: Vec<(String, fieldform_scene::CurveId, bool)> =
-            self.doc.curves.values().map(|k| (k.name.clone(), k.id, false)).collect();
+        let mut choices: Vec<(String, CombInput)> = self
+            .curve_ui
+            .profiles
+            .keys()
+            .into_iter()
+            .map(|key| (self.profile_label(key), CombInput::Curve(key, true)))
+            .collect();
+        let mut curves: Vec<(String, CombInput)> =
+            self.doc.curves.values().map(|k| (k.name.clone(), CombInput::Curve(k.id, false))).collect();
         curves.sort_by(|a, b| a.0.cmp(&b.0));
         choices.extend(curves);
+        let bodies = self.drawn_bodies();
+        let cuts: Vec<(fieldform_scene::SectionCutId, String)> = self
+            .doc
+            .sections
+            .iter()
+            .filter(|c| c.part == self.active_part)
+            .map(|c| (c.id, c.title()))
+            .collect();
+        for (section, title) in cuts {
+            for body in &bodies {
+                choices.push((
+                    format!("{title} on {}", self.body_label(*body)),
+                    CombInput::Section(CombSection { section, body: *body }),
+                ));
+            }
+        }
+        let trouble = self.section_comb_trouble(&before);
         let mut fit = false;
         let mut eye_clicked = false;
 
@@ -359,7 +589,8 @@ impl App {
         state
             .show_header(ui, |ui| {
                 // Hidden curves hide the comb too, and the eye says so rather than offering to
-                // show what cannot be shown.
+                // show what cannot be shown. A section's comb hides with its body, which its
+                // row's warning says.
                 let curve_hidden = !members.is_empty() && members.iter().all(|m| self.curve_ui.hidden.contains(m));
                 let showing = !before.hidden && !curve_hidden;
                 let icon = egui::RichText::new("\u{1f441}").color(if showing {
@@ -389,17 +620,30 @@ impl App {
                 ui.horizontal(|ui| {
                     row_label(ui, "Reads:");
                     egui::ComboBox::from_id_salt(("comb curve", id.raw())).selected_text(reads.clone()).show_ui(ui, |ui| {
-                        for (name, curve, whole) in &choices {
-                            let on = c.curve == *curve && c.whole_loop == *whole;
+                        for (name, input) in &choices {
+                            let on = match input {
+                                CombInput::Curve(curve, whole) => c.curve == Some(*curve) && c.whole_loop == *whole,
+                                CombInput::Section(section) => c.section == Some(*section),
+                            };
                             if ui.selectable_label(on, name).clicked() {
-                                c.curve = *curve;
-                                c.whole_loop = *whole;
+                                match *input {
+                                    CombInput::Curve(curve, whole) => {
+                                        c.curve = Some(curve);
+                                        c.whole_loop = whole;
+                                        c.section = None;
+                                    }
+                                    CombInput::Section(section) => {
+                                        c.curve = None;
+                                        c.whole_loop = false;
+                                        c.section = Some(section);
+                                    }
+                                }
                             }
                         }
                     });
                 })
                 .response
-                .on_hover_text("A curve, or a whole profile -- a closed loop, or open curves held at their joins -- read as one. Choosing another keeps the scale, so two can be compared at one.");
+                .on_hover_text("A curve, a whole profile -- a closed loop, or open curves held at their joins -- read as one, or the outline a section cuts from a body. Choosing another keeps the scale, so two can be compared at one.");
                 ui.horizontal(|ui| {
                     row_label(ui, "Scale:");
                     // No range on the widget: a range rewrites the value every frame and reports
@@ -425,14 +669,56 @@ impl App {
                         .on_hover_text("Teeth toward the centre of curvature instead of away from it.");
                 })
                 .response
-                .on_hover_text("Samples along each curve, both ends included.");
+                .on_hover_text("Samples along each curve, both ends included; round each loop of a section's outline, at even steps.");
+                if let Some(why) = &trouble {
+                    ui.label(egui::RichText::new(format!("!! {why}")).small().color(ui.visuals().warn_fg_color));
+                }
                 match &now {
+                    None if trouble.is_some() => {}
                     None => {
                         ui.label(
                             egui::RichText::new("!! A curve it reads is gone: choose another to read.")
                                 .small()
                                 .color(ui.visuals().warn_fg_color),
                         );
+                    }
+                    Some((reading, _, _)) if before.section.is_some() => {
+                        let line = match reading.max {
+                            Some(m) if m.curvature > 0.0 => format!(
+                                "Max curvature {} /mm (radius {} mm)",
+                                shown_number(m.curvature),
+                                shown_number(1.0 / m.curvature)
+                            ),
+                            Some(_) => "Max curvature 0: straight throughout".to_string(),
+                            None => "No tooth to read".to_string(),
+                        };
+                        ui.label(egui::RichText::new(line).small().weak());
+                        if reading.skipped > 0 {
+                            ui.label(
+                                egui::RichText::new(format!("{} samples on a crease: no curvature there", reading.skipped))
+                                    .small()
+                                    .weak(),
+                            )
+                            .on_hover_text("Where two faces meet at an angle the outline has a corner, and a corner has no curvature to draw.");
+                        }
+                        // Each turn the teeth cannot account for, as numbers: a corner, or a bend
+                        // tighter than the teeth are spaced -- more teeth tell the two apart.
+                        for (n, joint) in reading.joints.iter().enumerate().take(12) {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Sharp turn {}: {}°, curvature step {} /mm",
+                                    n + 1,
+                                    shown_number(joint.angle_degrees),
+                                    shown_number(joint.curvature_step)
+                                ))
+                                .small()
+                                .weak(),
+                            )
+                            .on_hover_text("The outline turns here by more than the curvature either side accounts for: a corner, or a bend tighter than the teeth are spaced. More teeth tell the two apart.");
+                        }
+                        if reading.joints.len() > 12 {
+                            ui.label(egui::RichText::new(format!("and {} more", reading.joints.len() - 12)).small().weak());
+                        }
                     }
                     Some((reading, _, opened)) => {
                         if *opened {
@@ -447,7 +733,7 @@ impl App {
                         }
                         let line = match reading.max {
                             Some(m) if m.curvature > 0.0 => {
-                                let on = self.doc.curve(m.curve).map(|k| k.name.clone()).unwrap_or_default();
+                                let on = m.curve.and_then(|id| self.doc.curve(id)).map(|k| k.name.clone()).unwrap_or_default();
                                 format!(
                                     "Max curvature {} /mm (radius {} mm) on {on} at t = {:.3}",
                                     shown_number(m.curvature),
@@ -488,9 +774,7 @@ impl App {
             });
 
         if eye_clicked {
-            let hide = !before.hidden;
-            self.echo_line(format!("comb block={} hidden={hide}", quoted(before.title())));
-            self.edit_comb(id, false, |k| k.hidden = hide);
+            self.toggle_comb_eye(id);
         }
         if c != before && self.comb(id).is_some() {
             let combs = self.doc.combs.iter().map(|x| if x.id == id { c.clone() } else { x.clone() }).collect();
@@ -499,6 +783,15 @@ impl App {
         if fit {
             self.fit_comb(id);
         }
+    }
+
+    /// A comb's eye turned over, as one undo step, with the line it is the same as: its row's eye
+    /// and its node's in the graph both come here.
+    pub(crate) fn toggle_comb_eye(&mut self, id: CombId) {
+        let Some(comb) = self.comb(id).cloned() else { return };
+        let hide = !comb.hidden;
+        self.echo_line(format!("comb block={} hidden={hide}", quoted(comb.title())));
+        self.edit_comb(id, false, |k| k.hidden = hide);
     }
 
     /// Deletes a comb, undoably. Its curve is not touched.
@@ -522,7 +815,12 @@ impl App {
 
     /// The curve a comb reads, for the viewport to highlight while the comb is selected.
     pub(crate) fn comb_curve(&self, id: CombId) -> Option<fieldform_scene::CurveId> {
-        self.comb(id).map(|c| c.curve)
+        self.comb(id).and_then(|c| c.curve)
+    }
+
+    /// The body a comb on a section reads, for its row to sit under.
+    pub(crate) fn comb_body(&self, id: CombId) -> Option<NodeId> {
+        self.comb(id).and_then(|c| c.section).map(|s| s.body)
     }
 }
 

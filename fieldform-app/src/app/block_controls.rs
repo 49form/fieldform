@@ -148,7 +148,7 @@ impl App {
     }
 
     /// Makes a blend's radius vary through space, driven by a ramp off a plane
-    /// (`round-chamfer-spec.md` §9.1).
+    /// (the round chamfer spec §9.1).
     ///
     /// The offset's reasoning, for the offset's reason: a plane facing +Z at the bottom of what
     /// the blend reaches, its range running to the top, so the first result is a fillet that
@@ -446,7 +446,7 @@ impl App {
         }
         // **The ramp stays.** It used to be swept away here along with the field it read,
         // because a ramp was not in the block list and one left behind was invisible and
-        // permanent. `ramp-decision.md` §7.2 ends that premise: a ramp is a placeable block
+        // permanent. The ramp decision note §7.2 ends that premise: a ramp is a placeable block
         // with a row of its own, and a placed one that drives nothing is a legal state rather
         // than litter. Deleting a visible block as a side effect of a toggle is the destructive
         // behaviour the delete cascade was already changed to stop doing, and it would throw
@@ -489,7 +489,7 @@ impl App {
         // prompt. A point, a plane, a pipe and a curve are all answers to the same question.
         // `.source()`, because the row already has somewhere to put the hole: "nothing yet"
         // is an entry rather than an absence, which a ramp's input has needed since
-        // `ramp-decision.md` §7.2 and every other slot now needs too.
+        // the ramp decision note §7.2 and every other slot now needs too.
         self.pick_field_to_read(ui, ramp, input.source());
         ui.label(
             egui::RichText::new(
@@ -638,7 +638,7 @@ impl App {
         // closing it again -- four actions for a label that was already on screen above.
         // Double-clicking the row does it in place; see `list_row`.
         //
-        // A name is a label (`block-ownership-spec.md` §6). Making a block a variable — a row of
+        // A name is a label (the block ownership spec §6). Making a block a variable — a row of
         // its own that other blocks refer to rather than own — is the V on the row and the
         // Variable checkbox in the row's own menu, and those are the places it is written.
         ui.separator();
@@ -810,7 +810,7 @@ impl App {
         let mut chosen = spine;
         let offered = self.curve_choices(&curves);
         // The one curve row every block has: the path may be emptied as the section may, and the
-        // spine itself is drawn under the row that names it (`notebook-spec.md` §7.1, §17).
+        // spine itself is drawn under the row that names it (the notebook spec §7.1, §17).
         self.curve_slot_row(ui, "Spine:", (id, "sweep_spine"), &mut chosen, &offered, "missing");
         // **The cost, said where the curve is chosen.** A sweep divides its value by
         // `1 / (1 - k r)` to stay a lower bound, and the tracer takes that many times
@@ -821,13 +821,13 @@ impl App {
         // here -- the same rule as the fillet's "approximate": the number is stated
         // where it is entered.
         //
-        // **Not where the section reads in its tube** (`sweep-spec.md` §4): a square section
+        // **Not where the section reads in its tube** (the sweep spec §4): a square section
         // under the plain law, round a path in one plane, reads its walls truly however the
         // path bends, so there is no factor to state and no crawl to explain.
         // Nothing to state while the sweep waits for its path: there is no bend to read short on.
         let (stretch, in_its_tube) = match chosen.source() {
             Some(path) => (
-                fieldform_field::sweep_stretch(&self.doc, &new_outline, path, &law),
+                fieldform_field::sweep_stretch(&self.doc, &new_outline, path, &section, &law),
                 fieldform_field::sweep_reads_true(&self.doc, &new_outline, path, &section, &law),
             ),
             None => (1.0, true),
@@ -1325,7 +1325,7 @@ impl App {
         ui.separator();
         // The same frame editor every aimable block gets (D9): the origin is where the first
         // turn starts and the axis is the one it winds about.
-        let new_frame = self.frame_controls(ui, id, "Axis:", frame.clone(), None);
+        let new_frame = self.frame_controls(ui, id, "Axis:", frame, None);
         ui.separator();
         let (new_diameter, _) = self.parametric_field(
             ui,
@@ -1470,7 +1470,7 @@ impl App {
              tapped hole, with a clearance for the fit.",
         );
         ui.separator();
-        let new_frame = self.frame_controls(ui, id, "Axis:", frame.clone(), None);
+        let new_frame = self.frame_controls(ui, id, "Axis:", frame, None);
         ui.separator();
         let (mut new_major, mut new_pitch, mut new_designation) = (major, pitch, designation.clone());
         ui.horizontal(|ui| {
@@ -2057,7 +2057,7 @@ impl App {
         let picked = self.pick_input(ui, id, input);
         // The same frame editor every other aimable block gets (D9): its origin is the point the
         // stretch happens about and its axis is where the third factor runs.
-        let new_frame = self.frame_controls(ui, id, "Along:", frame.clone(), None);
+        let new_frame = self.frame_controls(ui, id, "Along:", frame, None);
         ui.separator();
 
         let mut uniform = fieldform_scene::uniform_factor(&factors).is_some();
@@ -2178,14 +2178,13 @@ impl App {
         let driver = distance.driver();
         ui.horizontal(|ui| {
             row_label(ui, "Distance:");
-            if ui.add(mode_button(driver.is_none(), "One number")).clicked() {
-                if let Some(ramp) = driver {
+            if ui.add(mode_button(driver.is_none(), "One number")).clicked()
+                && let Some(ramp) = driver {
                     // The ramp goes with the switch back, and so does whatever it was
                     // reading — otherwise a body that was only ever a driver reappears
                     // in the viewport as soon as nothing consumes it.
                     self.drop_driver(id, ramp);
                 }
-            }
             if ui.add(mode_button(driver.is_some(), "Ramp")).clicked()
                 && driver.is_none()
             {
@@ -2367,11 +2366,11 @@ impl App {
         let mut chosen = curve;
         let offered = self.curve_choices(&curves);
         // The one curve row every block has, with the curve itself drawn under it
-        // (`notebook-spec.md` §7.1, §17).
+        // (the notebook spec §7.1, §17).
         self.curve_slot_row(ui, "Curve:", (id, "pipe_curve"), &mut chosen, &offered, "missing");
         // **The same switch an offset's distance has**, because it is the same
         // question: one number, or a number that varies through space. Backlog item 2,
-        // and the third socket `ramp-decision.md` said each further consumer would have
+        // and the third socket the ramp decision note said each further consumer would have
         // to earn its own bound for -- which a pipe does, since a varying radius is its
         // own spine offset by that radius and costs the offset's `1 + L`.
         let driver = radius.driver();

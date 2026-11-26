@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
 //! The echo: every GUI action written into the console as the line that reproduces it
-//! (`interaction-spec.md` §6).
+//! (the interaction spec §6).
 
 use crate::*;
 
@@ -104,6 +104,47 @@ impl App {
     /// `set Sphere_0.radius=12 Sphere_0.centre=0,0,10`: a block's own keys, by the words its
     /// create verb reads (`block_edit`), as one edit. What the echo writes for an edit, and what a
     /// person types to make one.
+    /// `node` with the keys a line gives it read as its verb reads them, names looked up in
+    /// this document: the one reading behind `set` and a create verb that takes more keys than
+    /// its own arm reads.
+    pub(crate) fn node_with_keys(&self, node: Node, args: &Args) -> Result<Node, String> {
+        let lookup = |t: &str| self.lookup(t);
+        let curve = |t: &str| self.curve_named(t);
+        let profile = |t: &str| {
+            self.curve_named(t).or_else(|| {
+                self.curve_ui.profiles.keys().into_iter().find(|key| self.profile_label(*key).eq_ignore_ascii_case(t.trim()))
+            })
+        };
+        let inside = |n: &Node, c: CurveId| self.inside_of(n, c);
+        let offered = |c: &LatticeCell| fieldform_field::CellKind::from(*c).supported_bandings();
+        let seed = |b: Banding| seeded_phase(b, DEFAULT_BODY_MM * 0.02);
+        let surface = |t: &str| self.surface_named(t);
+        let cx = block_edit::Context {
+            lookup: &lookup,
+            curve: &curve,
+            profile: &profile,
+            inside: &inside,
+            offered: &offered,
+            seed: &seed,
+            surface: &surface,
+        };
+        block_edit::node_with_keys(node, args, &cx)
+    }
+
+    /// The surface to follow that a line names, by the name its row shows.
+    pub(crate) fn surface_named(&self, name: &str) -> Option<fieldform_scene::QuadMeshId> {
+        let name = name.trim();
+        let mut named: Vec<_> = self
+            .doc
+            .surface_names
+            .iter()
+            .filter(|(id, n)| n.eq_ignore_ascii_case(name) && self.doc.quad_meshes.contains_key(id))
+            .map(|(id, _)| *id)
+            .collect();
+        named.sort_by_key(|id| id.raw());
+        named.first().copied()
+    }
+
     pub(crate) fn set_block_keys(&mut self, id: NodeId, args: &Args) -> Result<(), String> {
         // A point on a surface takes its record's keys. A Fixed one's position is its own again.
         if let Some(record) = self.doc.surface_points.get(&id).copied()
@@ -113,27 +154,7 @@ impl App {
         }
         self.refresh_profiles();
         let node = self.part_graph().node(id).cloned().ok_or("that block is gone")?;
-        let edited = {
-            let lookup = |t: &str| self.lookup(t);
-            let curve = |t: &str| self.curve_named(t);
-            let profile = |t: &str| {
-                self.curve_named(t).or_else(|| {
-                    self.curve_ui.profiles.keys().into_iter().find(|key| self.profile_label(*key).eq_ignore_ascii_case(t.trim()))
-                })
-            };
-            let inside = |n: &Node, c: CurveId| self.inside_of(n, c);
-            let offered = |c: &LatticeCell| fieldform_field::CellKind::from(*c).supported_bandings();
-            let seed = |b: Banding| seeded_phase(b, DEFAULT_BODY_MM * 0.02);
-            let cx = block_edit::Context {
-                lookup: &lookup,
-                curve: &curve,
-                profile: &profile,
-                inside: &inside,
-                offered: &offered,
-                seed: &seed,
-            };
-            block_edit::node_with_keys(node, args, &cx)?
-        };
+        let edited = self.node_with_keys(node, args)?;
         // **A number that breaks a part that built is refused by name, here.** The panel lets a
         // value through and says why the part will not build on the line above its blocks; a
         // typed line has nowhere to say it but its own answer, and `replace_node` gates only an

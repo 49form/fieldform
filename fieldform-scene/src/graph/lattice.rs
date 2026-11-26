@@ -20,8 +20,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LatticeCell {
+    /// The gyroid, `sin x cos y + sin y cos z + sin z cos x = 0` at unit frequency.
     Gyroid,
+    /// The primitive surface, `cos x + cos y + cos z = 0`: a cubic grid of necked tubes.
     SchwarzP,
+    /// The diamond surface: two interwoven labyrinths, each bonded tetrahedrally.
     SchwarzD,
     /// Schoen I-WP. Thicker nodes than the gyroid, and the one people reach for when a lattice
     /// has to take load in every direction rather than look even.
@@ -46,7 +49,7 @@ pub enum LatticeCell {
     Octet,
     /// Diamond cubic: every site bonded tetrahedrally to four others. The only cell here with no
     /// mirror symmetry about the cell's own mid-planes, which costs it four times the shader
-    /// work of the others — see `beam-lattice-spec.md` §4.
+    /// work of the others — see the beam lattice spec §4.
     Diamond,
     /// A hexagonal honeycomb: a planar tiling carried straight through the map's third axis, for
     /// coring and stiffening a panel rather than filling a volume. Backlog item 49.
@@ -59,7 +62,7 @@ pub enum LatticeCell {
     /// thickness typed is the thickness built -- exact, like a beam's radius.
     Honeycomb,
     /// A foam: the walls between the Voronoi cells of a jittered grid of seeds.
-    /// `voronoi-lattice-spec.md`, Track A.
+    /// The voronoi lattice spec, Track A.
     ///
     /// **The first cells that carry numbers of their own**, which is why they are the first
     /// variants with fields. `jitter` runs nought to one: at nought the seeds sit at cell
@@ -72,9 +75,22 @@ pub enum LatticeCell {
     /// for the shader, and a lower bound rather than a distance, so its walls come out
     /// somewhat thicker than typed and a fillet against it is marked approximate. Another CAD
     /// package's own Voronoi is the explicit kind, which is Track B.
-    VoronoiFoam { jitter: ParamRef, seed: u64 },
+    VoronoiFoam {
+        /// How far each seed may stray from its cell's centre, nought to one: at nought a grid
+        /// of boxes, at one anywhere within its own cell.
+        jitter: ParamRef,
+        /// What the seed grid's arrangement is drawn from. Stored rather than a parameter, so
+        /// the arrangement is a function of what is saved.
+        seed: u64,
+    },
     /// Beams along the edges where three of those same cells meet.
-    VoronoiBeam { jitter: ParamRef, seed: u64 },
+    VoronoiBeam {
+        /// How far each seed may stray from its cell's centre, nought to one, as for
+        /// [`LatticeCell::VoronoiFoam`].
+        jitter: ParamRef,
+        /// What the seed grid's arrangement is drawn from, as for [`LatticeCell::VoronoiFoam`].
+        seed: u64,
+    },
 }
 
 impl LatticeCell {
@@ -109,6 +125,8 @@ impl LatticeCell {
         LatticeCell::VoronoiFoam { jitter: ParamRef::Literal(0.75), seed }
     }
 
+    /// The edge beams of a foam of this seed, three quarters jittered for the same reason as
+    /// [`Self::voronoi_foam`].
     pub fn voronoi_beam(seed: u64) -> Self {
         LatticeCell::VoronoiBeam { jitter: ParamRef::Literal(0.75), seed }
     }
@@ -130,6 +148,7 @@ impl LatticeCell {
         }
     }
 
+    /// The jitter, to change it, for the two cells that have one; `None` for every other cell.
     pub fn jitter_mut(&mut self) -> Option<&mut ParamRef> {
         match self {
             LatticeCell::VoronoiFoam { jitter, .. } | LatticeCell::VoronoiBeam { jitter, .. } => {
@@ -139,6 +158,7 @@ impl LatticeCell {
         }
     }
 
+    /// The stored seed, for the two cells that have one; `None` for every other cell.
     pub fn seed(&self) -> Option<u64> {
         match self {
             LatticeCell::VoronoiFoam { seed, .. } | LatticeCell::VoronoiBeam { seed, .. } => {
@@ -148,6 +168,7 @@ impl LatticeCell {
         }
     }
 
+    /// The seed, to change it, for the two cells that have one; `None` for every other cell.
     pub fn seed_mut(&mut self) -> Option<&mut u64> {
         match self {
             LatticeCell::VoronoiFoam { seed, .. } | LatticeCell::VoronoiBeam { seed, .. } => {
@@ -220,7 +241,9 @@ impl LatticeCell {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Banding {
+    /// The surface given thickness: a wall between the two labyrinths.
     Sheet,
+    /// One of the two labyrinths, filled.
     Solid,
     /// Material within a radius of a wireframe — a beam cell, which has no two sides to wall
     /// and no labyrinth to fill, so neither of the others describes it.
@@ -239,6 +262,7 @@ pub enum Banding {
 /// conversion between 2 mm and 40%.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum LatticePhase {
+    /// A wall about the cell's surface, sized by its thickness in millimetres.
     Sheet {
         /// Nominal wall thickness. Nominal because the conversion from millimetres to an
         /// isovalue goes through an average gradient — see `TpmsKind::surface_gradient`.
@@ -257,6 +281,8 @@ pub enum LatticePhase {
         /// is not written to a file at all; [`LatticePhase::sheet`] builds one.
         offset: ParamRef,
     },
+    /// One of the cell's two labyrinths filled, sized by the fraction of each cell that is
+    /// material.
     Solid {
         /// Fraction of each cell that is material, `0..=1`. Approximate: it is read through a
         /// measured per-cell table, and `TpmsKind::isovalue_for_density` carries what that
@@ -265,6 +291,7 @@ pub enum LatticePhase {
         /// `TpmsKind::solid_density_built` is what each typed number actually fills.
         density: ParamRef,
     },
+    /// Material within a radius of a beam cell's wireframe, sized by that radius.
     Strut {
         /// Radius of the beams, in millimetres — **not** a diameter, which is the other
         /// defensible reading and a factor of two away.
@@ -315,6 +342,7 @@ impl LatticePhase {
         }
     }
 
+    /// The one number, whichever it is, to change it.
     pub fn param_mut(&mut self) -> &mut ParamRef {
         match self {
             LatticePhase::Sheet { thickness, .. } => thickness,

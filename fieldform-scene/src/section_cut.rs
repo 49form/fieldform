@@ -24,6 +24,7 @@ use crate::{Place, Turn};
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SectionCut {
+    /// Its stable identity in the document.
     pub id: SectionCutId,
     /// Its number, in the order made: "Section 3" stays Section 3 when Section 1 is removed.
     pub number: u32,

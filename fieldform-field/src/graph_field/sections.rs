@@ -74,7 +74,7 @@ pub fn extrude_section(
 /// document rather than of a tessellation, so it does not move with how finely the loop is
 /// sampled (`loop_plane` walks the loop twice to hold the centroid still); and it is the
 /// natural pivot for a taper, which scales the section about the point on the path
-/// (`sweep-v2-spec.md` §2).
+/// (the sweep v2 spec §2).
 pub fn sweep_outline_section(
     document: &Document,
     outline: &fieldform_scene::Outline,
@@ -103,7 +103,7 @@ pub(crate) fn spine_start(document: &Document, spine: fieldform_scene::CurveId) 
 /// Where a section lies, for an extrude and for a sweep alike: walked from the curve the
 /// outline names, leaving `ignore` out, and laid in its own plane — or, for a straight line,
 /// the plane squared to `toward`.
-fn section_in_its_plane(
+pub(crate) fn section_in_its_plane(
     document: &Document,
     outline: &fieldform_scene::Outline,
     ignore: Option<fieldform_scene::CurveId>,

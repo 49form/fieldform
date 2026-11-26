@@ -2,7 +2,7 @@
 // Copyright (c) 2026 49form
 //! What the draft tier would save by not compiling the two marches it never runs.
 //!
-//! **The prize, measured before the mechanism is built.** `union-compile-8fa06b7.md` found that
+//! **The prize, measured before the mechanism is built.** the union compile note found that
 //! `march` reads the field at five places and `field_normal` once, so every operand of a
 //! composition is written into one entry point six times over, and that the driver's compile is a
 //! power of about 2 to 2.5 in the result. Two of those six are the occlusion's five samples and the
@@ -49,7 +49,7 @@
 //! eight-pipe row first read 25.1 ms against 18.6 — 22%, where the two arms must be identical
 //! because the draft never takes the branch that was removed. Re-run, the same arm read 19.3, so
 //! the 25.1 was a slow first touch and not an effect: this machine has shown that scatter before
-//! (`union-compile-8fa06b7.md` records a 2× swing on an unchanged row). Had it reproduced, the
+//! (the union compile note records a 2× swing on an unchanged row). Had it reproduced, the
 //! reading to make would have been register pressure — two fewer copies live in `march` is better
 //! occupancy — and that would have been a second, separate finding rather than a fault. It did not
 //! reproduce, so the honest statement is the plain one: **the draft frame is unchanged, and only

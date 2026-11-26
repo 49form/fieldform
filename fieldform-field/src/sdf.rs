@@ -5,7 +5,7 @@
 //! One type, two ways in. The machinery here was written for a cage and turned out never to
 //! have been about cages: it wants positions, triangles and a normal per vertex, and where
 //! those came from is not its business. [`MeshField::from_cage`] tessellates a limit surface
-//! into them; [`MeshField::from_mesh`] takes them from a file. `import.md` called this "the
+//! into them; [`MeshField::from_mesh`] takes them from a file. The import note called this "the
 //! wall" and estimated a new leaf; the leaf was already here behind a cage-shaped door.
 
 use crate::bvh::Bvh;
@@ -16,6 +16,7 @@ use std::collections::HashMap;
 /// Result of a closest-point query.
 #[derive(Copy, Clone, Debug)]
 pub struct ClosestPoint {
+    /// The nearest point on the triangulated surface, millimetres.
     pub point: Point3<f64>,
     /// Signed distance: negative inside the surface, positive outside.
     pub signed_distance: f64,
@@ -121,7 +122,12 @@ pub enum MeshError {
     BadIndex(u32),
     /// An edge shared by other than exactly two triangles, so the mesh is not a closed
     /// surface and has no inside for a sign to refer to.
-    NotClosed { edge: (u32, u32), uses: usize },
+    NotClosed {
+        /// The offending edge's two vertex indices.
+        edge: (u32, u32),
+        /// How many triangles use it: one is a tear, three or more is a fin.
+        uses: usize,
+    },
 }
 
 impl std::fmt::Display for MeshError {
@@ -171,7 +177,7 @@ impl MeshField {
 
     /// Builds the field from an arbitrary closed triangle mesh — an import, rather than a cage.
     ///
-    /// The door `import.md` said had to exist before a STEP, STL or triangulated OBJ importer
+    /// The door the import note said had to exist before a STEP, STL or triangulated OBJ importer
     /// had anywhere to put its result. A `Cage` refuses anything that is not closed, manifold
     /// and all-quad, which is right for scaffolding a limit surface and wrong for finished
     /// geometry that is only ever going to be referenced, cut against or blended with.
@@ -564,6 +570,7 @@ fn edge_key(a: u32, b: u32) -> (u32, u32) {
 
 /// Barycentric weights of `p` with respect to triangle `abc`. Assumes `p` already lies in the
 /// triangle's plane (true of every point [`closest_point_on_triangle`] returns as a face hit).
+#[inline]
 fn barycentric(p: Point3<f64>, a: Point3<f64>, b: Point3<f64>, c: Point3<f64>) -> (f64, f64, f64) {
     let v0 = b - a;
     let v1 = c - a;
@@ -586,6 +593,7 @@ fn barycentric(p: Point3<f64>, a: Point3<f64>, b: Point3<f64>, c: Point3<f64>) -
 ///
 /// The standard Voronoi-region method (Ericson, *Real-Time Collision Detection*): check the
 /// regions outside each vertex and edge in turn, and fall through to the face interior.
+#[inline]
 pub(crate) fn closest_point_on_triangle(
     p: Point3<f64>,
     a: Point3<f64>,

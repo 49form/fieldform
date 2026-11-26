@@ -21,21 +21,38 @@ use nalgebra::{Point3, Vector3};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Check {
     // Red.
+    /// The mesh has a boundary; the fault marks every rim edge.
     Open,
+    /// An edge shorter than the red length threshold, a millionth of the bounding-box diagonal.
     ZeroLengthEdge,
+    /// A face whose area is under the square of the red length threshold.
     CollapsedFace,
+    /// Two vertices that share no edge and sit within the red length threshold of each other.
     CoincidentVertices,
+    /// The limit surface passes through itself; the fault marks the faces where it crosses, as
+    /// the check that ran it reported them.
     SelfIntersection,
     // Amber.
+    /// An interior vertex of at least [`Thresholds::star_valence`] faces, or of any valence but
+    /// four when every extraordinary vertex is asked for. The measure is its valence.
     StarPoint,
+    /// An interior vertex of only two faces, as a diagonal cut makes. Always shown.
     TwoFacePoint,
+    /// An edge shorter than [`Thresholds::short_edge`] median edges.
     ShortEdge,
+    /// Two vertices, joined or not, nearer than [`Thresholds::near_coincident`] median edges.
     NearCoincidentVertices,
+    /// Two faces across an edge whose normals differ by more than [`Thresholds::fold_degrees`].
+    /// The measure is the worst angle, in degrees.
     FoldedFace,
+    /// A quad whose two triangles, split on either diagonal, have normals more than
+    /// [`Thresholds::twist_degrees`] apart.
     TwistedFace,
 }
 
 impl Check {
+    /// Whether the check is red -- the mesh is not a solid and the cage is withheld -- rather
+    /// than amber, a warning about the surface.
     pub fn is_red(self) -> bool {
         matches!(
             self,
@@ -68,9 +85,14 @@ impl Check {
 /// One thing found, and where to show it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fault {
+    /// The check that found it. One fault carries every offender of its check, except a star
+    /// point, which is one fault a vertex so each can say its valence.
     pub check: Check,
+    /// The vertices to mark; empty for a check that marks edges or faces.
     pub vertices: Vec<VertexId>,
+    /// The edges to mark, each as the pair of vertices it joins.
     pub edges: Vec<(VertexId, VertexId)>,
+    /// The faces to mark.
     pub faces: Vec<FaceId>,
     /// A number worth saying beside it -- the valence of a star point, the angle of a fold.
     pub measure: Option<f64>,

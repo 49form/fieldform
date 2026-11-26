@@ -18,7 +18,7 @@
 //!   which was previously asserted to exist and never quantified.
 //!
 //! Extends the methodology `gyroid_spike.rs` used for one kind to all three, which is what
-//! `tpms-infill-spec.md` §5.2 asks for.
+//! the TPMS infill spec §5.2 asks for.
 //!
 //! **Three fill tables follow, for item 94's property readout** (and, for the sheet, as item 87's
 //! material-fraction column), each pasted back into `lattice/tpms.rs` with the bound printed here:

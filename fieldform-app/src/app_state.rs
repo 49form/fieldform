@@ -11,7 +11,7 @@ pub(crate) struct ToolState {
     pub(crate) session: Option<app::sessions::Session>,
     pub(crate) last_values: std::collections::HashMap<&'static str, Args>,
     /// The command palette while it is open, and the commands run lately, most recent first,
-    /// which it ranks by (`interaction-spec.md` §5).
+    /// which it ranks by (the interaction spec §5).
     pub(crate) palette: Option<app::palette_ui::PaletteState>,
     pub(crate) recent: Vec<&'static str>,
     /// The marking menu while it is open (§7), and the last command kept or run, which Shift+R
@@ -95,6 +95,11 @@ pub(crate) struct SaveState {
     pub(crate) autosaved_revision: u64,
     /// When the autosave was last written, or the application started. See [`App::autosave`].
     pub(crate) autosaved_at: std::time::Instant,
+    /// The document's large entries as they were last compressed, so that a save and a recovery
+    /// copy compress only what has changed. Without it every one of them compressed every
+    /// imported mesh again -- a second and a half for a million triangles, on this thread, as
+    /// often as once a minute. One for both, because both write the same meshes.
+    pub(crate) compressed: fieldform_io::Compressed,
 }
 
 /// Readings of the document kept until it next moves, so that no view walks the graph every frame.
@@ -129,7 +134,7 @@ pub(crate) struct CheckState {
 /// The console: what is being typed, what came back, the file it is mirrored to, and the echo.
 pub(crate) struct ConsoleState {
     /// Where the echo last wrote up to (`app::echoing`), and every line it has written, in order:
-    /// the record T1 replays (`interaction-spec.md` §6.3).
+    /// the record T1 replays (the interaction spec §6.3).
     pub(crate) echo_base: app::echoing::EchoBase,
     pub(crate) echo_log: Vec<String>,
     /// The console: what is being typed, and what came back.
@@ -194,12 +199,12 @@ pub(crate) struct ScriptState {
 /// The agent endpoint: whether one is published, who is listening, and the session attached to it.
 pub(crate) struct AgentLink {
     pub(crate) state: agent::AgentState,
-    /// The MCP listener, when `--agent-host` started one (`mcp-server-spec.md` §3.2).
+    /// The MCP listener, when `--agent-host` started one (the MCP server spec §3.2).
     pub(crate) host: Option<agent::server::Host>,
     /// Whether the window is minimised, as the last pass saw it. A hidden window gets no `ui`
     /// pass, only [`eframe::App::logic`], so the agent is answered from there while it is set.
     pub(crate) window_hidden: bool,
-    /// Allow agent (`mcp-server-spec.md` §9.1): whether this session publishes an endpoint a
+    /// Allow agent (the MCP server spec §9.1): whether this session publishes an endpoint a
     /// client may attach to. Off by default and kept per person.
     pub(crate) allowed: bool,
     /// An endpoint other than the account's own, so a test never meets a running application's.
@@ -343,7 +348,7 @@ pub(crate) struct NotebookState {
     /// that resolves to nothing puts the settled name back, so there is nothing to keep.
     pub(crate) ref_edit: Option<(egui::Id, String)>,
     /// The rows a block holds, while that block's own controls are being drawn, so the field that
-    /// reads each one can draw it **in place** (`notebook-spec.md` §7.1, §17).
+    /// reads each one can draw it **in place** (the notebook spec §7.1, §17).
     ///
     /// **Why the rows travel rather than the drawing being moved.** A nested block used to be
     /// drawn in a list under its holder's parameters, which said twice what it is made of: the
@@ -361,7 +366,7 @@ pub(crate) struct NotebookState {
     /// sets this for its own rows. One frame's drawing state, in the sense `notebook.ref_edit` is.
     pub(crate) hosted: Option<Hosted>,
     /// The other half of a move begun by a drop: which block has to let go, and of what
-    /// (`notebook-spec.md` §7.3).
+    /// (the notebook spec §7.3).
     ///
     /// **Why it is carried rather than done where it is decided.** A block dragged from one input
     /// to another is one gesture and two slot writes -- the destination filled, the source emptied
@@ -535,8 +540,6 @@ pub(crate) struct ViewSettings {
     pub(crate) show_grid: bool,
     /// The room the part is lit by. A view setting like the section; `View > Environment`.
     pub(crate) environment: fieldform_gpu::EnvironmentChoice,
-    /// The draft-angle overlay. Under Display in the part panel, and `View > Draft analysis`.
-    pub(crate) draft: DraftAnalysis,
     /// How much of the display this machine pays for. See [`DisplayQuality`].
     pub(crate) quality: DisplayQuality,
     /// Whether somebody chose it, this session or an earlier one, as against the startup guess

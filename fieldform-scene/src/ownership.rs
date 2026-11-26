@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) 2026 49form
 //! Where a block sits in the list, stored rather than read off its name and its readers —
-//! `block-ownership-spec.md`, backlog item 82.
+//! the block ownership spec, backlog item 82.
 //!
 //! The list used to decide every row again on every frame from facts the document holds for other
 //! reasons (`Document::nesting_in`): whether a block has a name, and how many blocks read it. A
@@ -13,7 +13,7 @@
 //!
 //! **The list reads it** (`nesting_in`), now that every path that writes a graph settles: read
 //! before that, the first edit that skipped a settle would have flattened every row — the order
-//! `refactor-plan.md` §3.5 lays down. Nodes first, then curves and profile rows once their own V
+//! the refactor plan §3.5 lays down. Nodes first, then curves and profile rows once their own V
 //! wrote the curve ownership (refactor plan 2.19).
 
 use crate::{CurveId, Document, NodeId};
@@ -25,10 +25,10 @@ use std::collections::HashMap;
 /// Read as slots, every input of every block is a value held in the node, a block drawn in the
 /// slot — `Nested` — or a reference to anything else, in practice a `Variable` shown as a chip.
 /// This is an annotation on the child: nothing about `Graph`, `Node` or `inputs()` changes with
-/// it, which is the per-node-annotation-not-a-stored-list rule `body-order-decision.md` §3 settled.
+/// it, which is the per-node-annotation-not-a-stored-list rule the body order decision note §3 settled.
 ///
 /// **No parent is stored, since 112.** `Inside(p)` named the one block a nested block belonged to;
-/// a nested block is now drawn inside *every* block that reads it (`notebook-spec.md` §12, R1), so
+/// a nested block is now drawn inside *every* block that reads it (the notebook spec §12, R1), so
 /// there is no one parent to name and the readers are the graph's to answer. What stays stored is
 /// the one bit no reader implies: nested, top-level, or declared.
 ///
@@ -110,7 +110,9 @@ impl<'de> Deserialize<'de> for Ownership {
 /// read by blocks in its own part, a curve by blocks in every part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BlockKey {
+    /// A node of some part's graph.
     Node(NodeId),
+    /// A curve of the document.
     Curve(CurveId),
 }
 
@@ -131,12 +133,25 @@ pub enum BlockKey {
 pub enum OwnershipChange {
     /// A top-level block is read now, so it is drawn inside what reads it. Every reader,
     /// ascending — which for an adoption is exactly one, two being a variable now.
-    Adopted { block: BlockKey, readers: Vec<NodeId> },
+    Adopted {
+        /// The block that moved.
+        block: BlockKey,
+        /// Every block that reads it now, in ascending id order.
+        readers: Vec<NodeId>,
+    },
     /// Nothing reads it any more, so it is a row of its own again.
-    Released { block: BlockKey },
+    Released {
+        /// The block that moved.
+        block: BlockKey,
+    },
     /// Two or more blocks read it, so it is declared and referenced by name. Every reader,
     /// ascending, for the line that says who uses it.
-    BecameVariable { block: BlockKey, readers: Vec<NodeId> },
+    BecameVariable {
+        /// The block that moved.
+        block: BlockKey,
+        /// Every block that reads it now, in ascending id order.
+        readers: Vec<NodeId>,
+    },
 }
 
 impl OwnershipChange {
@@ -239,7 +254,7 @@ impl Document {
     /// settle promote every one of them and announce it, opening an old file as a burst of "is now
     /// a variable" about blocks that had not moved. Settling never promotes now, so that reason is
     /// gone — and the row it was protecting is the thing at stake instead: the old list drew a
-    /// block two blocks read as **a row of its own**, and `notebook-spec.md` §15 promises an old
+    /// block two blocks read as **a row of its own**, and the notebook spec §15 promises an old
     /// file opens drawing the same things. Nested would redraw it inside both readers, so variable
     /// is what preserves the row. A new document makes a shared instance there, and *put back
     /// inside* is how one of these becomes one.
@@ -357,7 +372,7 @@ impl Document {
         stored.copied().unwrap_or(Ownership::Free)
     }
 
-    /// Where *put back inside* (`notebook-spec.md` §6.6) takes a block, or the readers that
+    /// Where *put back inside* (the notebook spec §6.6) takes a block, or the readers that
     /// refuse it.
     ///
     /// Nested when one block reads it, free when nothing does. Writes nothing — the write is a
@@ -550,7 +565,7 @@ mod tests {
                 // curve, and a curve rises when a second block reads it or when its reader goes.
                 //
                 // A *profile* row is the exception and is handled here rather than by the caller: it
-                // is a row with an optional name (`profile_names`, `profile-group-spec.md` §3.3),
+                // is a row with an optional name (`profile_names`, the profile group spec §3.3),
                 // so renaming one pulls the loop out exactly the way renaming a block does. Keyed
                 // by the loop's first curve, which is the key the row is already drawn under.
                 curves: readers
@@ -674,7 +689,7 @@ mod tests {
 
     /// The block an ownership puts a row inside, which is what the list will read from it.
     ///
-    /// **Read off the readers, since 112.** `Nested` names no parent (`notebook-spec.md` §12), so
+    /// **Read off the readers, since 112.** `Nested` names no parent (the notebook spec §12), so
     /// the block a row is drawn in is whatever reads it, as [`crate::Nesting::owners_of`] answers
     /// it. The migration leaves every `Nested` block with exactly one reader — two readers migrate
     /// to `Variable`, which is what keeps the row the old list drew (§15) — so there is a single
@@ -1135,7 +1150,7 @@ mod tests {
     /// document read by two blocks, and two owners is not ownership.
     ///
     /// **A variable still, and ruling 1 is why it has to be.** A second reader makes a shared
-    /// instance in a new document now (`notebook-spec.md` §7.3), so one might expect this curve to
+    /// instance in a new document now (the notebook spec §7.3), so one might expect this curve to
     /// migrate to `Nested` and be drawn in both pipes. The migration is deliberately unchanged
     /// (§15): the old list gave a curve two blocks read **a row of its own**, and an old file has
     /// to open drawing the same things. `Nested` would redraw it inside each reader, which is a
@@ -1295,7 +1310,7 @@ mod tests {
     /// it does when the block reading something goes: nothing reads it, so it is `Free` and the
     /// move is announced once.
     ///
-    /// **And this is the whole of it, since the owner declined `notebook-spec.md` §7.4**, which
+    /// **And this is the whole of it, since the owner declined the notebook spec §7.4**, which
     /// would have had a delete *take* what is nested in it. Delete leaves what a block was made
     /// from — undoing the operation rather than discarding the shapes — so the orphan becoming a
     /// top-level row is not a gap waiting for a command, it is the behaviour. The graph is emptied
@@ -1329,7 +1344,7 @@ mod tests {
     }
 
     /// **A second reader makes a variable**: the block leaves the slot it was drawn in for a row
-    /// of its own, and the move is announced (`notebook-spec.md` §7.3 and §17, ruled 2026-10-24).
+    /// of its own, and the move is announced (the notebook spec §7.3 and §17, ruled 2026-10-24).
     ///
     /// **Inverted back from the shared instance (§17), which 112 had inverted from this.** The
     /// reason is containment: a slot holds the block it reads, so a block is in one slot or none,
@@ -1485,7 +1500,7 @@ mod tests {
 
     /// **Putting a variable back inside nests it in its one reader, frees it when nothing reads
     /// it, and is refused by two or more** — readers counted as I2 counts them, so a curve's in
-    /// every part (`notebook-spec.md` §6.6).
+    /// every part (the notebook spec §6.6).
     ///
     /// **Refused for reader count again, 2026-10-24** (R1 inverted, §17). 112 had two readers
     /// answer `Nested`, the block being drawn in both as a shared instance; a second reader

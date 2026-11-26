@@ -189,13 +189,13 @@ fn merges(document: &Document, graph: &Graph) -> Vec<Merge> {
                     mirror,
                     extrude: input,
                     node: Node::Extrude {
-                        outline: outline.clone(),
+                        outline: *outline,
                         sweep: Sweep::Normal,
-                        start: start.clone(),
-                        height: height.clone(),
-                        sides: Sides::Two { height: height.clone(), draft: draft.clone() },
-                        draft: draft.clone(),
-                        corners: corners.clone(),
+                        start: *start,
+                        height: *height,
+                        sides: Sides::Two { height: *height, draft: *draft },
+                        draft: *draft,
+                        corners: *corners,
                         // **Carried, so the merge is the mirrored solid's rounding** at both far
                         // ends. The face on the plane loses its rim, which is what joining the two
                         // halves means: a mirror asked to join them would otherwise leave a groove
@@ -233,11 +233,11 @@ fn merges(document: &Document, graph: &Graph) -> Vec<Merge> {
             node: Node::Extrude {
                 outline: Outline::closed(id),
                 sweep: Sweep::Normal,
-                start: start.clone(),
-                height: height.clone(),
+                start: *start,
+                height: *height,
                 sides: sides.clone(),
-                draft: draft.clone(),
-                corners: corners.clone(),
+                draft: *draft,
+                corners: *corners,
                 rims: *rims,
             },
             curve: Some(curve),

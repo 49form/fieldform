@@ -24,7 +24,8 @@ use crate::environment::{EnvironmentChoice, EnvironmentMaps};
 use crate::flake::FlakeMap;
 use crate::render::{camera_uniform, Camera, RenderError, Renderer};
 use fieldform_scene::Material;
-use nalgebra::Vector3;
+use nalgebra::{Point3, Vector3};
+use bytemuck::Zeroable;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -38,14 +39,15 @@ pub struct Light {
     pub direction: Vector3<f64>,
     /// Linear RGB.
     pub color: [f32; 3],
+    /// Scale on `color`: the light's radiance is the two multiplied. Nought turns it off.
     pub intensity: f32,
 }
 
-/// A draft-angle read of the surface, laid over the finished image.
+/// A draft-angle read of one body's surface, laid over its light.
 ///
-/// The first surface-analysis overlay, and the shape the rest take: a function of the geometric
-/// normal, evaluated in the lighting pass and composited in display space so exposure cannot
-/// reach it. Each face is coloured by whether it has enough draft to leave a mould pulled along
+/// The first surface-analysis overlay, and the one read that tints rather than paints: a function
+/// of the geometric normal, evaluated in the lighting pass and composited in display space so
+/// exposure cannot reach it. Each face is coloured by whether it has enough draft to leave a mould pulled along
 /// `pull` — `pass` where it does, `fail` where it does not, vertical or undercut — and the line
 /// between them is blurred over `tolerance_deg` either side of `angle_deg`, so on a curved face
 /// it is a soft band rather than a contour that would read as a crease. The other mould half is
@@ -61,11 +63,15 @@ pub struct Draft {
     /// Display-encoded colours for a face with enough draft and one without, and how strongly
     /// they are laid over the shading — soft, so the material still reads through.
     pub pass: [f32; 3],
+    /// The colour for a face without enough draft, display-encoded like `pass`.
     pub fail: [f32; 3],
+    /// How much of the overlay colour is mixed over the shading, nought to one.
     pub opacity: f32,
 }
 
 impl Draft {
+    /// A draft read along `pull`, needing `angle_deg` and blurred over `tolerance_deg`, in the
+    /// default blue for a pass and red for a fail at a little over half strength.
     pub fn new(pull: Vector3<f64>, angle_deg: f32, tolerance_deg: f32) -> Self {
         Self {
             pull,
@@ -78,9 +84,249 @@ impl Draft {
     }
 }
 
+/// One body painted with a read in place of its light, by its position among the part's bodies --
+/// the order the owners buffer numbers them, as [`Look::selected`] is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyPaint {
+    pub body: u32,
+    pub paint: Paint,
+}
+
+/// A surface read as the lighting pass draws it: the body flat, and its surface's diagnostic the
+/// only thing that varies on it, so nothing else on the body can be mistaken for one. Isophotes and
+/// highlight lines are lines on a grey; the curvature map is a colour on a fixed scale. The draft
+/// read is the exception, a tint laid over the body's light, so its finish still reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Paint {
+    Isophotes(Isophotes),
+    Highlights(Highlights),
+    Curvature(CurvatureColour),
+    Draft(Draft),
+}
+
+impl Paint {
+    /// How many bodies one frame paints, which is the size of the table in the uniform. A ninth
+    /// read is lit as if it were not there, and the application says so on its row.
+    pub const MAX_PAINTS: usize = 8;
+    pub const MIN_LINES: u32 = 8;
+    pub const MAX_LINES: u32 = 256;
+    /// The surface's grey and the lines' black, display-encoded. Mid grey rather than light, so
+    /// the inverted read -- these two swapped -- shows its lines as clearly as this one does.
+    ///
+    /// **128 of 255 exactly, not 0.5**: 0.5 is 127.5 levels, a tie the card rounded down, so the
+    /// grey between the lines was one level off what was asked and every line read up to a
+    /// quarter of a pixel wider than it is when its coverage was taken against the grey asked for.
+    pub const GREY: f32 = 128.0 / 255.0;
+    pub const BLACK: f32 = 0.0;
+    /// A line's width on screen, in screen pixels.
+    pub const SCREEN_WIDTH: f32 = 1.5;
+
+    /// `(surface, line)` greys, display-encoded. A curvature map has no line, and its surface's
+    /// grey is what a pixel it cannot read a curvature at is painted.
+    pub fn greys(&self) -> (f32, f32) {
+        let inverted = match self {
+            Paint::Isophotes(i) => i.inverted,
+            Paint::Highlights(h) => h.inverted,
+            Paint::Curvature(_) | Paint::Draft(_) => false,
+        };
+        if inverted { (Self::BLACK, Self::GREY) } else { (Self::GREY, Self::BLACK) }
+    }
+
+    fn uniform(&self, body: u32) -> PaintUniform {
+        let (surface, line) = self.greys();
+        let v = |v: Vector3<f64>, w: f64| [v.x as f32, v.y as f32, v.z as f32, w as f32];
+        match self {
+            Paint::Isophotes(i) => PaintUniform {
+                head: [1, body, 0, 0],
+                dir: v(i.direction.try_normalize(1e-12).unwrap_or_else(Vector3::z), 0.0),
+                params: [i.count.clamp(Self::MIN_LINES, Self::MAX_LINES) as f32, 0.0, surface, line],
+                across: [1.0, 0.0, 0.0, 1.0],
+                origin: [0.0; 4],
+            },
+            Paint::Highlights(h) => {
+                let (toward, across) = h.axes();
+                let o = h.origin();
+                PaintUniform {
+                    head: [2, body, 0, 0],
+                    dir: v(toward, 0.0),
+                    params: [0.0, 0.0, surface, line],
+                    across: v(across, h.spacing.max(1e-9)),
+                    origin: [o.x as f32, o.y as f32, o.z as f32, 0.0],
+                }
+            }
+            Paint::Curvature(c) => PaintUniform {
+                head: [3, body, c.measure_code(), 0],
+                dir: [0.0; 4],
+                params: [c.limit.abs().max(1e-12) as f32, 0.0, surface, line],
+                across: [1.0, 0.0, 0.0, 1.0],
+                origin: [0.0; 4],
+            },
+            Paint::Draft(d) => PaintUniform {
+                head: [4, body, 0, 0],
+                dir: v(d.pull.try_normalize(1e-12).unwrap_or_else(Vector3::z), 0.0),
+                params: [d.angle_deg, d.tolerance_deg, d.opacity, 0.0],
+                across: [d.pass[0], d.pass[1], d.pass[2], 0.0],
+                origin: [d.fail[0], d.fail[1], d.fail[2], 0.0],
+            },
+        }
+    }
+}
+
+/// Isophotes: a line wherever the surface's normal makes one of `count` evenly spaced angles
+/// with `direction`.
+///
+/// A line of constant angle to a fixed direction is a line of constant brightness under a light
+/// from that direction, which is why it reads continuity the way a highlight does without being
+/// one: across a seam where the surface keeps its tangent but not its curvature the lines kink,
+/// and where it loses its tangent they break. The direction is in world space, so the lines stay
+/// on the surface as the camera moves.
+///
+/// The lines sit at the middles of `count` equal steps of angle from facing the direction to
+/// facing away, so none is the degenerate point where the surface faces it exactly, and a face
+/// that sees the direction head on carries about half of them. Equal in angle rather than in
+/// brightness, so they are as dense round the pole as at the rim.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Isophotes {
+    /// The direction the angle is measured from, in world space. Normalised by the uniform.
+    pub direction: Vector3<f64>,
+    /// How many lines over the half-turn, held to the range [`Paint`] gives.
+    pub count: u32,
+    /// Grey lines on a black surface, in place of black lines on a grey one.
+    pub inverted: bool,
+}
+
+impl Isophotes {
+    pub fn new(direction: Vector3<f64>, count: u32, inverted: bool) -> Self {
+        Self { direction, count: count.clamp(Paint::MIN_LINES, Paint::MAX_LINES), inverted }
+    }
+}
+
+/// Highlight lines: a line wherever the surface's normal, carried on from the surface, meets one
+/// of a row of straight lights.
+///
+/// The classic CAD definition (Beck, Farouki and Hinds, 1986). The lights are parallel lines in a
+/// plane beyond the part -- tubes on a ceiling -- `spacing` apart, running along `along` and
+/// facing back along `toward`. Unlike an isophote, a highlight line depends on where a point is as
+/// well as on its normal, so a flat face carries straight parallel lines and a curved one bends
+/// them; like an isophote, it depends on nothing about the camera, so the lines stay on the
+/// surface as it turns. Continuity reads one order down: where the surface keeps its tangent but
+/// not its curvature the lines kink, and where it loses its tangent they break.
+///
+/// A face turned away from the lights has no line, and nor does a point beyond their plane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Highlights {
+    /// The way toward the lights' plane, in world space: its normal.
+    pub toward: Vector3<f64>,
+    /// Which way the lights run, in world space. Only its part along the plane counts; along
+    /// `toward` itself, the lights run whichever way is furthest from it.
+    pub along: Vector3<f64>,
+    /// The middle of the rig: the plane lies `height` from here toward the lights, and the lights
+    /// sit a half-spacing either side of the point straight above it.
+    pub centre: Point3<f64>,
+    pub height: f64,
+    /// Between neighbouring lights, in millimetres.
+    pub spacing: f64,
+    /// Grey lines on a black surface, in place of black lines on a grey one.
+    pub inverted: bool,
+}
+
+impl Highlights {
+    /// A rig over bounds that are a sphere of `radius` about `centre`, as a new read hangs one:
+    /// the plane `SurfaceRead::HEIGHT_PER_RADIUS` radii away, and `count` lights across the
+    /// bounds' width, so a flat face as wide as them carries about that many lines.
+    pub fn over(
+        centre: Point3<f64>,
+        radius: f64,
+        toward: Vector3<f64>,
+        along: Vector3<f64>,
+        count: u32,
+        inverted: bool,
+    ) -> Self {
+        let radius = radius.max(1e-6);
+        let count = count.clamp(Paint::MIN_LINES, Paint::MAX_LINES);
+        Self {
+            toward,
+            along,
+            centre,
+            height: fieldform_scene::SurfaceRead::HEIGHT_PER_RADIUS * radius,
+            spacing: 2.0 * radius / f64::from(count),
+            inverted,
+        }
+    }
+
+    /// The unit way toward the plane and the unit way across the lights within it.
+    pub fn axes(&self) -> (Vector3<f64>, Vector3<f64>) {
+        let toward = self.toward.try_normalize(1e-12).unwrap_or_else(Vector3::z);
+        let flat = |v: Vector3<f64>| v - toward * v.dot(&toward);
+        let along = flat(self.along).try_normalize(1e-9).unwrap_or_else(|| {
+            // Along `toward` itself: the world axis furthest from it, laid in the plane.
+            let axis = [Vector3::x(), Vector3::y(), Vector3::z()]
+                .into_iter()
+                .min_by(|a, b| a.dot(&toward).abs().total_cmp(&b.dot(&toward).abs()))
+                .expect("three axes");
+            flat(axis).normalize()
+        });
+        (toward, toward.cross(&along))
+    }
+
+    /// The point of the plane straight above the rig's middle: where the distance across is
+    /// nought.
+    pub fn origin(&self) -> Point3<f64> {
+        let (toward, _) = self.axes();
+        self.centre + toward * self.height
+    }
+}
+
+/// A curvature colour map: the surface coloured by one of its curvatures on a fixed scale, nought
+/// at the scale's middle and `limit` (1/mm) and beyond at its ends.
+///
+/// **The curvature is the surface's, read in the lighting pass from how the normal turns between
+/// neighbouring pixels.** The step between two pixels is taken on the tangent plane rather than
+/// between their marched depths, which differ by the march's tolerance; the normals are the
+/// march's own, so the figure is as good as they are and sharpens as the view does. It is no
+/// substitute for the patch's own derivatives, which a later phase reads exactly.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurvatureColour {
+    pub measure: fieldform_scene::CurvatureMeasure,
+    /// The curvature at the scale's ends, 1/mm.
+    pub limit: f64,
+}
+
+impl CurvatureColour {
+    /// The scale's colours at equal steps from its negative end to its positive end, display
+    /// values: blue, cyan, green at nought, yellow, red. The lighting pass interpolates them
+    /// linearly, and the legend is drawn from the same five.
+    pub const RAMP: [[f32; 3]; 5] = [
+        [0.10, 0.30, 1.00],
+        [0.00, 0.80, 0.95],
+        [0.25, 0.80, 0.25],
+        [1.00, 0.85, 0.00],
+        [1.00, 0.15, 0.10],
+    ];
+
+    /// The colour the scale gives `value` (1/mm), as the lighting pass computes it.
+    pub fn colour(&self, value: f64) -> [f32; 3] {
+        let at = ((value / self.limit.abs().max(1e-12)).clamp(-1.0, 1.0) + 1.0) * 2.0;
+        let i = (at.floor() as usize).min(3);
+        let t = (at - i as f64) as f32;
+        let (a, b) = (Self::RAMP[i], Self::RAMP[i + 1]);
+        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+    }
+
+    fn measure_code(&self) -> u32 {
+        match self.measure {
+            fieldform_scene::CurvatureMeasure::Gaussian => 0,
+            fieldform_scene::CurvatureMeasure::Mean => 1,
+            fieldform_scene::CurvatureMeasure::Maximum => 2,
+            fieldform_scene::CurvatureMeasure::Minimum => 3,
+        }
+    }
+}
+
 /// How a frame is lit and shown: everything about the picture that is not the geometry.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
+    /// The part's material, normalised before it is sent to the shader.
     pub material: Material,
     /// Key first — it is the one the march casts a shadow for.
     pub lights: [Light; 3],
@@ -108,8 +354,14 @@ pub struct Look {
     /// how much the frame is scaled to the screen, so the line is the same width on screen
     /// whether the frame is a 720-pixel drag or a full-size still.
     pub outline_radius: u32,
-    /// A draft-angle read over the shading, or none.
-    pub draft: Option<Draft>,
+    /// The bodies painted with a surface read in place of their light, at most
+    /// [`Paint::MAX_PAINTS`]; the rest are lit. Like `normals`, a read replaces the body's whole
+    /// shade rather than being laid over it -- all but a draft read, which tints its light.
+    pub paints: Vec<BodyPaint>,
+    /// A painted line's width in texels of the frame being presented. The caller sets it from how
+    /// much the frame is scaled to the screen, as it does the outline's radius, so a line is the
+    /// same width on screen in a drag frame as in a full-size still.
+    pub line_width: f32,
     /// Paint each pixel's normal instead of lighting it (backlog item 116).
     ///
     /// Read by the lighting pass in place of the whole shade, so the lights, the dome, the
@@ -180,7 +432,8 @@ impl Look {
             transparent: false,
             outline: [1.0, 0.85, 0.25],
             outline_radius: 2,
-            draft: None,
+            paints: Vec::new(),
+            line_width: Paint::SCREEN_WIDTH,
             normals: false,
         }
     }
@@ -232,25 +485,13 @@ impl Look {
                 // Sixteen bits each, which a frame's height fits in with room to spare.
                 (rows.0 & 0xffff) | (rows.1.min(0xffff) << 16),
             ],
-            draft_dir: match self.draft {
-                Some(d) => {
-                    let p = d.pull.try_normalize(1e-12).unwrap_or_else(Vector3::z);
-                    [p.x as f32, p.y as f32, p.z as f32, 1.0]
-                }
-                None => [0.0, 0.0, 1.0, 0.0],
-            },
-            draft_params: match self.draft {
-                Some(d) => [d.angle_deg, d.tolerance_deg, d.opacity, 0.0],
-                None => [0.0; 4],
-            },
-            draft_pass: match self.draft {
-                Some(d) => [d.pass[0], d.pass[1], d.pass[2], 0.0],
-                None => [0.0; 4],
-            },
-            draft_fail: match self.draft {
-                Some(d) => [d.fail[0], d.fail[1], d.fail[2], 0.0],
-                None => [0.0; 4],
-            },
+            paint_count: [self.paints.len().min(Paint::MAX_PAINTS) as u32, 0, 0, 0],
+            paint_look: [self.line_width.max(0.25), 0.0, 0.0, 0.0],
+            ramp: CurvatureColour::RAMP.map(|c| [c[0], c[1], c[2], 0.0]),
+            paints: std::array::from_fn(|i| match self.paints.get(i) {
+                Some(p) => p.paint.uniform(p.body),
+                None => PaintUniform::zeroed(),
+            }),
         }
     }
 }
@@ -267,10 +508,21 @@ struct ShadingUniform {
     background: [f32; 4],
     outline: [f32; 4],
     frame: [u32; 4],
-    draft_dir: [f32; 4],
-    draft_params: [f32; 4],
-    draft_pass: [f32; 4],
-    draft_fail: [f32; 4],
+    paint_count: [u32; 4],
+    paint_look: [f32; 4],
+    ramp: [[f32; 4]; 5],
+    paints: [PaintUniform; Paint::MAX_PAINTS],
+}
+
+/// One entry of the `paints` table in `shade.wgsl`, field for field.
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct PaintUniform {
+    head: [u32; 4],
+    dir: [f32; 4],
+    params: [f32; 4],
+    across: [f32; 4],
+    origin: [f32; 4],
 }
 
 /// The sub-pixel offset for the `frame`th sample of a still, in pixels.
@@ -707,6 +959,9 @@ impl PresentFormat {
 }
 
 impl ShadingResources {
+    /// Builds the lighting pipeline on `device` and uploads `maps`, writing the lit frame as
+    /// 8-bit RGBA, which is what the viewport shows. Fails if the lighting source does not
+    /// validate.
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -807,6 +1062,8 @@ impl ShadingResources {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
                     },
+                    texture_entry(6, wgpu::TextureViewDimension::D2),
+                    texture_entry(7, wgpu::TextureViewDimension::D2),
                 ],
             });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -876,7 +1133,7 @@ impl ShadingResources {
     pub fn busy(&self) -> bool {
         self.timing.slots.iter().any(|s| {
             s.ticket.is_some()
-                && s.arrival.lock().map_or(false, |a| a.wall_ms.is_none())
+                && s.arrival.lock().is_ok_and(|a| a.wall_ms.is_none())
         })
     }
 
@@ -954,6 +1211,27 @@ impl ShadingResources {
     pub fn live_generations(&self) -> impl Iterator<Item = u64> + '_ {
         self.targets.iter().map(|t| t.generation)
     }
+
+    /// Each set of frame targets still allocated, as its width, its height and the bytes it
+    /// holds: the G-buffer, the owners, the extras, the HDR accumulation a still averages into,
+    /// the reflections where a still has traced them, and the texture it is shown from.
+    ///
+    /// Read, not timed: it asks each allocation its size and allocates nothing.
+    pub fn target_bytes(&self) -> Vec<(u32, u32, u64)> {
+        self.targets
+            .iter()
+            .map(|t| {
+                let buffers = [Some(&t.gbuffer), Some(&t.owners), Some(&t.extras), Some(&t.hdr), t.reflections.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .map(|b| b.size())
+                    .sum::<u64>();
+                let texel = u64::from(t.present.format().block_copy_size(None).unwrap_or(4));
+                let present = u64::from(t.present.width()) * u64::from(t.present.height()) * texel;
+                (t.width, t.height, buffers + present)
+            })
+            .collect()
+    }
 }
 
 /// The flake normal map with its mips, and a sampler that repeats it.
@@ -1015,6 +1293,17 @@ fn environment_bind_group(
     let irradiance =
         upload_cubemap(device, queue, "irradiance", std::slice::from_ref(&maps.irradiance));
     let lut = upload_lut(device, queue, maps);
+    // A room by elevation, or one texel each, which the shader reads as "use the cubes".
+    let (elevation_specular, elevation_irradiance) = match &maps.elevation {
+        Some(table) => (
+            upload_rows(device, queue, "elevation-specular", table.columns, table.rows, &table.specular),
+            upload_rows(device, queue, "elevation-irradiance", table.irradiance_columns, 1, &table.irradiance),
+        ),
+        None => (
+            upload_rows(device, queue, "elevation-specular", 1, 1, &[[0.0; 4]]),
+            upload_rows(device, queue, "elevation-irradiance", 1, 1, &[[0.0; 4]]),
+        ),
+    };
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("environment"),
         address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -1053,8 +1342,54 @@ fn environment_bind_group(
                 binding: 5,
                 resource: wgpu::BindingResource::Sampler(&flake.1),
             },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(&elevation_specular),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(&elevation_irradiance),
+            },
         ],
     })
+}
+
+/// A plain 2D texture of `rows` rows `columns` wide, as 16-bit floats.
+fn upload_rows(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    columns: u32,
+    rows: u32,
+    texels: &[[f32; 4]],
+) -> wgpu::TextureView {
+    debug_assert_eq!(texels.len(), (columns * rows) as usize);
+    let size = wgpu::Extent3d { width: columns, height: rows, depth_or_array_layers: 1 };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let data: Vec<u16> = texels
+        .iter()
+        .flat_map(|t| t.iter().map(|&v| half::f16::from_f32(v).to_bits()))
+        .collect();
+    queue.write_texture(
+        texture.as_image_copy(),
+        bytemuck::cast_slice(&data),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(columns * 8),
+            rows_per_image: Some(rows),
+        },
+        size,
+    );
+    texture.create_view(&Default::default())
 }
 
 /// One cube texture with a level per entry of `levels`, as 16-bit floats.
@@ -1137,16 +1472,22 @@ fn upload_lut(device: &wgpu::Device, queue: &wgpu::Queue, maps: &EnvironmentMaps
 
 /// A displayed frame read back for inspection, as sRGB-encoded RGBA rows.
 pub struct DisplayImage {
+    /// Pixels across.
     pub width: u32,
+    /// Pixels down.
     pub height: u32,
+    /// `width × height × 4` bytes, top row first, with no row padding.
     pub rgba: Vec<u8>,
 }
 
 /// A displayed frame read back from a half-float set of targets: sRGB-encoded values in
 /// `[0, 1]`, four per pixel, row by row. See [`Renderer::read_display_f32`].
 pub struct DisplayImageF32 {
+    /// Pixels across.
     pub width: u32,
+    /// Pixels down.
     pub height: u32,
+    /// `width × height × 4` values, top row first, with no row padding.
     pub rgba: Vec<f32>,
 }
 
@@ -1220,8 +1561,14 @@ impl Renderer {
         // **And by a row at least where the occlusion is measured one pixel in four**, since a
         // pixel's fill reads the measured row beneath it, which is the next band's when the pixel
         // is the last of this one (loop spec P5).
+        //
+        // **And by a row at least while a body is painted**, since a line's width and a curvature
+        // are both read from the pixels on either side, the row beneath among them.
         let measured = crate::render::occlusion_pixels(camera, accumulated);
-        let reach = look.outline_radius.max(u32::from(measured != 0));
+        let reach = look
+            .outline_radius
+            .max(u32::from(measured != 0))
+            .max(u32::from(!look.paints.is_empty()));
         let lit_first = first.saturating_sub(if first == 0 { 0 } else { reach });
         let lit_last = if first + count >= height { height } else { (first + count).saturating_sub(reach) };
         let lit = (lit_first, lit_last.saturating_sub(lit_first));
@@ -1655,7 +2002,7 @@ mod tests {
     /// The uniform is read by the shader field for field, so its size is a fact about both.
     #[test]
     fn the_shading_uniform_is_the_size_the_shader_declares() {
-        assert_eq!(std::mem::size_of::<ShadingUniform>(), 16 * 16);
+        assert_eq!(std::mem::size_of::<ShadingUniform>(), (12 + 2 + 5 + 8 * 5) * 16);
     }
 
     /// A timestamp pair is scaled by the tick, and one the GPU wrote backwards is refused

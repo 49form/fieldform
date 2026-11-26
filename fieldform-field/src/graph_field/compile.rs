@@ -19,8 +19,12 @@ use crate::{CageField, CurveField, Normalization, PatternLayout, PatternShape, S
 use fieldform_scene::{BooleanOp, Document, Graph, Node, NodeId, Part};
 use nalgebra::{Isometry3, Point3, Rotation3, Vector3};
 
+/// Why a part's graph could not be compiled into a [`GraphField`]. Each message is written to be
+/// read by the person who built the graph, beside the block it concerns, and says what to change.
 #[derive(thiserror::Error, Debug)]
 pub enum CompileError {
+    /// A surface marked critical whose clearance, the band kept exact either side of it, reads
+    /// a parameter that has no value.
     #[error("a critical surface's clearance names a parameter that has no value")]
     UnresolvedClearance,
     /// An Expression block that cannot be a field: its text is not parsed, a parameter it
@@ -28,35 +32,48 @@ pub enum CompileError {
     /// than drawn as nothing, since an empty field in a boolean looks like it worked.
     #[error("the written field cannot be evaluated: {0}")]
     Written(String),
+    /// A cage leaf naming a cage the document does not hold.
     #[error("graph node {0:?} references a cage that is not in the document")]
     MissingCage(fieldform_scene::CageId),
     /// The cage is in the document and is not a solid: a tool has it open, or it loaded that way.
     /// The string is the state as a person reads it ("open: 1 hole, 4 edges").
     #[error("cage {0} is not a solid ({1})")]
     OpenCage(fieldform_scene::CageId, String),
+    /// A mesh leaf naming a mesh the document does not hold.
     #[error("graph node {0:?} references a mesh that is not in the document")]
     MissingMesh(fieldform_scene::MeshId),
+    /// A conformal lattice naming a quad surface the document does not hold.
     #[error("a conformal lattice references a surface {0:?} that is not in the document")]
     MissingQuadMesh(fieldform_scene::QuadMeshId),
+    /// A conformal lattice's quad surface that cannot be made into a cell map, and why.
     #[error("the surface {0:?} cannot be followed: {1}")]
     BadQuadMesh(fieldform_scene::QuadMeshId, fieldform_cage::CageError),
+    /// An imported mesh that cannot be made into a distance field, and why.
     #[error("the mesh {0:?} cannot become a field: {1}")]
     BadMesh(fieldform_scene::MeshId, crate::MeshError),
+    /// A block naming a curve the document does not hold.
     #[error("graph node {0:?} references a curve that is not in the document")]
     MissingCurve(fieldform_scene::CurveId),
+    /// A profile drawn from an open curve. Nothing raises it at present: an open profile is
+    /// refused as [`CompileError::BadProfile`] or [`CompileError::BadLoop`] instead.
     #[error(
         "curve {0:?} is open, and a profile has to be closed: a field's sign says whether a \n         point is inside, and an open curve has no inside. Close it, or sweep along it instead."
     )]
     ProfileNotClosed(fieldform_scene::CurveId),
+    /// A curve that cannot be made into a closed profile, and why.
     #[error("curve {0:?} cannot be a profile: {1}")]
     BadProfile(fieldform_scene::CurveId, crate::ProfileError),
+    /// An extrude led along a curve or a vector that gives no direction: a curve of no length,
+    /// or a zero vector.
     #[error("that sweep has no direction to follow — its curve has no length, or its vector is zero")]
     SweepHasNoDirection,
+    /// An extrude led along a direction that lies in its profile's own plane.
     #[error(
         "that sweep runs along the profile's own plane, so it would never leave it and there is \
          no solid. Lean it toward the profile's face."
     )]
     SweepLiesInThePlane,
+    /// An extrude's draft outside -89 to 89 degrees; the draft as resolved, in degrees.
     #[error(
         "a draft of {0:.1} degrees is past vertical, so the walls would fold back through \
          themselves. Between -89 and 89 is a wall; ninety is a plane, and beyond it is a shape \
@@ -88,6 +105,7 @@ pub enum CompileError {
         node: fieldform_scene::NodeId,
         /// The draft asked for, in degrees, and which way it leans the walls.
         degrees: f64,
+        /// "inward" or "outward".
         way: &'static str,
         /// What happens to the section: it closes, or its mitred outline crosses itself.
         what: &'static str,
@@ -102,29 +120,54 @@ pub enum CompileError {
         /// The third fix, where there is one.
         or_round: &'static str,
     },
+    /// The curves a section starts from could not be walked into one chain: the curve the walk
+    /// began at, and why.
     #[error("{1}")]
     BadLoop(fieldform_scene::CurveId, crate::LoopError),
+    /// A skewed box whose three edge vectors are coplanar, so it has no volume.
     #[error(
         "graph node {0:?} is a skewed box whose three edges lie in one plane, so it has no volume \
          — change one edge so the three no longer lie flat"
     )]
     FlatSkewedBox(fieldform_scene::NodeId),
+    /// A curve that cannot be made into a wall section, and why.
     #[error("curve {0:?} cannot carry that wall: {1}")]
     BadWall(fieldform_scene::CurveId, crate::WallError),
+    /// A sweep whose path cannot carry its section: the path's curve, and why.
     #[error("curve {0:?} cannot carry that profile: {1}")]
     BadSweep(fieldform_scene::CurveId, crate::SweepError),
+    /// A loft that cannot be built from its sections and path.
     #[error("{0}")]
     BadLoft(crate::LoftError),
-    /// A wall offered as a loft section. V1 lofts closed outlines only (`loft-spec.md` §1);
-    /// interpolating a band's distance between two bands is a different question, deferred.
+    /// A loft whose sections are not all of one kind: some closed profiles, some walls. A loft
+    /// is solid or thin all through, because what lies between a solid and a band is neither.
     #[error(
-        "section {0} of the loft is a wall, and a loft passes through closed sections only — \
-         untick Wall on it, or loft the curve it runs along"
+        "section {0} of the loft is a wall and the first is a profile, or the other way round — \
+         a loft is solid or thin all through: tick Wall on every section or on none"
     )]
-    WallAsLoftSection(usize),
+    MixedLoftSections(usize),
+    /// A thin loft whose walls run round loops and along open chains both.
+    #[error(
+        "section {0} of the loft is an open curve and the first closes, or the other way round — \
+         a thin loft runs round closed curves or along open ones, not both"
+    )]
+    MixedLoftChains(usize),
+    /// A one-sided wall along an open chain, in a loft. Its mitres and end faces are built for
+    /// one curve, and a curve that changes at every station has no one set of them.
+    #[error(
+        "section {0} of the loft is a one-sided wall along an open curve, and a thin loft along \
+         open curves is centred on them — set its side to Centre"
+    )]
+    OneSidedOpenLoftWall(usize),
+    /// Open walls in one loft that stop differently.
+    #[error(
+        "section {0} of the loft ends its wall differently from the first — a thin loft's ends \
+         are cut one way all along: make them all Square or all Round"
+    )]
+    LoftWallEnds(usize),
     /// A chamfer asked of a pattern's fold. Across many copies a bevel has no order-free form:
     /// where three copies meet, the bevel between two of them is cut again by the third, and
-    /// which pair is cut first changes the shape (`round-chamfer-spec.md` §2). A rounded fold's
+    /// which pair is cut first changes the shape (the round chamfer spec §2). A rounded fold's
     /// `pow`-sum has no such order, which is why G1 and G2 fold and this does not.
     #[error(
         "a pattern's copies cannot be chamfered where they meet, because three copies meeting \
@@ -134,19 +177,40 @@ pub enum CompileError {
     ChamferOnAPattern,
     /// A rim rounded or chamfered by more than the solid has to give: past half its length the
     /// two ends' roundings meet, and past the section's depth the rounding meets itself across
-    /// the section (`round-chamfer-spec.md` §4). Says which, and the most there is room for.
+    /// the section (the round chamfer spec §4). Says which, and the most there is room for.
     #[error(
         "the rims are cut back {reach:.2} mm, and the {what} leaves room for {room:.2} mm at \
          most — make the rims smaller, or the solid {bigger}"
     )]
-    RimTooLarge { reach: f64, room: f64, what: &'static str, bigger: &'static str },
+    RimTooLarge {
+        /// How far the rims are cut back, in millimetres; against a depth, the further of a
+        /// chamfer's two legs.
+        reach: f64,
+        /// The most there is room for, in millimetres, never below nought.
+        room: f64,
+        /// What ran out, as a phrase the message reads after "the": "sweep's run",
+        /// "section's depth".
+        what: &'static str,
+        /// How the solid would make room, as the message's last words: "longer", "thicker".
+        bigger: &'static str,
+    },
     /// A box's or a cylinder's edges cut back further than the solid has room for: past the
     /// smallest half-side, the roundings of opposite edges meet.
     #[error(
         "the edges are cut back {reach:.2} mm, and the {what} leaves room for {room:.2} mm at \
          most — make the edges smaller, or the {block} larger"
     )]
-    EdgeTooLarge { reach: f64, room: f64, what: &'static str, block: &'static str },
+    EdgeTooLarge {
+        /// How far the edges are cut back, in millimetres.
+        reach: f64,
+        /// The most there is room for, in millimetres, never below nought.
+        room: f64,
+        /// What ran out, as a phrase the message reads after "the": "box's smallest
+        /// half-side", "cylinder's radius".
+        what: &'static str,
+        /// The block to make larger: "box", "cylinder" or "cone".
+        block: &'static str,
+    },
     /// Rims asked of a sweep along a closed path, which has no ends to round.
     #[error("a sweep along a closed path has no ends, so it has no rims to round — set its rims to hard")]
     RimsOnAClosedPath,
@@ -160,31 +224,45 @@ pub enum CompileError {
     /// first and second.
     #[error("a box's, a cylinder's or a cone's edges are cut back alike, so they take one leg, not two")]
     SecondLegOnAnEdge,
+    /// A revolved profile that crosses its own axis. Nothing in the compile raises it at
+    /// present.
     #[error(
         "curve {0:?} crosses the axis it is being revolved about, so the solid would pass \n         through itself. Move the profile clear of the axis, or move the axis."
     )]
     ProfileCrossesTheAxis(fieldform_scene::CurveId),
+    /// A radius, size or other single number a block reads names a parameter that has no
+    /// value: an unknown name, or an expression that failed.
     #[error("a radius or size parameter could not be resolved to a number")]
     UnresolvedRadius,
+    /// A revolve whose whole turn, both sides together, is not above nought; the total in
+    /// degrees.
     #[error(
         "a revolve through {0} degrees turns nothing: give it an angle above nought, up to a \
          full turn of 360"
     )]
     RevolveTurnsNothing(f64),
+    /// A position, or the length of ends aimed along a frame, reads a parameter that has no
+    /// value.
     #[error("a primitive's centre could not be resolved to three numbers")]
     UnresolvedCentre,
+    /// A blend's radius or second leg reads a parameter that has no value.
     #[error("a blend's radius parameter could not be resolved to a number")]
     UnresolvedBlend,
+    /// A frame aimed at a node that can give neither a place nor a facing.
     #[error(
         "node {0:?} cannot supply a frame \u{2014} a plane gives a place and a facing, and a \
          point gives a place. Aim it at one of those, at a line, or type the frame."
     )]
     NotAFrameSource(fieldform_scene::NodeId),
+    /// A position aimed at a node that has no place to give.
     #[error(
         "node {0:?} cannot supply a place \u{2014} a point is one, and so is a plane's origin. \
          Aim it at one of those, or type the position."
     )]
     NotAPlaceSource(fieldform_scene::NodeId),
+    /// A blend with an operand that is only a lower bound on distance. Nothing raises it any
+    /// more: such a blend is now compiled and reported as approximate where its radius is typed,
+    /// rather than refused.
     #[error(
         "blend {0:?} has an input that only bounds distance from below \u{2014} a lattice \
          does, and so does anything built from one \u{2014} so its radius would not be the \
@@ -192,15 +270,20 @@ pub enum CompileError {
          accepts either kind."
     )]
     BlendNeedsDistanceFields(fieldform_scene::NodeId),
+    /// The graph holds a node this build does not know, as a newer build's file can; the
+    /// string names it. The whole graph is refused, and the node is kept to be written back.
     #[error(
         "the graph contains {0}, so this build cannot evaluate it — the rest of the document \
          still opens, edits and saves, and the node is written back unchanged"
     )]
     UnreadableNode(String),
+    /// The graph's edges form a cycle, so no node can be evaluated first.
     #[error("the graph has a cycle, so it has no evaluation order")]
     Cyclic,
+    /// The part's graph has no bodies.
     #[error("the part has no bodies, so there is nothing to evaluate")]
     Empty,
+    /// A boolean with no operands, or a blend with fewer than two.
     #[error("a boolean has no operands, so there is nothing to combine")]
     NothingToCombine,
     /// A block whose slot is empty, named with the slot to fill.
@@ -213,7 +296,13 @@ pub enum CompileError {
         "a block has not been told what to read \u{2014} node {node:?}'s slot {slot} is empty, \
          so there is nothing to evaluate. Put a block in it, or take out what reads it."
     )]
-    EmptySlot { node: fieldform_scene::NodeId, slot: usize },
+    EmptySlot {
+        /// The block holding the empty slot: the first such in id order.
+        node: fieldform_scene::NodeId,
+        /// Which of its operand slots is empty, counted from nought in the order the block
+        /// lists its operands.
+        slot: usize,
+    },
     /// A block made before the curve it is built from, or one whose curve was taken out.
     ///
     /// **An empty [`fieldform_scene::CurveSlot`], the refusal an empty operand gets one kind
@@ -225,7 +314,10 @@ pub enum CompileError {
         "a block is waiting for a curve \u{2014} node {node:?} has not been told which curve \
          to build from, so there is nothing to evaluate. Pick one in the block."
     )]
-    WaitsForCurve { node: fieldform_scene::NodeId },
+    WaitsForCurve {
+        /// The block waiting for its curve: the first such in id order.
+        node: fieldform_scene::NodeId,
+    },
     /// A section asked for where it lies before it has been told which curve it is.
     ///
     /// The nodeless form of [`CompileError::WaitsForCurve`], for the readings that are handed an
@@ -233,6 +325,8 @@ pub enum CompileError {
     /// reader that cannot say whose it is.
     #[error("a section has not been told which curve it is, so there is nothing to lay out")]
     EmptySection,
+    /// A placement's uniform scale that resolved to nought or below; the scale as resolved.
+    /// Refused rather than clamped, since a clamp would draw the body at a size nobody asked for.
     #[error(
         "a transform's scale resolved to {0}, but a scale must be positive: zero collapses          the body to nothing and a negative one turns it inside out"
     )]
@@ -252,8 +346,12 @@ pub enum CompileError {
          {1} — change the ramp's output range"
     )]
     MorphDriverOutOfRange(f64, f64),
+    /// An offset's distance, a shell's thickness or an infill's wall reads a parameter that has
+    /// no value.
     #[error("an offset's distance could not be resolved to a number")]
     UnresolvedOffset,
+    /// A cylindrical lattice with no cells around its circumference, or a spherical one with
+    /// none around or none from pole to pole.
     #[error(
         "a cylindrical lattice needs at least one cell around its circumference, and this one \
          asks for none"
@@ -275,107 +373,149 @@ pub enum CompileError {
     /// message names which, so it can be said beside the field that was typed into.
     #[error("{0}")]
     Pattern(String),
+    /// A conformal lattice asking for no cells across each face of its surface.
     #[error(
         "a conformal lattice needs at least one cell across each face, and this one asks for \
          none"
     )]
     EmptyCellCount,
+    /// A lattice cell paired with a phase it has no form for: the cell's label, then "sheet",
+    /// "solid" or "strut". The panel never offers the pairing; a document can still carry it.
     #[error(
         "a {0} cell cannot be built as a {1} — a beam has no two sides to wall and a surface has          no struts to give a radius to"
     )]
     CellCannotTakeThatPhase(&'static str, &'static str),
+    /// A cell whose walls need a flat period, the honeycomb prism, laid over a map that has
+    /// none: the cell's label, then "cylindrical", "spherical" or "conformal".
     #[error(
         "a {0} cell cannot be laid over a {1} map yet \u{2014} its walls are measured in \
          millimetres across a flat period, and only a rectangular map is one. Use a rectangular \
          map, and turn or place the lattice to aim it."
     )]
     CellCannotTakeThatMap(&'static str, &'static str),
+    /// A cell drawn from a jittered seed grid laid over a conformal map, whose per-face
+    /// coordinates would stop the seed search at every face edge; the cell's label.
     #[error(
         "a {0} cell cannot follow a surface yet \u{2014} its seeds are found by searching the \
          cells around a point, and a conformal map gives each face its own coordinates, so the \
          search would stop at every face edge. Use a rectangular, cylindrical or spherical map."
     )]
     CellCannotTakeAConformalMap(&'static str),
+    /// A twist around a body with no bounded extent, so its reach from the axis, which the
+    /// step bound needs, is unknown.
     #[error(
         "a twist has to know how far the body reaches from the axis in order to say how far a \
          ray may step, and this one wraps something with no bounds"
     )]
     TwistNeedsBounds,
+    /// A shell around a body with no bounded extent, which would be an infinite slab.
     #[error(
         "a shell turns a body into a wall of a given thickness, and this one wraps something \
          with no bounds \u{2014} a shelled half-space is an infinite slab, which is not a body"
     )]
     ShellNeedsBounds,
+    /// An infill around a body with no bounded extent, which has no inside to fill.
     #[error(
         "an infill gives a body a skin and fills what is left, and this one wraps something with \
          no bounds \u{2014} a half-space has no inside to fill"
     )]
     InfillNeedsBounds,
+    /// An infill's wall below nought, in millimetres; the wall is measured inward from the body.
     #[error(
         "an infill's wall of {0} is below nought \u{2014} the wall is measured inward from the \
          body, so nought is the least it can be, and nought is plain infill"
     )]
     InfillWallBelowNought(f64),
+    /// A mirror whose plane names a node that is not a plane. Nothing raises it at present: a
+    /// mirror's plane is read as a frame, and a frame's source that is neither a plane nor a
+    /// point is refused with [`CompileError::NotAFrameSource`].
     #[error("a mirror's plane names a node that is not a plane")]
     MirrorNeedsAPlane,
+    /// A Scale block's factor that is not above nought, NaN included; the factor as resolved.
     #[error(
         "a scale factor of {0} is not a scale \u{2014} a negative one is a mirror, which has its \
          own block, and nought leaves nothing to read the body through"
     )]
     ScaleNeedsAPositiveFactor(f64),
+    /// A coil's or a thread's pitch that is not above nought, NaN included: which block, and the
+    /// pitch in millimetres.
     #[error("a {0}'s pitch of {1} is not a pitch \u{2014} it must be above nought")]
     HelixNeedsAPositivePitch(&'static str, f64),
+    /// A coil's or a thread's section that reaches the axis or past it: which block, and its
+    /// innermost radius in millimetres, nought or below.
     #[error(
         "the {0}'s section crosses the axis \u{2014} its innermost radius is {1}, and a helix is \
          read about an axis it cannot reach. Make the diameter larger or the section smaller."
     )]
     HelixSectionCrossesTheAxis(&'static str, f64),
+    /// A coil whose wire is wider along the axis than its pitch, so neighbouring turns would
+    /// overlap: the wire's diameter or side and the pitch, in millimetres.
     #[error(
         "the coil's wire is {0} across along the axis and the pitch is {1}, so the turns would \
          fuse \u{2014} make the pitch at least the wire, or the wire thinner"
     )]
     CoilTurnsWouldFuse(f64, f64),
+    /// A coil whose number of turns is not above nought, NaN included.
     #[error("a coil of {0} turns has no wire \u{2014} it must be above nought")]
     CoilNeedsTurns(f64),
+    /// A coil whose wire diameter or side, in millimetres, is not above nought.
     #[error("a coil's wire of {0} is not a wire \u{2014} it must be above nought")]
     CoilNeedsAWire(f64),
+    /// A thread whose length, in millimetres, is not above nought.
     #[error("a thread's length of {0} is not a length \u{2014} it must be above nought")]
     ThreadNeedsALength(f64),
+    /// A thread or a tapped hole naming a designation outside the metric coarse series this
+    /// build knows; the designation as typed.
     #[error(
         "{0:?} is not a thread this build knows \u{2014} it reads the metric coarse series, M2 to \
          M24; clear the designation to type the major diameter and pitch"
     )]
     UnknownThreadDesignation(String),
+    /// A hole whose entry and second point coincide, so it has no axis to be drilled along.
     #[error(
         "the hole's two points are in one place, so it has no direction to go into the material \
          \u{2014} move the second along the axis it should follow"
     )]
     HoleNeedsADirection,
+    /// A hole's diameter or depth that is not above nought: which size, as a phrase ("counterbore
+    /// depth"), and what it resolved to in millimetres.
     #[error("a hole's {0} of {1} is not a size \u{2014} it must be above nought")]
     HoleSizeNotPositive(&'static str, f64),
+    /// A counterbore or countersink no wider than the hole: which step, then its diameter and the
+    /// hole's, in millimetres.
     #[error(
         "the {0} is {1} across and the hole {2}, so there is no step \u{2014} make the {0} wider \
          than the hole"
     )]
     HoleStepNotWider(&'static str, f64, f64),
+    /// A counterbore or countersink as deep as a blind hole or deeper: which step, then its depth
+    /// and the hole's, in millimetres.
     #[error(
         "the {0} goes {1:.2} deep and the hole only {2:.2}, so nothing of the hole is left below \
          it \u{2014} make the hole deeper or the {0} shallower"
     )]
     HoleStepTooDeep(&'static str, f64, f64),
+    /// A countersink's or a drill point's included angle outside the open range nought to 180
+    /// degrees: which one, and the angle in degrees.
     #[error("a {0} of {1} degrees is not an angle a tool cuts \u{2014} between nought and 180")]
     HoleAngle(&'static str, f64),
+    /// A tapped blind hole whose thread runs deeper than the hole: the thread's depth and the
+    /// hole's, in millimetres.
     #[error(
         "the thread goes {0} deep and the hole only {1} \u{2014} a tap cannot cut below the bottom \
          of its hole; make the hole deeper or the thread shorter"
     )]
     ThreadDeeperThanHole(f64, f64),
+    /// A parameter driven by a node that is not a ramp. Only a ramp states how fast it can
+    /// change, which is the number every divisor above it is worked out from.
     #[error(
         "a parameter is driven by a node that is not a ramp — only a ramp may drive a \
          parameter, because only a ramp states how fast it can change, and that number is \
          what everything above it divides by"
     )]
     DrivenParameterNeedsARamp,
+    /// A lattice graded by a ramp whose own frame is not the default, which would read the ramp
+    /// in the lattice's frame rather than the world's.
     #[error(
         "a lattice whose wall, density or strut follows a ramp cannot also be aimed by its own \
          frame yet \u{2014} the ramp would be read in the lattice's frame rather than the \
@@ -383,26 +523,34 @@ pub enum CompileError {
          placement, which carries both."
     )]
     GradedLatticeCannotBeAimed,
+    /// A ramp wired into a parameter the kernel does not let a field drive. The string names the
+    /// parameter as a sentence would begin with it ("a lattice's cell size").
     #[error(
         "{0} cannot be driven by a field yet — only an offset's distance can. The rest resolve \
          to a single number when the graph is compiled, and giving them a value that varies \
          with position would silently cost each one its distance normalization"
     )]
     ParameterCannotBeDriven(&'static str),
+    /// A ramp's input or output range reads a parameter that has no value.
     #[error("a ramp's own numbers could not be resolved")]
     UnresolvedRamp,
+    /// An attractor's position, strength or falloff reads a parameter that has no value.
     #[error("an attractor's strength or falloff radius could not be resolved")]
     UnresolvedAttractor,
     /// An attractor pointed at a block that is not a point.
     #[error("an attractor can be drawn toward a curve or a point, and this names neither")]
     AttractorIsNotAPoint,
+    /// A ramp whose input range starts and ends at the same value. A reversed range is fine; it
+    /// runs the mapping backwards.
     #[error(
         "a ramp maps an input range onto an output range, and this one's input range is empty \
          — every point would map to the same end and the mapping would be a constant"
     )]
     EmptyRampRange,
+    /// A placement's translation or rotation reads a parameter that has no value.
     #[error("a transform's translation or rotation could not be resolved to three numbers")]
     UnresolvedPlacement,
+    /// A cage the document holds that could not be built into a field.
     #[error("failed to build a cage field: {0}")]
     Cage(#[from] fieldform_cage::CageError),
 }
@@ -649,8 +797,12 @@ impl Fold {
         }
     }
 
-    /// The copies of a grid a point has to look at, as indices (column `i mod columns` of row
-    /// `i div columns`).
+    /// The copies of a grid a point has to look at: the columns and the rows, each a run of
+    /// whole numbers, of which copy `row * columns + column` is one.
+    ///
+    /// Two runs and not a list of the copies, because this is asked at every reading of the
+    /// field: a list was three allocations a reading, in the one place the evaluator is written
+    /// to make none (`eval_in`).
     ///
     /// **Centred on the copy nearest the point among those that exist**, which is not the cell the
     /// point's own coordinates round to once the point is outside the grid. A row is clamped at its
@@ -661,7 +813,7 @@ impl Fold {
     /// over the box of copies — which for a convex quadratic is the unconstrained solution if it is
     /// inside, else the best of the four edges and the four corners — and each direction is then
     /// windowed by its own reach, or walked whole when the window covers it.
-    fn grid_window(&self, p: Point3<f64>) -> Vec<isize> {
+    fn grid_window(&self, p: Point3<f64>) -> (std::ops::Range<isize>, std::ops::Range<isize>) {
         let Fold::Grid { anchor, steps, dual, counts, reach } = self else {
             unreachable!("only a grid has a grid window");
         };
@@ -688,27 +840,290 @@ impl Fold {
                 offer(a, b);
             }
         }
-        let along = |centre: f64, n: usize, r: usize| -> Vec<isize> {
+        let along = |centre: f64, n: usize, r: usize| -> std::ops::Range<isize> {
             if 2 * r + 1 >= n {
-                return (0..n as isize).collect();
+                return 0..n as isize;
             }
             let centre = centre.round() as isize;
-            (-(r as isize)..=r as isize)
-                .map(|o| centre + o)
-                .filter(|i| *i >= 0 && *i < n as isize)
-                .collect()
+            // The window either side of the centre, less whatever of it is off the end.
+            (centre - r as isize).max(0)..(centre + r as isize + 1).min(n as isize)
         };
-        let columns_in = along(best.1, counts[0], reach[0]);
-        let rows_in = along(best.2, counts[1], reach[1]);
-        rows_in
-            .iter()
-            .flat_map(|b| columns_in.iter().map(move |a| b * counts[0] as isize + a))
-            .collect()
+        (along(best.1, counts[0], reach[0]), along(best.2, counts[1], reach[1]))
     }
 
     /// Whether the instances wrap round, which decides what happens past either end.
     fn wraps(&self) -> bool {
         matches!(self, Fold::Radial { .. })
+    }
+
+    /// The copies a point has to look at, each offered once: the window round the point's own
+    /// cell, `reach` cells either side, or every copy where the window is as wide as the pattern.
+    ///
+    /// **Clamped, for a row.** Past the last copy the cell index keeps counting, and a window
+    /// around a cell that does not exist finds nothing at all -- the field came back infinite
+    /// beyond the end of the row, which a test caught at once. The nearest instance to a point
+    /// past the end is the end one, so that is the cell to look around. A turn has no end to be
+    /// past, which is what `wraps` is.
+    ///
+    /// **A window as wide as the pattern walks the instances instead.** Folding is an
+    /// optimisation and stops being one there: past that width the offsets land on the same
+    /// instance more than once, which a minimum shrugs off and a rounded join's sum does not --
+    /// the copy would be counted twice and the surface pushed out. The shader decides it from
+    /// the same two numbers.
+    ///
+    /// **In the order a rounded join sums them**, which its sum depends on to the last place,
+    /// and walked rather than listed, because this is asked at every reading of the field and a
+    /// list is an allocation. A number that is no copy's -- off the end of a row -- is offered
+    /// all the same: which copies there are, and which are left out, is the asker's to know.
+    ///
+    /// Inlined always: it is the middle of a reading, and standing apart from the reading it cost
+    /// a pattern's value a sixth more than when the walk was written out where it is used. (A
+    /// twentieth of that is still there, and is not this function: with the walk put back where
+    /// it was and the rest of this file as it now is, a reading is slower again. It is where
+    /// the compiler lays the evaluator out, which any edit to this crate moves.)
+    #[inline(always)]
+    fn each_near(&self, reach: usize, count: usize, p: Point3<f64>, mut offer: impl FnMut(isize)) {
+        let n = count as isize;
+        if let Fold::Grid { counts, .. } = self {
+            let (columns_in, rows_in) = self.grid_window(p);
+            for row in rows_in {
+                for column in columns_in.clone() {
+                    offer(row * counts[0] as isize + column);
+                }
+            }
+        } else if 2 * reach + 1 >= count {
+            (0..n).for_each(offer);
+        } else {
+            let cell = self.cell(p);
+            let cell = if self.wraps() { cell } else { cell.clamp(0, n - 1) };
+            for offset in -(reach as isize)..=(reach as isize) {
+                let i = cell + offset;
+                offer(if self.wraps() { i.rem_euclid(n) } else { i });
+            }
+        }
+    }
+
+    /// Whether a point is on the axis a ring turns about, where it has no angle and so no cell:
+    /// every copy is as near as every other there, and which of them a window holds is chance.
+    fn has_no_cell_at(&self, p: Point3<f64>) -> bool {
+        match self {
+            Fold::Radial { at, axis, .. } | Fold::Arc { at, axis, .. } => {
+                let local = axis.inverse_transform_vector(&(p - at));
+                local.x == 0.0 && local.y == 0.0
+            }
+            Fold::Linear { .. } | Fold::Grid { .. } => false,
+        }
+    }
+
+    /// The copies the points of a box have to look at between them: every copy
+    /// [`Self::each_near`] offers at any point of the box, and perhaps more, never fewer.
+    ///
+    /// **This is what makes a bound over a box cost what a reading does.** The value at a point
+    /// has always looked at three copies of a thousand; the bound over a box, the detail in a
+    /// box and the normal each walked the thousand, and a mesher asks the first two of every
+    /// cell it judges. A plate with four hundred holes cost four microseconds a triangle to mesh
+    /// where one with eight cost under one (`examples/kernel_audit.rs`, `pattern`).
+    ///
+    /// The value over the box is the least over each point's own window, so what bounds it is
+    /// the copies in any of those windows: the cells the box's points fall in, and `reach`
+    /// either side. A cell is found from a coordinate along a step, which is greatest and least
+    /// at the box's corners, or from an angle about an axis, which the corners bound as long as
+    /// the box stands clear of the axis; where it does not, or where the answer cannot be put
+    /// as a run, it is every copy, which is what it always was.
+    ///
+    /// **The bound says what every copy together said, and is not always the same two
+    /// numbers.** Over a box that is in no copy its upper end can come out higher: the copy
+    /// least far from *all* of a distant box need not be nearest to any point of it. And over a
+    /// box outside a ring its lower end can come out higher, which is to say truer: a ring's
+    /// copies are each the body turned, a turned box is bounded over the larger box that holds
+    /// it, and a copy on the far side could claim to be nearer than the copies beside the box.
+    /// Neither end crosses nought for it, and nought is all either is compared with out there.
+    /// The tests hold the two against each other over thousands of boxes, and hold the mesh of
+    /// a row, a grid, two rings and part of a turn to the bit.
+    fn near_box(&self, reach: usize, count: usize, lo: Point3<f64>, hi: Point3<f64>) -> Near {
+        // Wider than any rounding in an angle or a sheared coordinate, and nothing beside a cell.
+        const PAD: f64 = 1e-9;
+        let n = count as isize;
+        let corner = |i: usize| {
+            Point3::new(
+                if i & 1 == 0 { lo.x } else { hi.x },
+                if i & 2 == 0 { lo.y } else { hi.y },
+                if i & 4 == 0 { lo.z } else { hi.z },
+            )
+        };
+        // The least and the greatest of a number read at the eight corners.
+        let range = |read: &dyn Fn(Point3<f64>) -> f64| {
+            (0..8).map(|i| read(corner(i))).fold((f64::INFINITY, f64::NEG_INFINITY), |(least, most), x| {
+                (least.min(x), most.max(x))
+            })
+        };
+        // The angles the box is seen at from the axis, as a run about its middle, or `None`
+        // where the box reaches the axis and is seen at all of them.
+        let angles = |at: &Point3<f64>, axis: &Rotation3<f64>| -> Option<(f64, f64)> {
+            let seen = |i: usize| axis.inverse_transform_vector(&(corner(i) - at));
+            let (x_lo, x_hi) = range(&|c| axis.inverse_transform_vector(&(c - at)).x);
+            let (y_lo, y_hi) = range(&|c| axis.inverse_transform_vector(&(c - at)).y);
+            if x_lo <= 0.0 && x_hi >= 0.0 && y_lo <= 0.0 && y_hi >= 0.0 {
+                return None;
+            }
+            // Clear of the axis, the box subtends less than half a turn, so its corners' angles
+            // about its own middle neither wrap nor leave any of it outside them.
+            let middle = ((y_lo + y_hi) * 0.5).atan2((x_lo + x_hi) * 0.5);
+            let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+            for i in 0..8 {
+                let local = seen(i);
+                let off = local.y.atan2(local.x) - middle;
+                let off = off - std::f64::consts::TAU * (off / std::f64::consts::TAU).round();
+                least = least.min(off);
+                most = most.max(off);
+            }
+            Some((middle + least - PAD, middle + most + PAD))
+        };
+        match self {
+            Fold::Grid { anchor, steps, dual, counts, reach } => {
+                let (columns, rows) = (counts[0] as f64 - 1.0, counts[1] as f64 - 1.0);
+                // A point outside the grid is read into the copy nearest it, which on steps at
+                // an angle is found by sliding along an edge ([`Self::grid_window`]): so its
+                // column is its own coordinate, or that coordinate moved by how far the point
+                // is past the first row or the last, times how much the steps lean.
+                let lean = steps[0].dot(&steps[1]);
+                let (lean_a, lean_b) = (lean / steps[0].norm_squared(), lean / steps[1].norm_squared());
+                let a = |c: Point3<f64>| (c - anchor).dot(&dual[0]);
+                let b = |c: Point3<f64>| (c - anchor).dot(&dual[1]);
+                let between = |ranges: [(f64, f64); 3]| {
+                    ranges.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(least, most), r| {
+                        (least.min(r.0), most.max(r.1))
+                    })
+                };
+                let (a_lo, a_hi) = between([
+                    range(&a),
+                    range(&|c| a(c) + b(c) * lean_a),
+                    range(&|c| a(c) + (b(c) - rows) * lean_a),
+                ]);
+                let (b_lo, b_hi) = between([
+                    range(&b),
+                    range(&|c| b(c) + a(c) * lean_b),
+                    range(&|c| b(c) + (a(c) - columns) * lean_b),
+                ]);
+                let along = |least: f64, most: f64, last: f64, n: usize, r: usize| {
+                    if 2 * r + 1 >= n || !(least.is_finite() && most.is_finite()) {
+                        return 0..n as isize;
+                    }
+                    let from = (least - PAD).clamp(0.0, last).round() as isize;
+                    let to = (most + PAD).clamp(0.0, last).round() as isize;
+                    (from - r as isize).max(0)..(to + r as isize + 1).min(n as isize)
+                };
+                Near::Grid {
+                    columns: along(a_lo, a_hi, columns, counts[0], reach[0]),
+                    rows: along(b_lo, b_hi, rows, counts[1], reach[1]),
+                    across: counts[0] as isize,
+                }
+            }
+            _ if 2 * reach + 1 >= count => Near::All,
+            Fold::Linear { unit, pitch, origin } => {
+                if *pitch <= 1e-12 {
+                    return Near::Run { from: -(reach as isize), to: reach as isize, round: false };
+                }
+                // A sum of three products, each of which rises or falls with its own coordinate
+                // in the arithmetic as it does on paper: no point of the box reads outside what
+                // its corners read, so there is nothing to pad.
+                let (least, most) = range(&|c| (c.coords.dot(unit) - origin) / pitch);
+                let (from, to) = (least.round() as isize, most.round() as isize);
+                Near::Run {
+                    from: from.clamp(0, n - 1) - reach as isize,
+                    to: to.clamp(0, n - 1) + reach as isize,
+                    round: false,
+                }
+            }
+            Fold::Radial { at, axis, count: around, origin } => {
+                let Some((least, most)) = angles(at, axis) else {
+                    return Near::All;
+                };
+                let step = std::f64::consts::TAU / *around as f64;
+                let from = ((least - origin) / step).round() as isize - reach as isize;
+                let to = ((most - origin) / step).round() as isize + reach as isize;
+                // Round the whole turn, or more: a copy would be offered twice.
+                if to - from + 1 >= n { Near::All } else { Near::Run { from, to, round: true } }
+            }
+            Fold::Arc { at, axis, count: around, step, origin } => {
+                let Some((least, most)) = angles(at, axis) else {
+                    return Near::All;
+                };
+                // The offset from the first copy, taken the short way round about the arc's own
+                // middle, as [`Self::cell`] takes it. Where the box lies across the far side of
+                // the arc its points are read into both ends, and that is not a run.
+                let middle = (*around as f64 - 1.0) * 0.5 * step;
+                let turns = |offset: f64| ((offset - middle) / std::f64::consts::TAU).round();
+                let (first, last) = (least - origin, most - origin);
+                if turns(first) != turns(last) {
+                    return Near::All;
+                }
+                let back = std::f64::consts::TAU * turns(first);
+                let from = ((first - back) / step).round() as isize;
+                let to = ((last - back) / step).round() as isize;
+                Near::Run {
+                    from: from.clamp(0, n - 1) - reach as isize,
+                    to: to.clamp(0, n - 1) + reach as isize,
+                    round: false,
+                }
+            }
+        }
+    }
+}
+
+/// Which of a pattern's copies the points of a box have to look at between them. See
+/// [`Fold::near_box`].
+enum Near {
+    All,
+    /// Copies `from` to `to`, both of them: taken round the count where the pattern closes on
+    /// itself, and otherwise only such of them as there are.
+    Run { from: isize, to: isize, round: bool },
+    /// A run of columns in a run of rows, of a grid `across` columns wide.
+    Grid { columns: std::ops::Range<isize>, rows: std::ops::Range<isize>, across: isize },
+}
+
+impl Near {
+    /// Each of them, once.
+    fn each(&self, count: usize, mut offer: impl FnMut(usize)) {
+        let n = count as isize;
+        match self {
+            Near::All => (0..count).for_each(offer),
+            Near::Run { from, to, round } => {
+                for i in *from..=*to {
+                    if *round {
+                        offer(i.rem_euclid(n) as usize);
+                    } else if (0..n).contains(&i) {
+                        offer(i as usize);
+                    }
+                }
+            }
+            Near::Grid { columns, rows, across } => {
+                for row in rows.clone() {
+                    for column in columns.clone() {
+                        offer((row * across + column) as usize);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by the tests that hold a pattern's folded answers to the answers of every copy walked:
+    /// while it is, a bound, a detail and a normal each walk every copy, as they all used to.
+    pub(super) static EVERY_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the copies are to be walked whole whatever the fold says; only ever so under test.
+fn every_copy() -> bool {
+    #[cfg(test)]
+    {
+        EVERY_COPY.with(|walked| walked.get())
+    }
+    #[cfg(not(test))]
+    {
+        false
     }
 }
 
@@ -718,7 +1133,7 @@ pub(crate) enum Op {
     /// A field with no inputs: a cage's limit surface, or a pipe around a curve.
     Leaf(std::sync::Arc<dyn ScalarField + Send + Sync>),
     /// A lattice whose phase's number -- wall, density or strut radius -- is a ramp's value at
-    /// the point: a graded lattice. `graded-lattice-spec.md` section 4.
+    /// the point: a graded lattice. The graded lattice spec section 4.
     ///
     /// **Not an offset over a lattice**, which is what grading was first built as and what it
     /// still is for a beam. A surface cell's field reads short, so an offset by `d` grows its
@@ -749,7 +1164,7 @@ pub(crate) enum Op {
         a: usize,
         b: usize,
         /// The reach, which may follow a ramp: a fillet larger at one end of a seam than the
-        /// other is this number varying through space (`round-chamfer-spec.md` §9.1).
+        /// other is this number varying through space (the round chamfer spec §9.1).
         radius: Amount,
         exponent: f64,
         /// How fast the gap to a critical surface can move against how fast the operands can,
@@ -762,7 +1177,7 @@ pub(crate) enum Op {
         divisor: f64,
         /// A chamfer's second leg, where its two legs differ: how far along `b` the bevel
         /// reaches from `a`, `radius` being how far along `a` it reaches from `b`
-        /// (`round-chamfer-spec.md` §9.2). Read by scaling the operands so the bevel is the
+        /// (the round chamfer spec §9.2). Read by scaling the operands so the bevel is the
         /// equal-legged one's, as [`Rim::scaled`] does for a rim. `None` for every other shape.
         second: Option<f64>,
     },
@@ -771,7 +1186,7 @@ pub(crate) enum Op {
     /// **1-Lipschitz for free at constant `t`**, which is why `divisor` is 1 there and why
     /// dragging `t` costs nothing. Every field composed here already divides by its own bound,
     /// so a convex combination of two of them cannot rise faster than either. A driven `t` adds
-    /// `(B − A)·∇t` and needs a real divisor — phase 2, `morph-spec.md` §4.3.
+    /// `(B − A)·∇t` and needs a real divisor — phase 2, the morph spec §4.3.
     Morph {
         a: usize,
         b: usize,
@@ -949,6 +1364,12 @@ impl Op {
     /// **Beside the evaluator deliberately.** An op kind added here and forgotten there produces
     /// a copy still pointing into the list it came from -- the same mistake `Node::remap_inputs`
     /// is written next to `Node::inputs` to prevent, one level down.
+    /// Every op index this one names, read through [`Op::inputs_mut`] so the two lists cannot
+    /// disagree.
+    pub(super) fn inputs(&self) -> Vec<usize> {
+        self.clone().inputs_mut().into_iter().map(|i| *i).collect()
+    }
+
     fn inputs_mut(&mut self) -> Vec<&mut usize> {
         match self {
             Op::Leaf(_) => Vec::new(),
@@ -1809,6 +2230,14 @@ impl GraphField {
                     // How the section changes on the way, with its numbers asked of the
                     // document; the kernel refuses what cannot be built, by name.
                     let law = sweep_law(document, law)?;
+                    // The window measured on the path at the default tolerance, as the shader
+                    // measures it, so every compile puts its ends in the same place.
+                    let law = match document.curves.get(spine) {
+                        Some(curve) if !law.is_plain() && tolerance_mm != crate::DEFAULT_TOLERANCE_MM => {
+                            law.measured_on(crate::Spine::of_curve(curve, crate::DEFAULT_TOLERANCE_MM).length(), path.length())
+                        }
+                        _ => law,
+                    };
                     let section_depth = built.depth();
                     let swept = crate::Swept::under_law(built, path, seed, held, law)
                         .map_err(|e| CompileError::BadSweep(*spine, e))?;
@@ -2762,7 +3191,7 @@ impl GraphField {
             // `incomplete` names, so there is no op to fold in -- and there is nothing to fold in
             // its place, because no value a missing input could supply keeps `distance` from
             // overestimating. The viewport prunes such a body and draws its siblings
-            // (`notebook-spec.md` 7.2); a compile asked for the whole part says why it cannot.
+            // (the notebook spec 7.2); a compile asked for the whole part says why it cannot.
             if incomplete.contains(&id) {
                 // A body that is, or reads, an open cage is refused for that, not for a hole
                 // it does not have.
@@ -2822,7 +3251,7 @@ impl GraphField {
     /// millimetre and must be divided by that to stay a distance. `sup|B − A|` is what the two
     /// operands' intervals give, and an interval is evaluated over the op list.
     ///
-    /// **This is the number `morph-spec.md` §4.3 asks for, and the reason it is worth the second
+    /// **This is the number the morph spec §4.3 asks for, and the reason it is worth the second
     /// pass is that the box-based bound beside it is not close.** Bounding each operand by the
     /// diagonal of the box enclosing both is exact only when the two shapes are as far apart as
     /// that box allows — and a morph is *for* shapes in the same place, which is the case it is
@@ -2876,7 +3305,7 @@ impl GraphField {
     ///
     /// **Asked once per query, at the world point, and handed down unchanged.** A blend under a
     /// placement or inside a pattern sees a local point, and the exactness a critical surface
-    /// is promised is pointwise in *world* space (`blend-integrity-spec.md` §6.4) — so this is
+    /// is promised is pointwise in *world* space (the blend integrity spec §6.4) — so this is
     /// never recomputed from whatever point a nested op happens to hold. Infinite when nothing
     /// is marked, which makes every fillet its full radius with no branch taken.
     fn gap_at(&self, p: Point3<f64>) -> f64 {
@@ -3009,16 +3438,6 @@ impl GraphField {
             // `Op::Pattern::reach` for why that is the whole answer and not a shortcut.
             Op::Pattern { input, inverse, fold, reach, excluded, left_out, radius, exponent, taper } => {
                 let n = inverse.len() as isize;
-                // **Some copies are not the block's to hold**: the ones the skip list names, and
-                // the one standing on the body when the block does not hold the body (see
-                // `Node::Pattern::join`). `excluded` says which, once, at compile.
-                // **Clamped, for a row.** Past the last copy the cell index keeps counting, and
-                // a window around a cell that does not exist finds nothing at all -- the field
-                // came back infinite beyond the end of the row, which a test caught at once.
-                // The nearest instance to a point past the end is the end one, so that is the
-                // cell to look around. A turn has no end to be past, which is what `wraps` is.
-                let cell = fold.cell(p);
-                let cell = if fold.wraps() { cell } else { cell.clamp(0, n - 1) };
                 let mut best = f64::INFINITY;
                 // **The n-ary smooth minimum, accumulated, not a pairwise fold.**
                 // `smooth_min` is `max(k, min aᵢ) − (Σ (k−aᵢ)₊ⁿ)^(1/n)`, and over more than two
@@ -3031,32 +3450,20 @@ impl GraphField {
                 // The radius this point gets, which is the whole radius unless a critical
                 // surface is near. See [`tapered`].
                 let k_eff = tapered(*radius, gap);
-                // **A window as wide as the pattern walks the instances instead.** Folding is
-                // an optimisation and stops being one here: past this width the offsets land on
-                // the same instance more than once, which a minimum shrugs off and the sum
-                // above does not — the copy would be counted twice and the surface pushed out.
-                // The shader decides it from the same two numbers.
-                let whole = 2 * *reach + 1 >= n as usize;
-                let window: Vec<isize> = if let Fold::Grid { .. } = fold {
-                    fold.grid_window(p)
-                } else if whole {
-                    (0..n).collect()
-                } else {
-                    (-(*reach as isize)..=(*reach as isize))
-                        .map(|offset| cell + offset)
-                        .map(|i| if fold.wraps() { i.rem_euclid(n) } else { i })
-                        .collect()
-                };
-                for i in window {
+                // Each copy in the point's window, read as it is come to ([`Fold::each_near`]).
+                // **Some copies are not the block's to hold**: the ones the skip list names, and
+                // the one standing on the body when the block does not hold the body (see
+                // `Node::Pattern::join`). `excluded` says which, once, at compile.
+                fold.each_near(*reach, inverse.len(), p, |i| {
                     if i < 0 || i >= n || excluded[i as usize] {
-                        continue;
+                        return;
                     }
                     let here = self.eval_in(*input, inverse[i as usize] * p, gap);
                     best = best.min(here);
                     if rounded {
                         inside += (k_eff - here).max(0.0).powf(*exponent);
                     }
-                }
+                });
                 if rounded {
                     // **Divided by W^(1/n), W being the instances this window sums**
                     // (blend-integrity-spec §3, option A). With W copies inside `k` at once and
@@ -3256,16 +3663,40 @@ impl GraphField {
             // sends the caller to a central difference. Exactly what `Op::Blend` answers, and
             // for the same reason.
             Op::Pattern { radius, .. } if *radius > 0.0 => None,
-            Op::Pattern { input, inverse, excluded, .. } => {
-                let best = inverse
-                    .iter()
-                    .zip(excluded)
-                    .filter(|(_, left_out)| !**left_out)
-                    .map(|(placement, _)| placement)
-                    .min_by(|a, b| {
-                        self.eval_in(*input, *a * p, gap)
-                            .total_cmp(&self.eval_in(*input, *b * p, gap))
-                    })?;
+            Op::Pattern { input, inverse, fold, reach, excluded, .. } => {
+                // The nearest copy, and the lowest-numbered of them where several are equally
+                // near -- with each copy read once. Asked as a comparison of two readings, which
+                // is how it was first written, every copy but the first was read twice: once as
+                // the newcomer and once more as the one to beat.
+                //
+                // **And only the copies the value itself looks at.** The nearest copy is in the
+                // point's own window or the value would be wrong, so the window is where it is
+                // looked for, and a normal on a row of four hundred costs what one on a row of
+                // eight does. Lowest-numbered, and not first come to, because a window round a
+                // turn comes to its copies out of order; and every copy on a ring's own axis,
+                // where they are all exactly as near and a window holds whichever it holds.
+                let n = inverse.len() as isize;
+                let mut nearest: Option<(isize, f64)> = None;
+                let mut offer = |i: isize| {
+                    if i < 0 || i >= n || excluded[i as usize] {
+                        return;
+                    }
+                    let here = self.eval_in(*input, inverse[i as usize] * p, gap);
+                    let nearer = nearest.is_none_or(|(at, least)| match least.total_cmp(&here) {
+                        std::cmp::Ordering::Greater => true,
+                        std::cmp::Ordering::Equal => i < at,
+                        std::cmp::Ordering::Less => false,
+                    });
+                    if nearer {
+                        nearest = Some((i, here));
+                    }
+                };
+                if every_copy() || fold.has_no_cell_at(p) {
+                    (0..n).for_each(&mut offer);
+                } else {
+                    fold.each_near(*reach, inverse.len(), p, &mut offer);
+                }
+                let best = &inverse[nearest?.0 as usize];
                 self.normal_in(*input, best * p, gap)
                     .map(|n| best.rotation.inverse() * n)
             }
@@ -3668,13 +4099,21 @@ impl GraphField {
             }
             // Each instance's box, combined the way a union combines them. A rotated box is
             // not axis-aligned, so its corners are bounded rather than used directly.
-            Op::Pattern { input, inverse, excluded, left_out, radius, reach, exponent, taper, .. } => {
-                let (least_lo, least_hi) = inverse
-                .iter()
-                .zip(excluded)
-                .filter(|(_, left_out)| !**left_out)
-                .map(|(m, _)| m)
-                .map(|m| {
+            //
+            // Each instance any point of the box looks at, that is ([`Fold::near_box`]): the
+            // rest are further from every point of it than these are, and bound nothing.
+            Op::Pattern { input, inverse, fold, excluded, left_out, radius, reach, exponent, taper } => {
+                let (mut least_lo, mut least_hi) = (f64::INFINITY, f64::INFINITY);
+                let near = if every_copy() {
+                    Near::All
+                } else {
+                    fold.near_box(*reach, inverse.len(), lo, hi)
+                };
+                near.each(inverse.len(), |i| {
+                    if excluded[i] {
+                        return;
+                    }
+                    let m = &inverse[i];
                     let (mut min, mut max) = (
                         Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY),
                         Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
@@ -3689,12 +4128,10 @@ impl GraphField {
                         min = Point3::new(min.x.min(q.x), min.y.min(q.y), min.z.min(q.z));
                         max = Point3::new(max.x.max(q.x), max.y.max(q.y), max.z.max(q.z));
                     }
-                    self.interval_at(*input, min, max)
-                })
-                .fold(
-                    (f64::INFINITY, f64::INFINITY),
-                    |(a_lo, a_hi), (b_lo, b_hi)| (a_lo.min(b_lo), a_hi.min(b_hi)),
-                );
+                    let (b_lo, b_hi) = self.interval_at(*input, min, max);
+                    least_lo = least_lo.min(b_lo);
+                    least_hi = least_hi.min(b_hi);
+                });
                 // A rounded fold sits at most one radius below the hard one and never above
                 // it, so the lower end drops by the radius and the upper end does not move.
                 // Loose on purpose: an interval that is too narrow prunes away geometry that
@@ -3820,15 +4257,26 @@ impl GraphField {
             Op::Blend { a, b, .. } | Op::Morph { a, b, .. } => {
                 least(self.detail_at(*a, lo, hi), self.detail_at(*b, lo, hi))
             }
-            Op::Pattern { input, inverse, excluded, .. } => inverse
-                .iter()
-                .zip(excluded)
-                .filter(|(_, left_out)| !**left_out)
-                .map(|(m, _)| {
+            // Of the copies any point of the box looks at, as the bound over it is: a copy whose
+            // surface passes through the box is the nearest thing to the points it passes
+            // through.
+            Op::Pattern { input, inverse, fold, reach, excluded, .. } => {
+                let mut finest = None;
+                let near = if every_copy() {
+                    Near::All
+                } else {
+                    fold.near_box(*reach, inverse.len(), lo, hi)
+                };
+                near.each(inverse.len(), |i| {
+                    if excluded[i] {
+                        return;
+                    }
+                    let m = &inverse[i];
                     let (l, h) = bounds_of(&|p| m * p);
-                    self.detail_at(*input, l, h)
-                })
-                .fold(None, least),
+                    finest = least(finest, self.detail_at(*input, l, h));
+                });
+                finest
+            }
             Op::Mirror { input, at, normal, join, .. } => {
                 let (l, h) = bounds_of(&|p| reflect(p, *at, *normal));
                 let reflected = self.detail_at(*input, l, h);
@@ -3872,6 +4320,7 @@ impl GraphField {
         self.ops.len()
     }
 
+    /// Whether there are no compiled steps, the companion of [`Self::len`].
     pub fn is_empty(&self) -> bool {
         self.ops.is_empty()
     }
@@ -4017,7 +4466,7 @@ pub(crate) fn resolved_edge(
     resolve: &dyn Fn(&fieldform_scene::ParamRef) -> Option<f64>,
 ) -> Result<Option<crate::Edge>, CompileError> {
     // A box's, a cylinder's or a cone's faces have no first and second, so its edges take one
-    // number only (`round-chamfer-spec.md` §9.2).
+    // number only (the round chamfer spec §9.2).
     if edge.second_leg().is_some() {
         return Err(CompileError::SecondLegOnAnEdge);
     }

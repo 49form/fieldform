@@ -93,15 +93,19 @@ use crate::{Normalization, Profile};
 /// Why a curve could not become a wall. Each names the number to change.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum WallError {
+    /// The curve had too few distinct points once tessellated to run along; the count it had.
     #[error(
         "a wall needs a curve with some length to run along, and this one has {0} distinct \
          point(s) after tessellation"
     )]
     TooFewPoints(usize),
+    /// The thickness asked for, in millimetres, which was not a number above nought.
     #[error("a wall needs a thickness above zero, and this one is {0} mm")]
     NoThickness(f64),
+    /// The index of the chain's first point with a coordinate that is not finite.
     #[error("a wall's curve has to be made of numbers, and point {0} of this one is not")]
     PointNotFinite(usize),
+    /// How far the curve strays from the plane it is read in, in millimetres.
     #[error(
         "a wall's curve must be flat, and this one strays {0:.3} mm from the plane it is being \
          read in. A thickness is measured across the curve, in its plane, and a curve that \
@@ -268,6 +272,8 @@ impl Wall {
         }
     }
 
+    /// Whether the wall runs round a closed loop, which has no ends, rather than along an open
+    /// chain.
     pub fn is_closed(&self) -> bool {
         matches!(self.shape, Shape::Closed { .. })
     }
@@ -359,7 +365,7 @@ impl Wall {
 
     /// The wall of this curve **scaled by `scale` about the origin and pushed out by
     /// `offset`**, with its thickness kept -- what a tapered sweep reads at a station
-    /// (`sweep-v2-spec.md` §2).
+    /// (the sweep v2 spec §2).
     ///
     /// **Taper acts on the curve; the thickness is the wall's own and is kept.** A wall round a
     /// loop is a band folded about a contour of the loop's distance, so scaling the loop and
@@ -737,8 +743,13 @@ impl Wall {
 /// flat. An extrusion holds one of these and asks it for a distance, and that is the whole of
 /// what it knows about it — which is how one solid serves a thick extrude and a thin one.
 #[derive(Debug, Clone)]
+// The profile is the common case and is read on every reading; boxing it to shrink the rarer
+// variants would put a pointer on the hot path.
+#[allow(clippy::large_enum_variant)]
 pub enum Footprint {
+    /// A closed profile, its inside the material: a thick extrude.
     Closed(Profile),
+    /// A band of thickness along a curve, open or closed: a thin extrude.
     Wall(Wall),
 }
 
@@ -801,7 +812,7 @@ impl Footprint {
     /// How deep the material goes, in millimetres: the most negative reading over a sampling
     /// of the section's box, which is a floor under the inradius -- a sample can miss the
     /// deepest point and never invent one. What a draft that narrows the section is held to
-    /// (`sweep-v2-spec.md` §2, by way of `round-chamfer-spec.md` §4's proxy): past this the
+    /// (the sweep v2 spec §2, by way of the round chamfer spec §4's proxy): past this the
     /// section has closed before the end of the path.
     ///
     /// **Then climbed from the deepest sample**, a compass search that halves its step, so a

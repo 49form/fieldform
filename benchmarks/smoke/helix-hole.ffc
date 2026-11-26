@@ -40,7 +40,7 @@ saveas file=target/helix-hole-thread.fform
 #    removed π·4.5²·20 = 1272.35  ->  30727.65
 new
 cube size=40,40,20 centre=0,0,10 'block'
-hole target=block at=-10,0,20 dir=0,0,-1 clearance_for=M8 fit=medium depth=through 'plate'
+hole target=block at=-10,0,20 dir=0,0,-1 clearance_for=M8 fit=medium depth=through into=plate 'clearance'
 expect target=plate volume=30727.65 tol=0.5%
 # B: a second hole on the same body joins the same difference: counterbored 6.6 / 11 × 6.5, through.
 #    removed π·(5.5²·6.5 + 3.3²·13.5) = 1079.58  ->  29648.07
@@ -52,7 +52,7 @@ saveas file=target/helix-hole-two-holes.fform
 #    cylinder π·9·12 = 339.29, point π·9·(3/tan 59°)/3 = 16.99  ->  32000 − 356.28 = 31643.72
 new
 cube size=40,40,20 centre=0,0,10 'block'
-hole target=block at=0,0,20 dir=0,0,-1 diameter=6 depth=12 tip_angle=118 'drilled'
+hole target=block at=0,0,20 dir=0,0,-1 diameter=6 depth=12 tip_angle=118 into=drilled
 expect target=drilled volume=31643.72 tol=0.5%
 saveas file=target/helix-hole-drilled.fform
 
@@ -60,7 +60,7 @@ saveas file=target/helix-hole-drilled.fform
 #    frustum π·3.2/3·(6.5² + 6.5·3.3 + 3.3²) = 249.96, bore π·3.3²·16.8 = 574.76  ->  31175.28
 new
 cube size=40,40,20 centre=0,0,10 'block'
-hole target=block at=0,0,20 dir=0,0,-1 hole=countersink diameter=6.6 sink_diameter=13 sink_angle=90 depth=through 'sunk'
+hole target=block at=0,0,20 dir=0,0,-1 hole=countersink diameter=6.6 sink_diameter=13 sink_angle=90 depth=through into=sunk
 expect target=sunk volume=31175.28 tol=0.5%
 saveas file=target/helix-hole-sunk.fform
 
@@ -68,7 +68,7 @@ saveas file=target/helix-hole-sunk.fform
 # it has to build, and the file is for the hand test to open.
 new
 cube size=40,40,20 centre=0,0,10 'block'
-hole target=block at=0,0,20 dir=0,0,-1 designation=M8 thread_depth=12 depth=16 tip_angle=118 'tapped'
+hole target=block at=0,0,20 dir=0,0,-1 designation=M8 thread_depth=12 depth=16 tip_angle=118 into=tapped
 saveas file=target/helix-hole-tapped.fform
 
 # --- Refused on purpose: each of these lines should print `!!` with its reason, and nothing else.

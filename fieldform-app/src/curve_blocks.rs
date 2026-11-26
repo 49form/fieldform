@@ -8,7 +8,7 @@ use crate::*;
 ///
 /// Joining the ends was the only answer while a block could be built on a closed profile and
 /// nothing else. A curve can be given a thickness instead, and that is a checkbox on the very
-/// block the refusal is about — so the refusal says so (`outline-wall-spec.md` §6).
+/// block the refusal is about — so the refusal says so (the outline wall spec §6).
 pub(crate) const OR_A_WALL: &str = "Or turn on Wall in the block to give the curve a thickness instead.";
 
 /// A block that is built from curves, for the one function that makes any of them waiting
@@ -128,7 +128,7 @@ pub(crate) struct LoftReadings {
     /// How far each section's plane is from square to the centerline where it sits, in degrees.
     pub(crate) tilts: Vec<f64>,
     /// The narrowest the solid gets between two sections as a share of the smaller, and
-    /// which span -- `loft-spec.md` §6.
+    /// which span -- the loft spec §6.
     pub(crate) neck: Option<(usize, f64)>,
     /// The centerline the loft built for itself, when it was given none, for the viewport to
     /// draw dashed.

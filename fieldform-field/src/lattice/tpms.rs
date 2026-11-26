@@ -14,11 +14,17 @@ use nalgebra::{Point3, Vector3};
 /// canonical example of D5's plugin surface.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TpmsKind {
+    /// The gyroid: `sin x cos y + sin y cos z + sin z cos x`.
     Gyroid,
+    /// The primitive surface: `cos x + cos y + cos z`.
     SchwarzP,
+    /// The diamond surface: the four-term sum of sines and cosines in [`TpmsKind::f`].
     SchwarzD,
+    /// The I-WP surface: `2(cos x cos y + cos y cos z + cos z cos x) − (cos 2x + cos 2y + cos 2z)`.
     SchoenIwp,
+    /// `3(cos x + cos y + cos z) + 4 cos x cos y cos z`.
     Neovius,
+    /// `cos 2x sin y cos z + cos x cos 2y sin z + sin x cos y cos 2z`.
     FischerKochS,
 }
 
@@ -54,6 +60,8 @@ impl From<fieldform_scene::LatticeCell> for TpmsKind {
 }
 
 impl TpmsKind {
+    /// Every surface once. The order is load-bearing: the measured `SOLID_FLOOR` table is indexed
+    /// by position in it.
     pub const ALL: [TpmsKind; 6] = [
         TpmsKind::Gyroid,
         TpmsKind::SchwarzP,
@@ -63,6 +71,7 @@ impl TpmsKind {
         TpmsKind::FischerKochS,
     ];
 
+    /// The surface's name as the panel and the console's messages show it.
     pub fn label(self) -> &'static str {
         match self {
             TpmsKind::Gyroid => "Gyroid",
@@ -293,7 +302,7 @@ impl TpmsKind {
     /// | Neovius | 6% | 30% at 8% |
     ///
     /// Found when a graded Fischer-Koch S "went solid" and a typed wall of the same thickness
-    /// turned out to have done the same (`graded-lattice-spec.md` section 6). The limit is the
+    /// turned out to have done the same (the graded lattice spec section 6). The limit is the
     /// cell's, typed or graded, and nothing said so where the number is typed.
     pub fn wall_limit(self) -> f64 {
         match self {
@@ -384,7 +393,7 @@ impl TpmsKind {
     /// its value runs from −5 to +3, and half its volume lies below **0.232**.
     ///
     /// That is the whole justification for the table, and it is worth saying which cell supplied
-    /// it, because the spec predicted a different one. `lattice-cell-additions-spec.md` §4 named
+    /// it, because the spec predicted a different one. The lattice cell additions spec §4 named
     /// *Neovius* as the cell whose labyrinths are unequal; measured, Neovius is antisymmetric
     /// (±13) and Schoen IWP is the odd one. Either way a build that had assumed symmetry from
     /// the first three cells would return a different amount of material than the number typed,

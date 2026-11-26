@@ -70,6 +70,7 @@
 //! `examples/mesh_export_judged.rs` holds the closed-form shapes to it.
 
 use nalgebra::{Matrix3, Point3, Vector3};
+use rayon::prelude::*;
 
 use crate::{FieldMesh, ScalarField};
 
@@ -116,8 +117,14 @@ impl Cell {
 
     /// The eight children, in the same bit order as [`Cell::corner`].
     fn children(&self) -> [Cell; 8] {
+        std::array::from_fn(|c| self.child(c))
+    }
+
+    /// Child `c` alone. Every walk down the tree wants one child of a cell and not its seven
+    /// siblings, and the balance and the contour are nothing but such walks.
+    fn child(&self, c: usize) -> Cell {
         let h = self.size * 0.5;
-        std::array::from_fn(|c| Cell {
+        Cell {
             lo: Point3::new(
                 self.lo.x + if c & 1 != 0 { h } else { 0.0 },
                 self.lo.y + if c & 2 != 0 { h } else { 0.0 },
@@ -125,12 +132,12 @@ impl Cell {
             ),
             size: h,
             depth: self.depth + 1,
-        })
+        }
     }
 }
 
 /// What one leaf knows about the surface inside it.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Leaf {
     /// The cell the leaf fills. The traversal carries each cell beside the tree rather than
     /// reading it here, so only the tests' depth count reads it, and only the tests store it.
@@ -148,7 +155,23 @@ pub struct Leaf {
     pub of_edge: [u8; 12],
     /// Signs at the eight corners: `true` where the field is inside.
     pub inside: [bool; 8],
+    /// The number the contour gave this leaf's first vertex, or [`NOT_WRITTEN`] until an edge
+    /// reaches for it.
+    ///
+    /// **Kept in the leaf, where the contour used to keep a table of every leaf beside the tree.**
+    /// Each quad asks four leaves for their vertices' numbers, and the table answered each from a
+    /// hash of the leaf's address: a million entries on a mesh of a million vertices, so nearly
+    /// every one of four million lookups was a miss in the cache as well as a hash. The leaf is
+    /// already in hand when the question is asked. Only a leaf's second and later sheets still go
+    /// to a table, and there are few of those.
+    ///
+    /// Atomic because the tree is shared between the cores that walk it for balancing; the
+    /// contour that writes this is one walk on one thread.
+    pub first_index: std::sync::atomic::AtomicU32,
 }
+
+/// What [`Leaf::first_index`] holds before the contour has written the leaf's vertex.
+const NOT_WRITTEN: u32 = u32::MAX;
 
 /// The tree.
 #[derive(Debug)]
@@ -342,8 +365,158 @@ struct Hermite {
     off: f64,
 }
 
-fn hermite(field: &(dyn ScalarField + Sync), cell: &Cell) -> Option<Hermite> {
-    let values: [f64; 8] = std::array::from_fn(|c| field.distance(cell.corner(c)));
+/// What the eight children of one cell have asked of the field at the places they share.
+///
+/// **Eight siblings have 27 corners between them, not 64, and 54 edges, not 96.** Each child
+/// reads the field at its own eight corners and works out the crossing on each of its own
+/// edges that changes sign -- a search of a dozen readings and, for a field with no normal of
+/// its own, six more to difference one. A corner of the block belongs to as many as eight of the
+/// children and an edge to as many as four, and each asked for itself. Counted on a gyroid wall,
+/// the tree asked for 5.1 million crossings to place 0.93 million vertices
+/// (`examples/kernel_audit.rs`).
+///
+/// **Shared between siblings only, because between siblings it is the same question to the
+/// bit.** A child's corner is its parent's corner plus nought or a half, plus nought or a half
+/// again, so the two children either side of a point inside the block reach it by the same sum
+/// and hold the same number. Children of *different* parents reach a point between them by
+/// different sums, which can differ in the last place; sharing there would give a mesh that is
+/// as good and is not this one. So this is kept by the parent, for as long as its children are
+/// being judged, and the tree is the tree it was.
+///
+/// Three points to an axis, so a point is `x + 3y + 9z` with each of them nought, one or two;
+/// an edge is the point it leaves from and the axis it leaves along.
+struct Siblings {
+    corners: [f64; 27],
+    /// A bit for each corner that has been read.
+    read: u32,
+    crossings: [(Point3<f64>, Vector3<f64>); 81],
+    /// A bit for each edge whose crossing has been worked out.
+    worked_out: u128,
+}
+
+impl Siblings {
+    fn new() -> Self {
+        Self {
+            corners: [0.0; 27],
+            read: 0,
+            crossings: [(Point3::origin(), Vector3::zeros()); 81],
+            worked_out: 0,
+        }
+    }
+
+    /// The field's value at point `at`, if a sibling has read it.
+    fn corner(&self, at: usize) -> Option<f64> {
+        (self.read & (1 << at) != 0).then(|| self.corners[at])
+    }
+
+    fn keep_corner(&mut self, at: usize, value: f64) {
+        self.corners[at] = value;
+        self.read |= 1 << at;
+    }
+
+    /// The crossing on the edge leaving point `from` along `axis`, if a sibling has worked it
+    /// out.
+    fn crossing(&self, from: usize, axis: usize) -> Option<(Point3<f64>, Vector3<f64>)> {
+        let slot = axis * 27 + from;
+        (self.worked_out & (1 << slot) != 0).then(|| self.crossings[slot])
+    }
+
+    fn keep_crossing(&mut self, from: usize, axis: usize, crossing: (Point3<f64>, Vector3<f64>)) {
+        let slot = axis * 27 + from;
+        self.crossings[slot] = crossing;
+        self.worked_out |= 1 << slot;
+    }
+}
+
+/// Where a cell's children keep what they share: the parent's own to write to where they are
+/// built in turn, and behind a lock where they are built side by side.
+///
+/// Side by side, the lock is held to look and to keep and never while the field is read, so the
+/// children do not wait on each other for a reading. Two of them may then both read what neither
+/// had found yet. That is one reading more than was needed and the same number twice: the field
+/// answers a point the same whoever asks.
+enum Kept<'a> {
+    InTurn(&'a mut Siblings),
+    SideBySide(&'a std::sync::Mutex<Siblings>),
+}
+
+/// One of a cell's eight children, with what its siblings have asked so far.
+struct Among<'a> {
+    siblings: Kept<'a>,
+    /// Which child, in the bit order of [`Cell::children`].
+    child: usize,
+}
+
+impl Among<'_> {
+    /// Which of the block's 27 points this child's corner `corner` is.
+    fn point(&self, corner: usize) -> usize {
+        let along = |bit: usize| ((self.child >> bit) & 1) + ((corner >> bit) & 1);
+        along(0) + 3 * along(1) + 9 * along(2)
+    }
+
+    /// The field's value at this child's corner `corner`, read by `read` if no sibling has.
+    fn corner(&mut self, corner: usize, read: impl FnOnce() -> f64) -> f64 {
+        let at = self.point(corner);
+        match &mut self.siblings {
+            Kept::InTurn(siblings) => siblings.corner(at).unwrap_or_else(|| {
+                let value = read();
+                siblings.keep_corner(at, value);
+                value
+            }),
+            Kept::SideBySide(siblings) => {
+                let known = siblings.lock().unwrap_or_else(|held| held.into_inner()).corner(at);
+                known.unwrap_or_else(|| {
+                    let value = read();
+                    siblings.lock().unwrap_or_else(|held| held.into_inner()).keep_corner(at, value);
+                    value
+                })
+            }
+        }
+    }
+
+    /// The crossing on the edge leaving this child's corner `corner` along `axis`, worked out by
+    /// `work_out` if no sibling has.
+    fn crossing(
+        &mut self,
+        corner: usize,
+        axis: usize,
+        work_out: impl FnOnce() -> (Point3<f64>, Vector3<f64>),
+    ) -> (Point3<f64>, Vector3<f64>) {
+        let from = self.point(corner);
+        match &mut self.siblings {
+            Kept::InTurn(siblings) => siblings.crossing(from, axis).unwrap_or_else(|| {
+                let crossing = work_out();
+                siblings.keep_crossing(from, axis, crossing);
+                crossing
+            }),
+            Kept::SideBySide(siblings) => {
+                let known =
+                    siblings.lock().unwrap_or_else(|held| held.into_inner()).crossing(from, axis);
+                known.unwrap_or_else(|| {
+                    let crossing = work_out();
+                    siblings
+                        .lock()
+                        .unwrap_or_else(|held| held.into_inner())
+                        .keep_crossing(from, axis, crossing);
+                    crossing
+                })
+            }
+        }
+    }
+}
+
+fn hermite(
+    field: &(dyn ScalarField + Sync),
+    cell: &Cell,
+    mut among: Option<Among<'_>>,
+) -> Option<Hermite> {
+    let mut values = [0.0f64; 8];
+    for (c, value) in values.iter_mut().enumerate() {
+        *value = match among.as_mut() {
+            Some(among) => among.corner(c, || field.distance(cell.corner(c))),
+            None => field.distance(cell.corner(c)),
+        };
+    }
     let inside: [bool; 8] = std::array::from_fn(|c| values[c] <= 0.0);
     let (of_edge, sheets) = sheets_of(&inside);
     if sheets == 0 {
@@ -366,9 +539,16 @@ fn hermite(field: &(dyn ScalarField + Sync), cell: &Cell) -> Option<Hermite> {
             continue;
         }
         let s = sheet as usize;
-        let (pa, pb) = (cell.corner(ea), cell.corner(eb));
-        let p = crate::mesh::refine_crossing(field, pa, pb, values[ea], values[eb]);
-        let n = crate::mesh::surface_normal(field, p, cell.size * 1e-3);
+        let work_out = || {
+            let (pa, pb) = (cell.corner(ea), cell.corner(eb));
+            let p = crate::mesh::refine_crossing(field, pa, pb, values[ea], values[eb]);
+            (p, crate::mesh::surface_normal(field, p, cell.size * 1e-3))
+        };
+        // The edge leaves the lower of its two corners, and the twelve are listed four to an axis.
+        let (p, n) = match among.as_mut() {
+            Some(among) => among.crossing(ea, e / 4, work_out),
+            None => work_out(),
+        };
         a[s] += n * n.transpose();
         b[s] += n * n.dot(&p.coords);
         mass[s] += p.coords;
@@ -384,9 +564,10 @@ fn hermite(field: &(dyn ScalarField + Sync), cell: &Cell) -> Option<Hermite> {
     let mut off: f64 = 0.0;
     for s in 0..sheets {
         if count[s] == 0 {
-            // A sheet whose corners are inside but whose edges never cross is one the cell only
-            // touches. It still needs a vertex, or an edge reaching for it finds nothing — the
-            // centre is the honest placeholder, and nothing will ask unless an edge does.
+            // A sheet whose corners are inside but whose edges never cross: every corner of the
+            // cell is in the body. The leaf still has to have a vertex, and the centre stands in
+            // for one -- which is honest only because nothing is to ask for it: a leaf an edge
+            // would reach for is divided first ([`grazed`]).
             vertices.push(Point3::from(
                 (cell.lo.coords + cell.hi().coords) * 0.5,
             ));
@@ -464,7 +645,7 @@ pub(crate) fn build_cancellable(
     let root = root_cell(bounds);
     // Infinite when the field declares nothing, which leaves the rule below switched off.
     let feature = field.feature_size().unwrap_or(f64::INFINITY);
-    let mut tree = descend(field, &root, tol, feature, cancel);
+    let mut tree = descend(field, &root, tol, feature, cancel, None);
     balance(&mut tree, root, field, tol, feature, cancel);
     (tree, root)
 }
@@ -475,6 +656,7 @@ fn descend(
     tol: &MeshTolerance,
     feature: f64,
     cancel: &crate::Cancel,
+    among: Option<Among<'_>>,
 ) -> Tree {
     // **Checked at every cell**, which is where the mesher spends its time — a Fine mesh is
     // most of a minute of this recursion and nothing else. An atomic load against a cell's worth
@@ -483,7 +665,7 @@ fn descend(
     if cancel.is_cancelled() {
         return Tree::Empty { inside: false };
     }
-    match decide(field, cell, tol, feature) {
+    match decide(field, cell, tol, feature, among) {
         Decided::Branch => branch(field, cell, tol, feature, cancel),
         Decided::Done(tree) => {
             // Charged for what it holds, so a run past its memory stops itself here rather than
@@ -543,11 +725,16 @@ fn surface_inside(field: &(dyn ScalarField + Sync), cell: &Cell) -> bool {
 
 /// Decides one cell, without descending into its children — the whole of the rule a cell is
 /// judged by, so that the tree and the memory estimate's walk over it cannot disagree.
+///
+/// `among` is what the cell's siblings have already asked of the field, when it is being judged
+/// beside them. It changes what is asked and nothing that is answered: a cell judged alone, as
+/// the estimate judges it, is decided the same.
 fn decide(
     field: &(dyn ScalarField + Sync),
     cell: &Cell,
     tol: &MeshTolerance,
     feature: f64,
+    among: Option<Among<'_>>,
 ) -> Decided {
     // Whether the surface can be in here at all, from the field's own interval bound. This is
     // the step that makes an octree cheaper than a grid rather than merely differently shaped.
@@ -571,7 +758,7 @@ fn decide(
         return Decided::Branch;
     }
 
-    match hermite(field, cell) {
+    match hermite(field, cell, among) {
         // **Larger than the field's thinnest feature, and the surface may be here: look
         // closer.** No corner changed sign, but a wall thinner than this cell could lie between
         // two corners with both outside it — and a sheet lattice is nothing but such walls, so
@@ -612,6 +799,11 @@ fn decide(
         // edge actually reaches for it, so a cell the surface really misses is never indexed
         // and the guess is discarded unread. Placed by one Newton step from the centre, which
         // is where the surface would be if it is here at all.
+        //
+        // **And where an edge would reach for it, the cell is divided after all** -- by the
+        // balance, which is where the finer neighbour with the crossing is known ([`grazed`]).
+        // That is the subdividing the paragraph above gave up on, asked of the handful of cells
+        // it is true of instead of the shell of cells the bound cannot rule out.
         None => {
             let centre = Point3::from((cell.lo.coords + cell.hi().coords) * 0.5);
             let value = field.distance(centre);
@@ -632,6 +824,7 @@ fn decide(
                 // No corner changed sign, so every corner is on the same side and the cell
                 // reports that honestly. Nothing here invents a crossing.
                 inside: [value <= 0.0; 8],
+                first_index: std::sync::atomic::AtomicU32::new(NOT_WRITTEN),
             })))
         }
         Some(h) => {
@@ -655,6 +848,7 @@ fn decide(
                 normals: h.normals,
                 of_edge: h.of_edge,
                 inside: h.inside,
+                first_index: std::sync::atomic::AtomicU32::new(NOT_WRITTEN),
             })))
         }
     }
@@ -679,6 +873,20 @@ fn onto_surface(field: &(dyn ScalarField + Sync), mut v: Point3<f64>, cell: &Cel
     )
 }
 
+/// Down to this depth a branch's eight children are built side by side, each on whichever core
+/// is free; below it they are built in turn.
+///
+/// **The tree is the same tree either way.** A cell is judged from the field and its own box and
+/// from nothing a sibling decides (`decide`), and the children are kept in their own order, so
+/// which core built which changes no cell, no vertex and no bit of the mesh. What it changes is
+/// the wait: the build was one recursion on one thread, and on a mesh of 1.9 million triangles it
+/// was 8.8 s of a default export while fifteen cores stood idle (`examples/kernel_audit.rs`).
+///
+/// Six levels is 8^6 cells at most to hand out, far more than there are cores, so a region that
+/// refines deeply does not leave the others waiting on it -- and few enough that the handing out
+/// is nothing beside the cells under each one.
+const PARALLEL_DEPTH: u32 = 6;
+
 fn branch(
     field: &(dyn ScalarField + Sync),
     cell: &Cell,
@@ -690,8 +898,24 @@ fn branch(
         return Tree::Empty { inside: false };
     }
     let kids = cell.children();
+    if cell.depth < PARALLEL_DEPTH {
+        let siblings = std::sync::Mutex::new(Siblings::new());
+        let built: Vec<Tree> = kids
+            .par_iter()
+            .enumerate()
+            .map(|(c, kid)| {
+                let among = Among { siblings: Kept::SideBySide(&siblings), child: c };
+                descend(field, kid, tol, feature, cancel, Some(among))
+            })
+            .collect();
+        let built: Box<[Tree; 8]> =
+            built.into_boxed_slice().try_into().expect("a cell has eight children");
+        return Tree::Branch(built);
+    }
+    let mut siblings = Siblings::new();
     Tree::Branch(Box::new(std::array::from_fn(|c| {
-        descend(field, &kids[c], tol, feature, cancel)
+        let among = Among { siblings: Kept::InTurn(&mut siblings), child: c };
+        descend(field, &kids[c], tol, feature, cancel, Some(among))
     })))
 }
 
@@ -709,33 +933,189 @@ fn max_depth(tree: &Tree, here: u32) -> u32 {
 }
 
 /// The subtree covering `p`, descended no further than `limit`.
-fn subtree_at<'a>(tree: &'a Tree, cell: Cell, p: Point3<f64>, limit: u32) -> (&'a Tree, u32) {
+fn subtree_at(tree: &Tree, cell: Cell, p: Point3<f64>, limit: u32) -> (&Tree, u32) {
     match tree {
         Tree::Branch(kids) if cell.depth < limit => {
             let mid = cell.size * 0.5;
             let c = usize::from(p.x >= cell.lo.x + mid)
                 | usize::from(p.y >= cell.lo.y + mid) << 1
                 | usize::from(p.z >= cell.lo.z + mid) << 2;
-            subtree_at(&kids[c], cell.children()[c], p, limit)
+            subtree_at(&kids[c], cell.child(c), p, limit)
         }
         _ => (tree, cell.depth),
     }
 }
 
-/// Leaves whose face-neighbour is more than one level finer than they are.
-fn unbalanced(tree: &Tree, cell: Cell, root: &Tree, root_cell: Cell, out: &mut Vec<Cell>) {
+/// Where the tree was divided in the round before, so that the next round looks only there.
+///
+/// **A round used to walk the whole tree to find what the last one had put out of step.** Six
+/// rounds on a lattice's tree of 1.2 million leaves, a third of a second each on one thread, to
+/// divide 25 454 cells, then 11 074, then 1 870, 168, 12 and none: 2.5 s, and on every thread
+/// as long as building the tree had taken, 380 ms beside 376 -- most of it spent finding
+/// nothing where nothing had changed. Looking for the leaves a crossing reaches for as well
+/// ([`grazed`]) made that 4.2 s. Looking only where something was divided, the two together
+/// are 1.7 s, and 255 ms on every thread: timed in this file's tests as the change was made,
+/// the walks turn about in one process, since the balance by itself is not something an
+/// example can call.
+///
+/// A leaf wants dividing because of what stands in the cells beside it -- across its faces, to
+/// be out of step, and across its edges too, to be reached for ([`grazed`]). So a division can
+/// change the answer only for leaves with the divided cell somewhere in the block of
+/// three-by-three-by-three cells of their own size round them, and a part of the tree with no
+/// division in its own block holds no such leaf: every leaf in it is smaller than it and inside
+/// it. That is what is asked of each part as the walk comes to it.
+///
+/// Kept as a bit a cell for every level down to the children of the deepest cell divided, and
+/// no further than [`Changed::DEPTH`]: set where a divided cell lies in the cell, is it, or
+/// covers it, so that a block is twenty-seven bits to look at whatever the sizes of the cell
+/// asking and the cell divided. Below the last level a cell asks about the block at that level,
+/// which is larger than its own and so errs towards looking.
+///
+/// **Making this must cost nothing beside what it saves, on a small tree as well.** The first
+/// version kept every level to the depth limit and set a covered cell a bit at a time: fifteen
+/// milliseconds of a lattice's two hundred and fifty, which is nothing, and five on a bracket
+/// whose whole balance was five on every thread, which is not -- the cells a flat face is
+/// divided into are large, and each covered tens of thousands of bits. So the levels stop
+/// where the divided cells do, and a covered cell is filled a row at a time, which is whole
+/// words once a row is sixty-four long: six milliseconds on the lattice and under half of one
+/// on the bracket, whose balance is five again.
+struct Changed {
+    /// The bits, a level to a vector. Empty while everything counts as changed, which is the
+    /// first round.
+    levels: Vec<Vec<u64>>,
+    root: Cell,
+}
+
+impl Changed {
+    /// 256 cells to an axis at the last level at most, two megabytes of bits: about the size of
+    /// a leaf of a mesh worth the saving, and nothing beside the tree. A level more was tried on
+    /// a tree whose leaves are a level deeper, and saved nothing: 2.24 s on one thread either
+    /// way, with 25 ms of marking where there had been 6.
+    const DEPTH: u32 = 8;
+
+    /// Everything, which is what has changed before anything has been looked at.
+    fn everything(root: Cell) -> Self {
+        Self { levels: Vec::new(), root }
+    }
+
+    /// The cells just divided.
+    fn of(root: Cell, divided: &[Cell]) -> Self {
+        let last = divided.iter().map(|cell| cell.depth + 1).max().unwrap_or(0).min(Self::DEPTH);
+        let mut levels: Vec<Vec<u64>> =
+            (0..=last).map(|level| vec![0u64; (1usize << (3 * level)).div_ceil(64)]).collect();
+        for cell in divided {
+            let at = cell.depth.min(last);
+            let [x, y, z] = Self::place(&root, cell, at);
+            for level in 0..=last {
+                let bits = &mut levels[level as usize];
+                if level <= at {
+                    // The cell it lies in, or is.
+                    let up = at - level;
+                    let bit = ((z >> up) << (2 * level)) | ((y >> up) << level) | (x >> up);
+                    bits[bit / 64] |= 1 << (bit % 64);
+                } else if cell.depth == at {
+                    // The cells it covers, a row along x at a time. A row starts at a multiple
+                    // of its own length, so a short one lies within a word and a long one is
+                    // words whole.
+                    let down = level - at;
+                    let run = 1usize << down;
+                    for dz in 0..run {
+                        for dy in 0..run {
+                            let first = (((z << down) + dz) << (2 * level))
+                                | (((y << down) + dy) << level)
+                                | (x << down);
+                            if run >= 64 {
+                                bits[first / 64..(first + run) / 64].fill(u64::MAX);
+                            } else {
+                                bits[first / 64] |= ((1u64 << run) - 1) << (first % 64);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Self { levels, root }
+    }
+
+    /// Which cell of `level` a cell's middle is in, counted from the root's corner.
+    fn place(root: &Cell, cell: &Cell, level: u32) -> [usize; 3] {
+        let across = (1usize << level) as f64;
+        std::array::from_fn(|i| {
+            let along = (cell.lo[i] + cell.size * 0.5 - root.lo[i]) / root.size * across;
+            (along.floor().max(0.0) as usize).min((1usize << level) - 1)
+        })
+    }
+
+    /// Whether anything was divided in the block of three by three by three cells of `cell`'s own
+    /// size round it.
+    fn near(&self, cell: &Cell) -> bool {
+        if self.levels.is_empty() {
+            return true;
+        }
+        let level = cell.depth.min(self.levels.len() as u32 - 1);
+        let across = 1isize << level;
+        let [x, y, z] = Self::place(&self.root, cell, level).map(|at| at as isize);
+        let bits = &self.levels[level as usize];
+        for dz in -1isize..=1 {
+            for dy in -1isize..=1 {
+                for dx in -1isize..=1 {
+                    let (x, y, z) = (x + dx, y + dy, z + dz);
+                    if x < 0 || y < 0 || z < 0 || x >= across || y >= across || z >= across {
+                        continue;
+                    }
+                    let bit = ((z << (2 * level)) | (y << level) | x) as usize;
+                    if bits[bit / 64] & (1 << (bit % 64)) != 0 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Leaves that have to be divided: more than one level coarser than a neighbour across a face,
+/// or with no crossing of their own and one on their boundary all the same ([`grazed`]).
+///
+/// Read-only, so the subtrees near the root are walked side by side and their finds joined in
+/// the order of the children: the list is the one a single walk makes. And only where something
+/// was divided in the round before ([`Changed`]).
+fn wanting(
+    field: &(dyn ScalarField + Sync),
+    changed: &Changed,
+    tree: &Tree,
+    cell: Cell,
+    root: &Tree,
+    root_cell: Cell,
+    out: &mut Vec<Cell>,
+) {
+    if !changed.near(&cell) {
+        return;
+    }
     match tree {
+        Tree::Branch(kids) if cell.depth < PARALLEL_DEPTH => {
+            let found: Vec<Vec<Cell>> = (0..8usize)
+                .into_par_iter()
+                .map(|c| {
+                    let mut found = Vec::new();
+                    wanting(field, changed, &kids[c], cell.child(c), root, root_cell, &mut found);
+                    found
+                })
+                .collect();
+            for found in found {
+                out.extend(found);
+            }
+        }
         Tree::Branch(kids) => {
-            let kid_cells = cell.children();
             for c in 0..8 {
-                unbalanced(&kids[c], kid_cells[c], root, root_cell, out);
+                wanting(field, changed, &kids[c], cell.child(c), root, root_cell, out);
             }
         }
         // Empty regions are left alone. They carry no vertex and join nothing, so how finely a
         // neighbour is cut cannot make them wrong -- and refining them would cost the whole
         // saving, since most of a box is empty.
         Tree::Empty { .. } => {}
-        Tree::Leaf(_) => {
+        Tree::Leaf(leaf) => {
             let half = cell.size * 0.5;
             let centre = Point3::from(cell.lo.coords.add_scalar(half));
             for axis in 0..3 {
@@ -755,22 +1135,126 @@ fn unbalanced(tree: &Tree, cell: Cell, root: &Tree, root_cell: Cell, out: &mut V
                     }
                 }
             }
+            if leaf.of_edge.iter().all(|sheet| *sheet == NO_SHEET)
+                && grazed(field, cell, leaf.inside[0], root, root_cell)
+            {
+                out.push(cell);
+            }
         }
     }
 }
 
-/// Replaces the leaf occupying `target` with a subdivision of it.
-fn subdivide_at(
-    tree: &mut Tree,
-    cell: Cell,
-    target: &Cell,
+/// Whether a leaf none of whose edges cross the surface is crossed by it all the same: a finer
+/// cell beside it has a corner on this cell's own boundary that reads the other side.
+///
+/// **A leaf with no crossing has no vertex worth the name, and this is what makes sure none is
+/// asked of it.** Its eight corners all read one side, so there is nothing to place a vertex by
+/// and it is given a stand-in: its centre, or a step from its centre towards the surface. That
+/// is harmless while nothing reaches for it, and a quad reaches for it exactly when an edge
+/// that does cross has this cell beside it -- which is an edge of a *finer* neighbour, lying on
+/// this cell's face or along its edge, one end either side of the surface. That is the surface
+/// passing through this cell's boundary between its corners: a wall bulging through a face.
+///
+/// It was not looked for, and the stand-in was used. A hole of 4 mm radius through a bracket
+/// puts its wall a few hundredths of a millimetre through the face of a cell 1.9 mm across; the
+/// cells in the hole are finer, their edges on that face cross, and their quads were joined to
+/// the coarse cell's centre: vertices 0.9 mm inside the solid, 28 chords at Normal, on every
+/// export of such a part (`examples/kernel_audit.rs`, `reduce`, the rows as meshed).
+///
+/// So such a leaf is divided, like one out of step with its neighbours, until the corners that
+/// read the other side are corners of its own cells and those cells have crossings to place a
+/// vertex by -- and to be held to the chord by, which a stand-in never was, however well it was
+/// placed. Nothing else is divided: a leaf the surface passes beside, or lies exactly along the
+/// face of, has no such corner on its boundary, and a body with no such leaf comes out the mesh
+/// it was, to the bit.
+///
+/// The eighteen neighbours across a face or an edge are looked at; one that only meets this
+/// cell at a corner has no corner there but this cell's own.
+fn grazed(
     field: &(dyn ScalarField + Sync),
-    tol: &MeshTolerance,
-    feature: f64,
-    cancel: &crate::Cancel,
-) {
+    cell: Cell,
+    solid: bool,
+    root: &Tree,
+    root_cell: Cell,
+) -> bool {
+    let centre = Point3::from(cell.lo.coords.add_scalar(cell.size * 0.5));
+    for dz in -1i32..=1 {
+        for dy in -1i32..=1 {
+            for dx in -1i32..=1 {
+                let along = [dx, dy, dz].iter().filter(|d| **d != 0).count();
+                if along == 0 || along == 3 {
+                    continue;
+                }
+                let lo = Point3::new(
+                    cell.lo.x + f64::from(dx) * cell.size,
+                    cell.lo.y + f64::from(dy) * cell.size,
+                    cell.lo.z + f64::from(dz) * cell.size,
+                );
+                let p = centre + (lo - cell.lo);
+                if (0..3).any(|i| p[i] < root_cell.lo[i] || p[i] > root_cell.lo[i] + root_cell.size) {
+                    continue;
+                }
+                // As coarse as this cell or coarser, it has no corner on this boundary that is
+                // not this cell's own.
+                let (sub, at) = subtree_at(root, root_cell, p, cell.depth);
+                if at != cell.depth || !sub.is_branch() {
+                    continue;
+                }
+                let beside = Cell { lo, size: cell.size, depth: cell.depth };
+                if reads_the_other_side(field, sub, beside, &cell, solid) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether anything under `tree`, which fills `cell`, has a corner on the boundary of `of` that
+/// reads the other side of the surface from `solid`.
+fn reads_the_other_side(
+    field: &(dyn ScalarField + Sync),
+    tree: &Tree,
+    cell: Cell,
+    of: &Cell,
+    solid: bool,
+) -> bool {
+    // Two cells beside each other reach the plane between them by different sums, which can
+    // differ in the last place: so "on" is to within a part in a thousand million of the cell.
+    let near = of.size * 1e-9;
+    let touches = (0..3).all(|i| {
+        cell.lo[i] <= of.lo[i] + of.size + near && cell.lo[i] + cell.size >= of.lo[i] - near
+    });
+    if !touches {
+        return false;
+    }
+    match tree {
+        Tree::Branch(kids) => {
+            (0..8).any(|c| reads_the_other_side(field, &kids[c], cell.child(c), of, solid))
+        }
+        // A region the field's own bound puts wholly on one side, and it touches: the surface is
+        // between it and the corners of the cell it touches.
+        Tree::Empty { inside } => *inside != solid,
+        Tree::Leaf(leaf) => (0..8).any(|c| {
+            let corner = cell.corner(c);
+            let on = (0..3)
+                .all(|i| corner[i] >= of.lo[i] - near && corner[i] <= of.lo[i] + of.size + near);
+            // **Read again, and by more than rounding.** A surface lying exactly along the face
+            // reads nought at every corner on it, and nought computed two ways can come out
+            // either side; that is not the surface crossing the face, and dividing for it would
+            // take the coarse side of every such face down to the fine side's size.
+            on && leaf.inside[c] != solid && {
+                let value = field.distance(corner);
+                (value <= 0.0) != solid && value.abs() > near
+            }
+        }),
+    }
+}
+
+/// Replaces the leaf occupying `target` with `divided`, a subdivision of it made beforehand.
+fn put_at(tree: &mut Tree, cell: Cell, target: &Cell, divided: Tree) {
     if cell.depth == target.depth {
-        *tree = branch(field, &cell, tol, feature, cancel);
+        *tree = divided;
         return;
     }
     let Tree::Branch(kids) = tree else { return };
@@ -779,10 +1263,11 @@ fn subdivide_at(
     let c = usize::from(centre.x >= cell.lo.x + mid)
         | usize::from(centre.y >= cell.lo.y + mid) << 1
         | usize::from(centre.z >= cell.lo.z + mid) << 2;
-    subdivide_at(&mut kids[c], cell.children()[c], target, field, tol, feature, cancel);
+    put_at(&mut kids[c], cell.child(c), target, divided);
 }
 
-/// Subdivides until no leaf is more than one level coarser than a face-neighbour.
+/// Subdivides until no leaf is more than one level coarser than a face-neighbour, and none
+/// without a crossing of its own has one on its boundary ([`grazed`]).
 ///
 /// **What stops the fans.** A leaf stands in for each of its own children during the traversal,
 /// so every edge along its face reaches for the same vertex. Where a coarse leaf borders a much
@@ -805,22 +1290,56 @@ fn balance(
     feature: f64,
     cancel: &crate::Cancel,
 ) {
+    // **Every leaf once, and after that only where something was divided** ([`Changed`]). The
+    // tree this leaves is the tree walking the whole of it every round leaves: a leaf that wants
+    // dividing goes on wanting it however much else is divided first, so there is one tree all
+    // of this can end at, and the order it is reached in is not part of it. A test holds the
+    // two to the same mesh.
+    let mut changed = Changed::everything(root_cell);
     for _ in 0..32 {
         if cancel.is_cancelled() {
             return;
         }
         let mut todo = Vec::new();
-        unbalanced(tree, root_cell, tree, root_cell, &mut todo);
+        wanting(field, &changed, tree, root_cell, tree, root_cell, &mut todo);
+        // A cell already at the floor cannot be refined, and asking would loop forever. A round
+        // with nothing else in it changes nothing, so every round after it would find the same
+        // cells and change nothing either: the tree is at its fixed point.
+        todo.retain(|cell| cell.size * 0.5 >= tol.min_cell_mm);
         if todo.is_empty() {
             return;
         }
-        for cell in todo {
-            // A cell already at the floor cannot be refined, and asking would loop forever.
-            if cell.size * 0.5 < tol.min_cell_mm {
-                continue;
-            }
-            subdivide_at(tree, root_cell, &cell, field, tol, feature, cancel);
+        // **Divided side by side, then put in place in turn.** The cells are different leaves, and
+        // what one divides into is read off the field and its own box, so dividing them is as
+        // separable as the first build was; only writing the results into the one tree has to be
+        // done a cell at a time, and that is a walk down and a pointer.
+        let divided: Vec<Tree> =
+            todo.par_iter().map(|cell| branch(field, cell, tol, feature, cancel)).collect();
+        for (cell, divided) in todo.iter().zip(divided) {
+            put_at(tree, root_cell, cell, divided);
         }
+        changed = if walk_everything() {
+            Changed::everything(root_cell)
+        } else {
+            Changed::of(root_cell, &todo)
+        };
+    }
+}
+
+#[cfg(test)]
+/// Set by the test that holds a balance looking only where something changed to one that walks
+/// the whole tree every round.
+static WALK_EVERYTHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether every round is to walk the whole tree; only ever so under test.
+fn walk_everything() -> bool {
+    #[cfg(test)]
+    {
+        WALK_EVERYTHING.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(test))]
+    {
+        false
     }
 }
 
@@ -911,7 +1430,7 @@ impl<'a> Node<'a> {
         match self.tree {
             Tree::Branch(kids) => Node {
                 tree: &kids[c],
-                cell: self.cell.children()[c],
+                cell: self.cell.child(c),
             },
             _ => Node {
                 tree: self.tree,
@@ -950,15 +1469,33 @@ struct Contour {
     positions: Vec<Point3<f64>>,
     normals: Vec<Vector3<f64>>,
     triangles: Vec<[u32; 3]>,
-    /// One index per leaf, assigned on first use, so a leaf's vertex is written once however
-    /// many edges reach it.
+    /// One index per vertex, assigned on first use, so a leaf's vertex is written once however
+    /// many edges reach it -- for a leaf's second and later sheets only. Its first is numbered
+    /// in the leaf itself ([`Leaf::first_index`]), which is nearly every vertex there is.
     index_of: std::collections::HashMap<(usize, usize), u32>,
 }
 
 impl Contour {
     /// `None` when the buffers could not grow, with the run's token tripped.
     fn index(&mut self, leaf: &Leaf, sheet: usize) -> Option<u32> {
+        use std::sync::atomic::Ordering::Relaxed;
         let sheet = sheet.min(leaf.vertices.len().saturating_sub(1));
+        if sheet == 0 {
+            let known = leaf.first_index.load(Relaxed);
+            if known != NOT_WRITTEN {
+                return Some(known);
+            }
+            if !self.cancel.reserve(&mut self.positions, 1)
+                || !self.cancel.reserve(&mut self.normals, 1)
+            {
+                return None;
+            }
+            let i = self.positions.len() as u32;
+            self.positions.push(leaf.vertices[0]);
+            self.normals.push(leaf.normals[0]);
+            leaf.first_index.store(i, Relaxed);
+            return Some(i);
+        }
         // Keyed by the leaf's address, which is stable for the life of the tree and unique per
         // leaf — cheaper than hashing a position, and exact where a position could collide.
         let key = (leaf as *const Leaf as usize, sheet);
@@ -1167,11 +1704,19 @@ fn emit(q: &[Node<'_>; 4], axis: usize, out: &mut Contour) {
     if !out.cancel.reserve(&mut out.triangles, 2) {
         return;
     }
-    let mut ring: Vec<u32> = ring.to_vec();
-    ring.dedup();
-    if ring.len() > 1 && ring.first() == ring.last() {
-        ring.pop();
+    // In place, on the four it already has: this is asked once for every quad of the mesh.
+    let mut kept = [0u32; 4];
+    let mut count = 0;
+    for v in ring {
+        if count == 0 || kept[count - 1] != v {
+            kept[count] = v;
+            count += 1;
+        }
     }
+    if count > 1 && kept[0] == kept[count - 1] {
+        count -= 1;
+    }
+    let ring = &kept[..count];
 
     match ring.len() {
         // A quad. Which diagonal is cut decides whether its two halves face the same way, so it
@@ -1240,7 +1785,7 @@ pub(crate) fn surface_leaf_count(
     let root = root_cell(bounds);
     let feature = field.feature_size().unwrap_or(f64::INFINITY);
     let held = cancel.used();
-    let tree = descend(field, &root, tol, feature, cancel);
+    let tree = descend(field, &root, tol, feature, cancel, None);
     let count = tree.surface_leaves();
     drop(tree);
     cancel.release(cancel.used().saturating_sub(held));
@@ -1307,7 +1852,7 @@ pub(crate) fn estimate_surface_leaves(
                 return None;
             }
             decided += 1;
-            match decide(field, cell, tol, feature) {
+            match decide(field, cell, tol, feature, None) {
                 Decided::Done(Tree::Leaf(_)) => expected += weight,
                 Decided::Done(_) => {}
                 Decided::Branch => next.extend(cell.children().map(|c| (c, *weight))),
@@ -1474,6 +2019,122 @@ mod tests {
         assert!(on_the_hole_wall(&declared) >= 8, "the hole's wall has {} vertices", on_the_hole_wall(&declared));
         let silent = mesh_field_adaptive(&HolePlate { declares: false }, bounds, &tol);
         assert_eq!(on_the_hole_wall(&silent), 0, "the control should miss the hole: the grid found it unasked");
+    }
+
+    /// A plate 120 by 60 by 10 with a hole of 4 mm radius through it at (45, -18): the bracket
+    /// the reduce pass's tables are measured on, less its chamfers and three of its holes.
+    struct Bracket;
+    impl ScalarField for Bracket {
+        fn distance(&self, p: Point3<f64>) -> f64 {
+            let q = Vector3::new(p.x.abs() - 60.0, p.y.abs() - 30.0, p.z.abs() - 5.0);
+            let plate = q.map(|v| v.max(0.0)).norm() + q.max().min(0.0);
+            plate.max(4.0 - (p.x - 45.0).hypot(p.y + 18.0))
+        }
+    }
+
+    /// **A wall that bulges through the face of a coarse cell is not joined to that cell's
+    /// centre.** At Normal the hole's wall, at x = 49, stands 0.04 mm through the face of a cell
+    /// 1.9 mm across whose corners are all in the plate. The cell has no crossing of its own and
+    /// so no vertex but a stand-in; the finer cells in the hole have edges on that face that do
+    /// cross, and their quads reached for the stand-in. Every vertex of the mesh was on the
+    /// surface but those: 0.9 mm inside the plate, 28 chords.
+    ///
+    /// Held at the vertices and at the middle of every triangle, to two chords: the mesher's own
+    /// vertices sit about one off where the wall curves.
+    #[test]
+    fn a_wall_bulging_through_the_face_of_a_coarse_cell_is_not_joined_to_its_centre() {
+        let tol = fieldform_scene::MeshDetail::Normal.tolerance(120.0);
+        let pad = tol.min_cell_mm;
+        let bounds = (
+            Point3::new(-60.0 - pad, -30.0 - pad, -5.0 - pad),
+            Point3::new(60.0 + pad, 30.0 + pad, 5.0 + pad),
+        );
+        let mesh = mesh_field_adaptive(&Bracket, bounds, &tol);
+        assert!(mesh.triangles.len() > 1000, "the bracket should mesh, not {}", mesh.triangles.len());
+        let mut worst = (0.0f64, Point3::origin());
+        let mut look = |p: Point3<f64>| {
+            let off = Bracket.distance(p).abs();
+            if off > worst.0 {
+                worst = (off, p);
+            }
+        };
+        mesh.positions.iter().for_each(|p| look(*p));
+        for t in &mesh.triangles {
+            let [a, b, c] = t.map(|v| mesh.positions[v as usize]);
+            look(Point3::from((a.coords + b.coords + c.coords) / 3.0));
+        }
+        assert!(
+            worst.0 <= 2.0 * tol.chord_mm,
+            "the mesh stands {:.4} mm off the bracket at {:?}, {:.1} chords",
+            worst.0,
+            worst.1,
+            worst.0 / tol.chord_mm
+        );
+    }
+
+    /// A wall that winds through a ball: thin, curved everywhere, and through a great many cells
+    /// between their corners, which is what gives a balance the most to do.
+    struct Winding;
+    impl ScalarField for Winding {
+        fn distance(&self, p: Point3<f64>) -> f64 {
+            let k = std::f64::consts::TAU / 6.0;
+            let (x, y, z) = (p.x * k, p.y * k, p.z * k);
+            let wall = (x.sin() * y.cos() + y.sin() * z.cos() + z.sin() * x.cos()).abs() - 0.3;
+            (wall / (k * 1.8)).max(p.coords.norm() - 9.0)
+        }
+        fn normalization(&self) -> crate::Normalization {
+            crate::Normalization::LowerBound
+        }
+    }
+
+    /// **A balance that looks only where it divided leaves the tree that walking the whole of it
+    /// every round leaves.** Each round used to walk every leaf to find what the round before
+    /// had put out of step; now a round looks only at the parts of the tree with a division
+    /// beside them. That is the same tree only if nothing that wants dividing is ever outside
+    /// what is looked at -- which is an argument, and this is the measurement: the same four
+    /// bodies meshed both ways, to the bit. The bracket and the winding wall are the two with
+    /// leaves that a crossing reaches for, so that rule is under the same test.
+    #[test]
+    fn a_balance_that_looks_only_where_it_divided_leaves_the_tree_walking_everything_leaves() {
+        use std::sync::atomic::Ordering;
+        let normal = fieldform_scene::MeshDetail::Normal.tolerance(120.0);
+        let fine = MeshTolerance { chord_mm: 0.03, angle_deg: 15.0, max_edge_mm: 0.0, min_cell_mm: 0.2 };
+        let cube = |r: f64| (Point3::new(-r, -r, -r), Point3::new(r, r, r));
+        let pad = normal.min_cell_mm;
+        type Body<'a> =
+            (&'a str, &'a (dyn ScalarField + Sync), (Point3<f64>, Point3<f64>), &'a MeshTolerance);
+        let bodies: [Body; 4] = [
+            (
+                "a bracket",
+                &Bracket,
+                (
+                    Point3::new(-60.0 - pad, -30.0 - pad, -5.0 - pad),
+                    Point3::new(60.0 + pad, 30.0 + pad, 5.0 + pad),
+                ),
+                &normal,
+            ),
+            ("a winding wall", &Winding, cube(9.6), &fine),
+            ("a plate with a hole", &HolePlate { declares: true }, cube(32.0), &fine),
+            ("a crease", &Crease, cube(7.3), &fine),
+        ];
+        let meshed = |everything: bool| -> Vec<FieldMesh> {
+            WALK_EVERYTHING.store(everything, Ordering::Relaxed);
+            let meshes = bodies
+                .iter()
+                .map(|(_, field, bounds, tol)| mesh_field_adaptive(*field, *bounds, tol))
+                .collect();
+            WALK_EVERYTHING.store(false, Ordering::Relaxed);
+            meshes
+        };
+        let (looked, walked) = (meshed(false), meshed(true));
+        for (((name, ..), looked), walked) in bodies.iter().zip(&looked).zip(&walked) {
+            assert!(looked.triangles.len() > 500, "{name}: {} triangles is no mesh", looked.triangles.len());
+            assert!(looked.triangles == walked.triangles, "{name}: the triangles differ");
+            let bits = |m: &FieldMesh| -> Vec<[u64; 3]> {
+                m.positions.iter().map(|p| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()]).collect()
+            };
+            assert!(bits(looked) == bits(walked), "{name}: a vertex is somewhere else");
+        }
     }
 
     struct Flat;

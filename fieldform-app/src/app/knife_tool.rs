@@ -18,21 +18,18 @@ use crate::*;
 use fieldform_cage::edit::knife::{self, CutPoint, Plan};
 use fieldform_cage::{FaceId, QuadMesh, VertexId};
 
-/// What a click may resolve to, the panel's Pick type (`cage-tools-instructions.md` §1). `Ctrl`
+/// What a click may resolve to, the panel's Pick type (the cage tools instructions §1). `Ctrl`
 /// always forces the nearest vertex regardless, the meaning it already has for a curve's
 /// endpoints while placing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default)]
 pub(crate) enum PickType {
     Vertices,
     Edges,
+    #[default]
     Both,
 }
 
-impl Default for PickType {
-    fn default() -> Self {
-        PickType::Both
-    }
-}
 
 impl PickType {
     fn word(self) -> &'static str {
@@ -52,18 +49,15 @@ impl PickType {
     }
 }
 
-/// How a typed or dragged offset is read (`cage-knife-spec.md` §3).
+/// How a typed or dragged offset is read (the cage knife spec §3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default)]
 pub(crate) enum OffsetMode {
+    #[default]
     Mm,
     Fraction,
 }
 
-impl Default for OffsetMode {
-    fn default() -> Self {
-        OffsetMode::Mm
-    }
-}
 
 impl OffsetMode {
     pub(crate) fn word(self) -> &'static str {
@@ -81,19 +75,16 @@ impl OffsetMode {
     }
 }
 
-/// Which faces Cut Through considers (`cage-knife-spec.md` §1.2).
+/// Which faces Cut Through considers (the cage knife spec §1.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default)]
 pub(crate) enum ThroughFaces {
+    #[default]
     All,
     FrontFacing,
     Selected,
 }
 
-impl Default for ThroughFaces {
-    fn default() -> Self {
-        ThroughFaces::All
-    }
-}
 
 impl ThroughFaces {
     fn word(self) -> &'static str {
@@ -129,14 +120,14 @@ pub(crate) struct Knife {
     pub(crate) through_paths: Vec<(Vec<CutPoint>, Result<Plan, (String, Vec<FaceId>)>)>,
     /// Where the pointer was this frame, for the rubber line.
     pub(crate) cursor: Option<egui::Pos2>,
-    /// The panel's settings (`cage-tools-instructions.md` §1).
+    /// The panel's settings (the cage tools instructions §1).
     pub(crate) pick_type: PickType,
     pub(crate) offset_mode: OffsetMode,
     pub(crate) angle_increment: f64,
     pub(crate) through_faces: ThroughFaces,
     /// The last placed point, while it is an edge point: the end its offset reads and writes
     /// from, fixed when it was placed -- nearer the point before it, or the cursor for the
-    /// path's first point (`cage-knife-spec.md` §3).
+    /// path's first point (the cage knife spec §3).
     pub(crate) active_ref_end: Option<VertexId>,
 }
 
@@ -199,7 +190,7 @@ fn spell(p: CutPoint) -> String {
 
 /// `t` from `edge.0` for a point at `value` -- millimetres or a fraction, per `mode` -- from the
 /// end `ref_end`, clamped to the edge. Offset is length along the **cage** edge, not along the
-/// limit surface: that is the edge the person sees (`cage-knife-spec.md` §3).
+/// limit surface: that is the edge the person sees (the cage knife spec §3).
 pub(crate) fn t_from_offset(mesh: &QuadMesh, edge: (VertexId, VertexId), ref_end: VertexId, mode: OffsetMode, value: f64) -> f64 {
     let (a, b) = edge;
     let len = (mesh.vertex_position(a) - mesh.vertex_position(b)).norm().max(1e-12);
@@ -457,7 +448,7 @@ impl App {
         }
         let path = self.knife().map(|k| k.path.clone()).unwrap_or_default();
         // Alt snaps the direction from the path's last point to the cursor, in screen space, to
-        // a multiple of the panel's angle increment (`cage-knife-spec.md` §4): the snapped ray is
+        // a multiple of the panel's angle increment (the cage knife spec §4): the snapped ray is
         // then read like any other pointer position, re-picked against the cage.
         let angle_increment = self.knife().map(|k| k.angle_increment).unwrap_or(45.0).max(1.0);
         let (hover_sel, pointer) = match (alt, path.last(), pointer) {
@@ -568,7 +559,7 @@ impl App {
             for i in 0..4 {
                 let (p, q) = (c[i], c[(i + 1) % 4]);
                 let key = (p.index().min(q.index()), p.index().max(q.index()));
-                if let Some(_) = crossing.get(&key) {
+                if crossing.contains_key(&key) {
                     per_face.entry(f).or_default().push(key);
                     continue;
                 }
@@ -707,7 +698,7 @@ impl App {
         }
         // The newly placed point becomes active: its offset is read and written from the end
         // nearer the point before it, or the cursor for the path's first point
-        // (`cage-knife-spec.md` §3).
+        // (the cage knife spec §3).
         self.knife_set_active_ref_end(&ahead, prior_last, pos, aspect, rect);
         // A closed loop is a finished cut: committed here, and the next click starts a new path
         // rather than growing one that could only cross itself.
@@ -876,7 +867,7 @@ impl App {
     }
 
     /// `t` from `edge.0` for a point at `value` (mm or a fraction, per `mode`) from `ref_end`,
-    /// clamped to the edge -- offset is length along the **cage** edge (`cage-knife-spec.md` §3).
+    /// clamped to the edge -- offset is length along the **cage** edge (the cage knife spec §3).
     fn knife_t_from_offset(&self, edge: (VertexId, VertexId), ref_end: VertexId, mode: OffsetMode, value: f64) -> f64 {
         t_from_offset(self.cage(), edge, ref_end, mode, value)
     }
@@ -919,7 +910,7 @@ impl App {
     }
 
     /// Left-drag after placing an edge point slides it along its edge; the offset readout updates
-    /// live (`cage-knife-spec.md` §3). The edge itself does not change, only `t` on it.
+    /// live (the cage knife spec §3). The edge itself does not change, only `t` on it.
     pub(crate) fn knife_drag_active(&mut self, aspect: f32, rect: egui::Rect, pos: egui::Pos2) {
         let Some(k) = self.knife() else { return };
         let Some(CutPoint::Edge { edge: (a, b), .. }) = k.path.last().copied() else { return };
@@ -1021,7 +1012,7 @@ impl App {
             }
         }
         // The active point's reference end: a short tick across it, so a typed or dragged
-        // offset is read against the end it is measured from (`cage-knife-spec.md` §3).
+        // offset is read against the end it is measured from (the cage knife spec §3).
         if let (Some(&last), Some(end)) = (k.path.last(), k.active_ref_end)
             && let Some(p) = project(&position(mesh, last))
             && let Some(s) = project(&mesh.vertex_position(end))
@@ -1051,7 +1042,7 @@ impl App {
         }
     }
 
-    /// The knife's panel rows, in the order `cage-tools-instructions.md` §1 lists them: Pick
+    /// The knife's panel rows, in the order the cage tools instructions §1 lists them: Pick
     /// type, Offset mode, Offset, Angle increment, Cut Through faces.
     pub(crate) fn knife_panel_rows(&self) -> Vec<Row> {
         let Some(k) = self.knife() else { return Vec::new() };

@@ -26,3 +26,6 @@ image.workspace = true
 fidget-wgpu.workspace = true
 fidget-raster.workspace = true
 pollster.workspace = true
+
+[lints]
+workspace = true

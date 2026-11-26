@@ -24,8 +24,8 @@ fn main() {
         AT[0]
     );
     println!(
-        "  {:>22}  {:>8}  {:>8}  {:>8}  {}",
-        "pivot", "factor", "near", "far", "fixed point"
+        "  {:>22}  {:>8}  {:>8}  {:>8}  fixed point",
+        "pivot", "factor", "near", "far"
     );
     for (name, pivot) in [
         ("the origin", [0.0, 0.0, 0.0]),

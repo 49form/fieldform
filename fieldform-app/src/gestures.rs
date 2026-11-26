@@ -15,7 +15,7 @@ pub(crate) const GESTURE_WINDOW: std::time::Duration = std::time::Duration::from
 pub(crate) struct Gesture {
     pub(crate) part: PartId,
     pub(crate) before: Graph,
-    /// Who owned what when it began, which is what goes with `before` (`block-ownership-spec.md`
+    /// Who owned what when it began, which is what goes with `before` (the block ownership spec
     /// §4.3). Taken at the first instant and handed to every entry the gesture builds, never
     /// taken again: by a later instant the first one has settled, and can have put blocks inside
     /// one that `before` does not hold. Each later instant settles from it too, since an entry
@@ -28,6 +28,18 @@ pub(crate) struct Gesture {
 pub(crate) struct MaterialGesture {
     pub(crate) part: PartId,
     pub(crate) before: Option<Material>,
+    pub(crate) at: std::time::Instant,
+}
+
+/// The same, for a parameter's number being dragged: the value the drag started from.
+///
+/// And how deep the history stood with its entry on top, because this one is not ended by hand
+/// at every place another edit begins: a later instant replaces the entry only while the history
+/// is that deep and a value's entry is still what tops it (`App::record_parameter_value`).
+pub(crate) struct ParameterGesture {
+    pub(crate) id: ParamId,
+    pub(crate) before: fieldform_scene::ParamValue,
+    pub(crate) depth: usize,
     pub(crate) at: std::time::Instant,
 }
 
@@ -196,7 +208,7 @@ pub(crate) struct CurveMove {
 /// under both.
 ///
 /// **A dragged point that sits on a block moves the block, not the control point**
-/// (`profile-group-spec.md` §4.3). The point is where the end is, so moving either moves both,
+/// (the profile group spec §4.3). The point is where the end is, so moving either moves both,
 /// and every other end on that block follows through `settle_curves_on_points`. Writing the
 /// control point instead was what phase 2 found in the point drag -- the end moved, and snapped
 /// straight back to its block on release -- and what the owner then found in the manipulator,
@@ -219,7 +231,7 @@ pub(crate) struct CurveGesture {
     pub(crate) shapes_field: bool,
 }
 
-/// A curve being placed by clicks: the start, then the end (`sketcher-spec.md` §7).
+/// A curve being placed by clicks: the start, then the end (the sketcher spec §7).
 ///
 /// **A gesture in progress, not a mode.** It is the same category as a drag: it shows itself
 /// while it waits (the start is drawn, a dashed run follows the cursor, the console says what
@@ -231,7 +243,7 @@ pub(crate) struct CurveGesture {
 ///
 /// Where a click lands is decided by [`landing_point`], never by which view you happen to be
 /// in. The proposal that placing should switch on when the view is square to a plane was made
-/// and answered (`sketcher-spec.md` §5.1): the plane is the state, set on purpose and visible,
+/// and answered (the sketcher spec §5.1): the plane is the state, set on purpose and visible,
 /// and the view is something you change for other reasons.
 /// What ending the curve tool says, given what it had done (item 111).
 ///

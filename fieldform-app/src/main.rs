@@ -17,6 +17,7 @@ mod outputs;
 mod image_export;
 mod image_block;
 mod comb_block;
+mod read_block;
 mod memory;
 mod menu_hover;
 mod preview;
@@ -26,14 +27,11 @@ mod surface_point;
 mod hole_tool;
 mod console_keys;
 mod commands;
-#[cfg_attr(not(test), allow(dead_code))] // carried to by the transport, which comes next
 mod agent;
 mod key_types;
 mod key_defaults;
 mod examples;
-#[cfg_attr(not(test), allow(dead_code))] // read by the agent host, which a later phase adds
 mod catalogue;
-#[cfg_attr(not(test), allow(dead_code))]
 mod outcome;
 mod block_edit;
 mod echo;
@@ -70,7 +68,7 @@ mod cage_helpers;
 mod number_fields;
 mod block_words;
 mod gestures;
-mod draft_analysis;
+mod direction_words;
 mod graph_edits;
 mod primitive_kind;
 mod row_widgets;
@@ -93,7 +91,7 @@ use cage_helpers::*;
 use number_fields::*;
 use block_words::*;
 use gestures::*;
-use draft_analysis::*;
+use direction_words::*;
 use graph_edits::*;
 use primitive_kind::*;
 use row_widgets::*;
@@ -150,7 +148,7 @@ use overlay_draw::{
     GUIDE_COLOR, GUIDE_FILL, HOVER_COLOR, HOVER_FILL, PLANE_PREVIEW_FILL, SELECTION_COLOR,
     SELECTION_FILL,
 };
-use script::{ExpectRecord, SaveAs, Script, ScriptTally, SCRIPT_EXIT_CODE, SNAP_WAIT_MAX};
+use script::{ExpectRecord, SaveAs, Script, ScriptTally, EXPORT_WAIT_MAX, SCRIPT_EXIT_CODE, SNAP_WAIT_MAX};
 use image_export::PendingSnap;
 use console::{
     console_arguments, console_commands, console_words, ends_from_word, parse_value,
@@ -236,13 +234,13 @@ fn main() -> eframe::Result<()> {
     let crash_log = install_crash_log();
     log::info!("crashes will be logged to {}", crash_log.display());
 
-    let mut options = eframe::NativeOptions::default();
     // Maximised, because the still is drawn at the viewport's size and a script's `snap` writes
     // it at that size: the default window gave a 424-pixel still, which is no picture of a seam.
-    options.viewport = egui::ViewportBuilder::default()
-        .with_maximized(true)
-        .with_icon(window_icon());
-    options.wgpu_options = wgpu_configuration();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_maximized(true).with_icon(window_icon()),
+        wgpu_options: wgpu_configuration(),
+        ..Default::default()
+    };
     let ran = eframe::run_native(
         "fieldform",
         options,
@@ -541,7 +539,7 @@ struct App {
     /// The block list's own state: a name or a reference being typed, the row it is on its way to, and what one frame's drawing hands from a block to its rows.
     notebook: NotebookState,
     /// Where the viewport was drawn last frame, so the tool panel can keep clear of the block it is
-    /// making (`interaction-spec.md` §4.1).
+    /// making (the interaction spec §4.1).
     viewport_rect: Option<egui::Rect>,
     /// The document every edit goes through — see `fieldform-scene`.
     doc: Document,
@@ -643,16 +641,18 @@ struct App {
     images: image_block::ImageRuns,
     /// Everything about drawing and editing the curvature combs, none of it saved (`comb_block`).
     comb_runs: comb_block::CombRuns,
+    /// Everything about editing the surface reads, none of it saved (`read_block`).
+    read_runs: read_block::ReadRuns,
     /// The Expression blocks' running state, none of it saved.
     written: WrittenState,
     /// Where the cursor is over the viewport this frame, with the aspect and rect a pick
-    /// needs, so Ctrl+V can land a curve under it (`profile-group-spec.md` §4.4). `None`
+    /// needs, so Ctrl+V can land a curve under it (the profile group spec §4.4). `None`
     /// whenever a menu, the console or a panel is under the pointer instead.
     viewport_hover: Option<(f32, egui::Rect, egui::Pos2)>,
     /// Where the viewport's context menu was opened, which is where "Paste here" pastes.
     viewport_menu_at: Option<egui::Pos2>,
     selected_curve: Option<CurveId>,
-    /// The notebook's second view (`notebook-graph-view-spec.md`): camera, expansion and pins only.
+    /// The notebook's second view (the notebook graph view spec): camera, expansion and pins only.
     graph_view: graph_view::GraphView,
     /// Which of [`Self::selected_curve`]'s control points are picked, by index.
     ///
@@ -731,6 +731,8 @@ struct App {
     verification: Option<Verification>,
     /// A material drag in progress, so a slider goes on the history once. See `set_part_material`.
     material_gesture: Option<MaterialGesture>,
+    /// A parameter's number being dragged, for the same reason. See `record_parameter_value`.
+    parameter_gesture: Option<ParameterGesture>,
     /// Imports whose original CAD is drawn over the field derived from it.
     ///
     /// App state rather than document state, like body visibility and for the same reason: it
@@ -743,6 +745,12 @@ struct App {
     ///
     /// Cached rather than asked for, because asking means compiling — see `compile_error`.
     compile_error: Option<String>,
+    /// The bodies the last compile left out of the view because each fails alone, with what is
+    /// wrong with each, while the rest of the part is drawn ([`App::rebuild_render_resources`]).
+    refused_bodies: Vec<(NodeId, String)>,
+    /// The last number edit refused because it would break its block, and why -- kept against
+    /// the block so its panel can say so beside the number, as it says a compile's refusal.
+    edit_refused: Option<(NodeId, String)>,
     /// The block whose draft the last compile refused, so its panel can say why beside the
     /// number that was typed rather than only on the line above every block.
     draft_refused: Option<NodeId>,
@@ -846,7 +854,7 @@ impl eframe::App for App {
         // cycles the viewport nor moves the focus.
         let focused = ctx.memory(|m| m.focused());
         // **A pending block's numbers, with no floating panel: Tab moves between them alone**
-        // (`interaction-spec.md` §4.2), as the panel's rows did. egui's own traversal also stops on
+        // (the interaction spec §4.2), as the panel's rows did. egui's own traversal also stops on
         // every V beside a number, so from Z it reached the position's V and not the radius, and
         // what was typed next went nowhere. Taken here because egui has moved the focus by the
         // time any of this app's ui runs; wrapping, so Tab from the last comes back to the first.
@@ -877,7 +885,7 @@ impl eframe::App for App {
         }
         let in_console = focused == Some(CONSOLE_INPUT_ID.with("console"));
         // A pending session's panel field is the other exception: Tab there confirms the row and
-        // moves to the next (`interaction-spec.md` §4.3), which egui's own traversal would not.
+        // moves to the next (the interaction spec §4.3), which egui's own traversal would not.
         let in_panel = self
             .tools.session
             .as_ref()
@@ -999,7 +1007,7 @@ impl eframe::App for App {
                 {
                     self.dispatch("view.cycle_mode", &Args::new());
                 }
-                // **Visible and stoppable** (`mcp-server-spec.md` §9.1): while a client is
+                // **Visible and stoppable** (the MCP server spec §9.1): while a client is
                 // connected the person sees it, and one click puts it out.
                 if let Some(host) = &self.agent_link.host
                     && host.clients() > 0

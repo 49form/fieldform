@@ -21,11 +21,11 @@ use std::collections::HashMap;
 /// of use, which is the kind of sameness that D9 exists to prevent.
 ///
 /// Empty is a legal, savable state, reached by dragging a block out of a slot
-/// (`notebook-spec.md` §7.2) or by *Remove contents* (§6.5) and by nothing else. A block with one
+/// (the notebook spec §7.2) or by *Remove contents* (§6.5) and by nothing else. A block with one
 /// cannot be evaluated — there is no value a missing input could supply that does not break the
 /// `ScalarField` contract — so the compile refuses it by name and the viewport prunes that body
 /// while drawing its siblings. What it is *not* is a reason for the document to stop opening: a
-/// ramp with nothing to read has been exactly this since `ramp-decision.md` §7.2.
+/// ramp with nothing to read has been exactly this since the ramp decision note §7.2.
 ///
 /// No `Deref`, no `unwrap`, no `expect`: every reader asks [`Self::source`] and answers for the
 /// `None`, which is the whole point of giving the hole a type.

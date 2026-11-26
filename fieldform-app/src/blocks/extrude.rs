@@ -164,16 +164,18 @@ impl App {
         );
         // How that draft cuts the section's corners, under the number that makes the
         // question exist. Side two's draft counts too: a part is moulded one way.
-        let leaning = self.resolve(new_draft.clone()) != 0.0
+        let leaning = self.resolve(new_draft) != 0.0
             || matches!(&new_sides, fieldform_scene::Sides::Two { draft, .. }
-                if self.resolve(draft.clone()) != 0.0);
+                if self.resolve(*draft) != 0.0);
         let new_corners = self.corner_controls(ui, corners, leaning);
         // **A draft the section has no room for is said here**, under the number that asked
         // for it, as well as on the line above the blocks: past the section's depth it closes,
         // and a mitred outline can cross itself before that. The text is the compile's own, so
         // it names how far the walls may move and the steepest draft that fits.
+        // Refused as it was typed, it is the refusal that is said; committed by an older path, the
+        // compile's.
         if self.draft_refused == Some(id)
-            && let Some(why) = self.compile_error()
+            && let Some(why) = self.edit_refused_for(id).map(str::to_string).or_else(|| self.compile_error())
         {
             ui.horizontal(|ui| {
                 row_label(ui, "");

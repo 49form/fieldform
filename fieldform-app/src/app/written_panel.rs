@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
 //! The Expression block in the application: its verb, its panel and its verify action
-//! (backlog item 40, `expression-field-spec.md` §3.2, §5.1, §9, §10).
+//! (backlog item 40, the expression field spec §3.2, §5.1, §9, §10).
 
 use crate::*;
 use fieldform_scene::{Frame, Function, Node, Written, WrittenClaim};
@@ -22,7 +22,7 @@ pub(crate) struct WrittenVerdict {
     pub(crate) when: String,
 }
 
-/// The sentence a person needs before they paste (`expression-field-spec.md` §5.1).
+/// The sentence a person needs before they paste (the expression field spec §5.1).
 pub(crate) const WRITTEN_HELP: &str = "Expressions here are v1. Angles are in degrees, not radians. There is no vector type \
 and no p — write coordinates as x, y, z. There are no conditionals; use min, max, clamp and \
 sign. SDF code copied from published sources will not work as written — and the parts that do \
@@ -171,18 +171,18 @@ impl App {
         }
 
         ui.separator();
-        let new_frame = self.frame_controls(ui, id, "Axis:", frame.clone(), None);
+        let new_frame = self.frame_controls(ui, id, "Axis:", frame, None);
         ui.separator();
-        let mut new_size = size.clone();
+        let mut new_size = size;
         for (axis, slot) in ["X:", "Y:", "Z:"].iter().zip(new_size.iter_mut()) {
-            let (v, _) = self.parametric_field(ui, axis, slot.clone(), 0.5, POSITIVE_MM, "The region's full extent along this axis of the frame.");
+            let (v, _) = self.parametric_field(ui, axis, *slot, 0.5, POSITIVE_MM, "The region's full extent along this axis of the frame.");
             *slot = v;
         }
         ui.separator();
         let (new_divisor, _) = self.parametric_field_in(
             ui,
             "Divisor:",
-            divisor.clone(),
+            divisor,
             0.1,
             0.001..=1.0e6,
             "k: how fast the text's value can change per millimetre, at most. The value is divided by it so it never claims more room than there is. One for a field written as a distance.",
@@ -236,7 +236,7 @@ impl App {
         if let Some(v) = self.written.verdicts.get(&id)
             && let Some(k) = v.suggested
         {
-            let now = self.resolve(divisor.clone());
+            let now = self.resolve(divisor);
             ui.label(
                 egui::RichText::new(format!("A divisor of {k:.3} would keep the contract (now {now:.3}).")).small().color(ui.visuals().warn_fg_color),
             );
@@ -286,7 +286,7 @@ impl App {
         let k_now = self.resolve(divisor);
         // A gradient over one is the rate the divisor has to cover: the value is already over
         // `k`, so the rate it reaches times `k` is what `k` should have been.
-        let suggested = (overstatement > 1e-9 || deviation > 0.02).then(|| k_now * (1.0 + deviation));
+        let suggested = (overstatement > 1e-9 || deviation > 0.02).then_some(k_now * (1.0 + deviation));
         let when = image_export::now_tokens();
         self.written.verdicts.insert(
             id,

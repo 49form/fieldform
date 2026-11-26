@@ -21,7 +21,7 @@
 //! at the `match` below; `FIELDFORM_DUMP_WGSL=<path>` writes the source as compiled. The still's
 //! own `occlude` entry is compiled and timed as well, since `Renderer::new` does not make it.
 //! This is how four partial revolves' 106 s was laid at their normal's door
-//! (`round-chamfer-spec.md` §4.4).
+//! (the round chamfer spec §4.4).
 
 use fieldform_gpu::{generate, Camera, Renderer};
 use fieldform_scene::{Node, ParamRef};
@@ -65,7 +65,7 @@ fn main() {
             for (k, section) in sections.iter().enumerate() {
                 let timing = std::time::Instant::now();
                 let found = fieldform_field::profile_loop_turning(
-                    &doc,
+                    doc,
                     section.curve().expect("a section that names its curve"),
                     fieldform_field::PROFILE_TURN_DEGREES,
                     *spine,
@@ -87,7 +87,7 @@ fn main() {
             // the bound (`build_loft`) -- the second measured on a build the memo has not seen.
             let walking = std::time::Instant::now();
             let parts = fieldform_field::loft_parts(
-                &doc,
+                doc,
                 sections,
                 *spine,
                 fieldform_field::PROFILE_TURN_DEGREES,
@@ -95,10 +95,10 @@ fn main() {
             );
             let walk_ms = walking.elapsed().as_secs_f64() * 1000.0;
             let building = std::time::Instant::now();
-            let built = fieldform_field::loft_built(&doc, sections, *spine, *smooth);
+            let built = fieldform_field::loft_built(doc, sections, *spine, *smooth);
             let build_ms = building.elapsed().as_secs_f64() * 1000.0;
             let again = std::time::Instant::now();
-            let _ = fieldform_field::loft_built(&doc, sections, *spine, *smooth);
+            let _ = fieldform_field::loft_built(doc, sections, *spine, *smooth);
             let again_ms = again.elapsed().as_secs_f64() * 1000.0;
             println!(
                 "  walking the sections and deriving the centerline {walk_ms:.1} ms; the whole build                  {build_ms:.1} ms (the walk again, then the correspondence, frame and bound); asked a                  second time, memo in hand, {again_ms:.1} ms{}",
@@ -111,7 +111,7 @@ fn main() {
                         .iter()
                         .map(|o| {
                             fieldform_field::profile_loop_turning(
-                                &doc,
+                                doc,
                                 o.curve().expect("a section that names its curve"),
                                 fieldform_field::PROFILE_TURN_DEGREES,
                                 *spine,
@@ -142,7 +142,7 @@ fn main() {
         }
 
         let generating = std::time::Instant::now();
-        let mut program = match generate(&doc, graph) {
+        let mut program = match generate(doc, graph) {
             Ok(p) => p,
             Err(e) => {
                 println!("the part does not generate: {e}");
@@ -151,12 +151,12 @@ fn main() {
         };
         let gen_ms = generating.elapsed().as_secs_f64() * 1000.0;
         let compiling_cpu = std::time::Instant::now();
-        let cpu = fieldform_field::GraphField::compile(&doc, part, 0.25);
+        let cpu = fieldform_field::GraphField::compile(doc, part, 0.25);
         let cpu_ms = compiling_cpu.elapsed().as_secs_f64() * 1000.0;
         if let Err(e) = &cpu {
             println!("the part does not compile on the CPU: {e}");
         }
-        let extent = match fieldform_field::part_extent(&doc, graph) {
+        let extent = match fieldform_field::part_extent(doc, graph) {
             fieldform_field::Extent::Bounded { lo, hi } => (lo, hi),
             _ => {
                 println!("the part is unbounded; nothing to frame");
@@ -169,7 +169,7 @@ fn main() {
             let Some(Node::Loft { rims: _, sections, spine, smooth }) = graph.node(node) else {
                 unreachable!("a loft binding belongs to a loft");
             };
-            fieldform_field::loft_built(&doc, sections, *spine, *smooth).expect("builds")
+            fieldform_field::loft_built(doc, sections, *spine, *smooth).expect("builds")
         };
         let curves: Vec<(Vec<Point3<f64>>, Option<fieldform_field::BakedProfile>)> = program
             .curves
@@ -183,7 +183,7 @@ fn main() {
                         let spine = &spine.source().expect("a sweep that names its path");
                         let path = doc.curves[spine].tessellate(fieldform_field::DEFAULT_TOLERANCE_MM);
                         (
-                            fieldform_field::sweep_frame(&doc, outline, *spine, &path)
+                            fieldform_field::sweep_frame(doc, outline, *spine, &path)
                                 .expect("a spine with a direction"),
                             None,
                         )
@@ -217,19 +217,19 @@ fn main() {
                     };
                     let turn = fieldform_field::PROFILE_TURN_DEGREES;
                     let curve = curve.expect("a section that names its curve");
-                    let world = fieldform_field::profile_loop_turning(&doc, curve, turn, ignore)
+                    let world = fieldform_field::profile_loop_turning(doc, curve, turn, ignore)
                         .expect("a closed loop")
                         .points;
                     let numbers = |r: &ParamRef| r.resolve(&|id| doc.parameter_value(id));
                     let (origin, rotation) = match graph.node(node) {
                         Some(Node::Sweep { outline, spine, .. }) => {
                             let spine = spine.source().expect("a sweep that names its path");
-                            let laid = fieldform_field::sweep_outline_section(&doc, outline, spine, turn)
+                            let laid = fieldform_field::sweep_outline_section(doc, outline, spine, turn)
                                 .expect("the section lays out");
                             (laid.origin.coords, fieldform_field::rotation_from_z(laid.normal))
                         }
                         Some(Node::Revolve { frame, .. }) => {
-                            fieldform_field::resolve_frame(&doc, graph, frame, &numbers).expect("an axis")
+                            fieldform_field::resolve_frame(doc, graph, frame, &numbers).expect("an axis")
                         }
                         _ => {
                             let (origin, normal) = fieldform_field::plane_of(&world).expect("planar");
@@ -246,7 +246,7 @@ fn main() {
                     .expect("planar");
                     let points: Vec<Point3<f64>> =
                         profile.points().iter().map(|p| Point3::new(p.x, p.y, 0.0)).collect();
-                    let reads = fieldform_field::profile_reads_out_to(&doc, graph, node);
+                    let reads = fieldform_field::profile_reads_out_to(doc, graph, node);
                     let (lo, hi) = profile.bounds();
                     let bake = fieldform_field::bake_cells((hi - lo).max(), PROFILE_TOLERANCE_MM, reads)
                         .map(|cells| profile.baked(cells, reads))
@@ -257,7 +257,7 @@ fn main() {
                 // readings, as the application supplies them.
                 fieldform_gpu::CurveUse::Wall(node, part) => {
                     let built = fieldform_field::outline_wall_baked(
-                        &doc,
+                        doc,
                         graph,
                         node,
                         fieldform_field::PROFILE_TURN_DEGREES,
@@ -272,7 +272,7 @@ fn main() {
                     (built.packed(part), grid)
                 }
                 fieldform_gpu::CurveUse::Miters(node) => (
-                    fieldform_field::outline_miters(&doc, graph, node, fieldform_field::PROFILE_TURN_DEGREES)
+                    fieldform_field::outline_miters(doc, graph, node, fieldform_field::PROFILE_TURN_DEGREES)
                         .expect("the corners read"),
                     None,
                 ),
@@ -282,7 +282,7 @@ fn main() {
 
         // **Where a shader's compile time goes, by cutting a piece out and timing what is left.**
         // Four partial revolves took the driver 106 s where one took 4 s (spec
-        // `round-chamfer-spec.md` §4.4, 2026-10-18), and no profiler reads a driver's optimizer;
+        // the round chamfer spec §4.4, 2026-10-18), and no profiler reads a driver's optimizer;
         // `FIELDFORM_VARIANT` names a piece of the source to cut before the build, so its share is
         // the difference: `no_outline` reads the bake where the march would read the outline,
         // `no_wedge_normal` returns a constant for a wedge's differenced normal, `no_normal` for
@@ -511,7 +511,7 @@ fn main() {
             .collect();
         renderer.set_params(&values);
 
-        let multiplier = fieldform_field::step_multiplier(&doc, graph);
+        let multiplier = fieldform_field::step_multiplier(doc, graph);
         let budget = ((STEP_BUDGET * multiplier * STEP_HEADROOM).ceil() as u32)
             .clamp(STEP_BUDGET as u32, MAX_STEP_BUDGET);
         let centre = nalgebra::center(&extent.0, &extent.1);
@@ -539,7 +539,7 @@ fn main() {
             let eye = centre + Vector3::new(1.6, 1.2, 0.9) * radius;
             let mut camera =
                 Camera::looking_at(eye, centre, Vector3::z(), (centre, radius), 45.0, w as f64 / h as f64);
-            camera.value_scale = fieldform_field::value_scale_with(&doc, graph, &[]);
+            camera.value_scale = fieldform_field::value_scale_with(doc, graph, &[]);
             let _ = renderer.render(&camera, w, h, budget);
             let mut ms = f64::INFINITY;
             for _ in 0..3 {

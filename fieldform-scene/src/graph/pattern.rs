@@ -40,6 +40,8 @@ pub enum Spacing {
 /// A row's second direction: the copies of the first direction, repeated along another step.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PatternSecond {
+    /// The offset along the second direction, as a vector in millimetres, read under the same
+    /// [`PatternOptions::spacing`] as the first; one parallel to the first step is refused.
     pub step: [ParamRef; 3],
     /// Copies along it, **including** the row they repeat — read by [`pattern_count`] exactly as
     /// the first count is, and the product of the two is what [`PATTERN_COUNT_MAX`] caps.
@@ -113,14 +115,19 @@ impl PatternOptions {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Axis {
+    /// The frame's X axis.
     X,
+    /// The frame's Y axis.
     Y,
+    /// The frame's Z axis.
     Z,
 }
 
 impl Axis {
+    /// The three axes, in the order a picker offers them.
     pub const ALL: [Axis; 3] = [Axis::X, Axis::Y, Axis::Z];
 
+    /// What a picker calls the axis: its letter.
     pub fn label(self) -> &'static str {
         match self {
             Axis::X => "X",

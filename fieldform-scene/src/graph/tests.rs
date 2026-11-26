@@ -913,7 +913,7 @@
     /// not what an older document means, so an extrude that uses neither writes the bytes it
     /// always wrote; a start and a second side round-trip; and a file saying both `symmetric`
     /// and `height_2` is two answers to one question, kept and refused rather than guessed at
-    /// (`extrude-revolve-options-spec.md` §2.1).
+    /// (the extrude revolve options spec §2.1).
     #[test]
     fn an_extrudes_start_and_second_side_are_written_only_when_they_are_something() {
         let profile = CurveId::new();
@@ -1824,7 +1824,7 @@
                         options: Default::default(),
                         input: input.into(),
                         count: ParamRef::Literal(7.0),
-                        kind: kind.clone(),
+                        kind,
                         join,
                         fillet,
                     };
@@ -2537,7 +2537,7 @@
 
     /// Deleting a ramp leaves everything it drove standing, on a plain number.
     ///
-    /// **The acceptance case for `ramp-decision.md` §7.2, and it needed the code to change.** A
+    /// **The acceptance case for the ramp decision note §7.2, and it needed the code to change.** A
     /// ramp is a placeable block now, so it can be selected and deleted while a morph and an
     /// offset are both reading it. `remove_cascading` moves a driver's edge as it moves any
     /// other, so without `release_drivers` it would hand each socket one of its block's
@@ -3323,7 +3323,7 @@
     }
 
     /// **A chamfer round-trips on a blend, written as the word a build without it will keep and
-    /// refuse** -- `"chamfer"` under the `"continuity"` key (`round-chamfer-spec.md` §2) -- and
+    /// refuse** -- `"chamfer"` under the `"continuity"` key (the round chamfer spec §2) -- and
     /// is the family at exponent one, with no apex radius to quote.
     #[test]
     fn a_chamfer_round_trips_on_a_blend_and_is_the_family_at_exponent_one() {
@@ -3387,7 +3387,7 @@
     /// would preserve nothing and hide a broken file.
     ///
     /// **Asked of `radius`, where it used to be asked of `b`.** A slot may be absent since 112 —
-    /// that is what an empty slot *is* on disk (`notebook-spec.md` §7.2) — so `b` stopped being an
+    /// that is what an empty slot *is* on disk (the notebook spec §7.2) — so `b` stopped being an
     /// example of this rule and became an example of its one exception. The rule itself is
     /// unchanged and is what the second half pins: every field that is not a slot still has to be
     /// there.
@@ -3750,7 +3750,7 @@
     }
 
     /// **Taking a block out of the slot that reads it empties that slot and leaves the block**
-    /// (`notebook-spec.md` §7.2): the holder is left waiting to be told what to read, the block
+    /// (the notebook spec §7.2): the holder is left waiting to be told what to read, the block
     /// itself is untouched, and a block the holder never read changes nothing.
     ///
     /// Every slot naming it, which is what the row the gesture is made on stands for: a holder

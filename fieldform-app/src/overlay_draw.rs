@@ -23,7 +23,7 @@ pub(crate) const CONTROL_POLYGON_COLOR: egui::Color32 =
 ///
 /// What makes an import read as CAD rather than as a mesh. The lines come from the same OCCT
 /// pass the triangles do, so this is decoration on the tessellation rather than a second opinion
-/// about where the surface is — the distinction `import.md` warns about, and the reason this is
+/// about where the surface is — the distinction the import note warns about, and the reason this is
 /// a painter call rather than a second field.
 ///
 /// Drawn segment by segment for the same reason `draw_curves` is: a point behind the camera

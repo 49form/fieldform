@@ -14,7 +14,8 @@
 
 struct Uniforms {
     mvp: mat4x4<f32>,
-    // The direction towards the eye, so the light comes from where the person is looking.
+    // The direction towards the eye, so the light comes from where the person is looking; the
+    // fourth number is how many drawn pixels make one written one (nought or one on screen).
     light: vec4<f32>,
     colour: vec4<f32>,
 }
@@ -54,8 +55,10 @@ fn fs_main(in: Corner) -> @location(0) vec4<f32> {
     let lit = abs(dot(n, normalize(u.light.xyz)));
     let shade = u.colour.rgb * (0.28 + 0.72 * lit);
 
-    // One pixel of edge, measured in screen space so it stays one pixel at any zoom.
-    let w = fwidth(in.bary);
+    // One pixel of edge, measured in screen space so it stays one pixel at any zoom. A picture
+    // drawn finer than it is written says by how much in the light's fourth number, so its edges
+    // are a pixel of the picture and not of the samples; the viewport leaves it at nought.
+    let w = fwidth(in.bary) * max(u.light.w, 1.0);
     let near_edge = smoothstep(vec3<f32>(0.0), w * 1.5, in.bary);
     let edge = 1.0 - min(min(near_edge.x, near_edge.y), near_edge.z);
     // **Faded out where the triangles are smaller than the lines between them.** Past that the

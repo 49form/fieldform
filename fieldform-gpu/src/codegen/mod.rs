@@ -138,8 +138,11 @@ pub(crate) const MARCH: &str = concat!(
 /// for a gyroid with no surface in the document. See the header of `conformal.wgsl`.
 pub(crate) const CONFORMAL: &str = include_str!("../conformal.wgsl");
 
+/// Why no shader could be written for a part's graph: a refusal of the document, shared by name
+/// with the field's own compile where the two meet the same fault, or a fault in this build.
 #[derive(thiserror::Error, Debug, PartialEq)]
 pub enum CodegenError {
+    /// The graph has a cycle, so its nodes have no order to be written in.
     #[error("the graph has a cycle, so it has no evaluation order")]
     Cyclic,
     /// A block whose slot is empty, named so the refusal says which block to fill.
@@ -147,7 +150,7 @@ pub enum CodegenError {
     /// **The one refusal a hole gets**, wherever the generator meets one: a body that cannot be
     /// written, or a number driven by a ramp that cannot. It replaces `RampHasNoInput`, which
     /// answered for one kind of block when an empty slot is a state every slot can be in
-    /// (`notebook-spec.md` §7.2) — and it is the same refusal under the same name as
+    /// (the notebook spec §7.2) — and it is the same refusal under the same name as
     /// `CompileError::EmptySlot`, so a part the field cannot evaluate is a part the shader
     /// declines to write, rather than two differently worded complaints about one hole.
     #[error(
@@ -196,21 +199,31 @@ pub enum CodegenError {
     /// which block, since the shader has nothing it could draw in its place.
     #[error("loft {0:?} cannot be built from its sections and centerline")]
     LoftCannotBeBuilt(NodeId),
+    /// No body is left to fold into the union the shader draws.
     #[error("the part has no bodies, so there is nothing to draw")]
     Empty,
+    /// A boolean or blend with fewer operands than it needs: none for a boolean, under two for
+    /// a blend.
     #[error("boolean {0:?} has no operands, so there is nothing to combine")]
     NothingToCombine(NodeId),
+    /// An edge to a node the graph does not hold.
     #[error("the graph references node {0:?}, which it does not contain")]
     DanglingNode(NodeId),
+    /// A node this build could not read, kept verbatim from the file; the text is the node's own
+    /// account of why, naming its kind or the fields not recognised.
     #[error(
         "the graph contains {0}, so there is nothing to generate for it — the document still \
          opens and saves, and the node is written back unchanged"
     )]
     UnreadableNode(String),
+    /// A number bound for the source that is infinite or NaN, which WGSL has no literal for; the
+    /// text names which number it was.
     #[error(
         "{0} came out as infinity or not-a-number, so there is no shader to write — a ramp          whose input range is empty is the way this happens, and the CPU refuses that graph too"
     )]
     NotANumber(&'static str),
+    /// The generated source failed to parse or validate as WGSL; the text is the validator's
+    /// report.
     #[error(
         "the generated shader did not compile, which is this build's fault rather than the          document's: {0}"
     )]
@@ -303,7 +316,7 @@ pub struct ShaderProgram {
 ///
 /// **Because nothing warned before a driver refused one** (plan step 13). MPR's hard ceiling was a
 /// per-thread register and tape budget; here it is the driver's compile of a generated shader, and
-/// `union-compile-8fa06b7.md` measured that cost at a power of about 2 to 2.5 in the size of one
+/// the union compile note measured that cost at a power of about 2 to 2.5 in the size of one
 /// entry point *after inlining* — sixteen unioned pipes reached 123 seconds. So the wall is not
 /// hypothetical and was not found on a customer's graph: it was found on sixteen pipes.
 ///
@@ -802,7 +815,7 @@ pub fn generate(
 /// The same, told what each driven morph was divided by.
 ///
 /// **Because the shader has to divide by the number the CPU divided by, and cannot work it out.**
-/// `morph-spec.md` §4.3 bounds a driven morph by `sup|B - A|` read from the two operands'
+/// The morph spec §4.3 bounds a driven morph by `sup|B - A|` read from the two operands'
 /// *intervals*, and an interval is evaluated over a compiled op list -- which exists on the CPU
 /// and not here. Given nothing, this falls back to bounding the same quantity by the diagonal of
 /// the box enclosing both operands, which is sound and much looser: on the reported scene it
@@ -862,7 +875,7 @@ fn masks_wanted() -> bool {
 
 /// Whether the per-tile body cull is wanted, with `FIELDFORM_NO_TILE_CULL` to turn it off.
 ///
-/// **On, after a day off, and the day is worth knowing about** (`tile-mask-design-01941c5.md`
+/// **On, after a day off, and the day is worth knowing about** (the tile mask design note
 /// §1.7a–c). Within an hour of shipping, the owner photographed a bar of background through a
 /// 2 mm shell. The cause was written up as "the relaxed step overshoots a thin wall" and the cull
 /// was switched off; then masked rays were made to march plainly, which was sound and turned the
@@ -967,7 +980,7 @@ pub fn generate_for_measurement(
 /// bit what it was.
 const BOX_GUARD_PAD: f64 = 1e-3;
 
-/// The most bodies a per-tile cull will carry, from `tile-mask-design-01941c5.md` §1.5.
+/// The most bodies a per-tile cull will carry, from the tile mask design note §1.5.
 ///
 /// Eight mask words, which is 3.2 MB of mask for a 2560² frame. Past it the cull is switched off
 /// rather than truncated: a mask that covered some bodies and not others would need every reader
@@ -1280,7 +1293,7 @@ fn generate_inner(
     // **A part with a hole in it has no shader, and the refusal names the block to fill.**
     //
     // An empty slot is a legal state -- a block dragged out of one, or placed from the Create
-    // menu before it has been told what to read (`notebook-spec.md` §7.2) -- and there is no
+    // menu before it has been told what to read (the notebook spec §7.2) -- and there is no
     // number a missing input could supply that keeps `distance` from overestimating. So nothing
     // is invented for one and nothing is quietly left out either: a body drawn without the block
     // it is built from is the wrong shape with nothing to notice.
@@ -1506,7 +1519,7 @@ fn generate_inner(
         .map(|id| operand(&slot, (*id, 0)))
         .collect::<Result<_, _>>()?;
 
-    // **Bodies that cannot be nearest are not evaluated** (performance-plan-of-action.md step
+    // **Bodies that cannot be nearest are not evaluated** (the performance plan step
     // 4). Every ray used to evaluate every body at every step, and on an assembly — or any
     // scene of parts apart — most of those evaluations were of bodies that could not be the
     // nearest. Each body with a finite box and a true-distance value gets six slots for the box,
@@ -1604,7 +1617,7 @@ fn generate_inner(
     } else {
         ""
     };
-    // **The per-tile cull's own declarations** (`tile-mask-design-01941c5.md` §1.5). Generated
+    // **The per-tile cull's own declarations** (the tile mask design note §1.5). Generated
     // rather than written in the prelude for the reason the fold is: the number of bodies is a
     // fact about *this* graph, and `tile_mask` has to be exactly as long as the bodies it
     // describes. `march.wgsl` is concatenated after this and reads these constants, which is how
@@ -2152,7 +2165,7 @@ impl NodeEmitter<'_> {
                 };
                 let s = push_point(&mut params, size);
                 let k = params.len();
-                params.push(divisor.clone());
+                params.push(*divisor);
                 let mut slots = std::collections::HashMap::new();
                 for id in expression.references() {
                     slots.insert(id, params.len());
@@ -2455,7 +2468,7 @@ impl NodeEmitter<'_> {
         let rim = |params: &mut Vec<ParamRef>| -> Option<String> {
             (!rims.is_plainly_hard()).then(|| {
                 let r = params.len();
-                params.push(rims.radius.clone());
+                params.push(rims.radius);
                 params.extend(rims.fillet().second_leg().cloned());
                 rim_vector(r, rims, square)
             })
@@ -2738,7 +2751,7 @@ impl NodeEmitter<'_> {
                 match &run.kind {
                     RunKind::Pipes(radii) => {
                         for r in radii {
-                            params.push(r.clone());
+                            params.push(*r);
                         }
                     }
                     // A divisor a member, from the function its single arm asks, in list order.
@@ -2907,14 +2920,14 @@ impl NodeEmitter<'_> {
             let run = blend_run(*op, graph, inputs, fillet, run_floor);
             if let Some((run, first)) = run.as_ref().zip(run_first_curve(&curves, run.as_ref())) {
                 let r = params.len();
-                params.push(fillet.radius.clone());
+                params.push(fillet.radius);
                 let k = format!("params[{r}]");
                 let e = fillet.exponent();
                 let base = params.len();
                 let (amount, driven) = match &run.kind {
                     RunKind::Pipes(radii) => {
                         for radius in radii {
-                            params.push(radius.clone());
+                            params.push(*radius);
                         }
                         ("0.0".to_string(), false)
                     }
@@ -2971,7 +2984,7 @@ impl NodeEmitter<'_> {
                 return made.ok_or(CodegenError::NothingToCombine(id));
             }
             let (name_a, name_b) = (operand(&slot, (*a, inner))?, operand(&slot, (*b, inner))?);
-            // **The radius: a slot, or the ramp that drives it** (`round-chamfer-spec.md` §9.1),
+            // **The radius: a slot, or the ramp that drives it** (the round chamfer spec §9.1),
             // lowered exactly as a driven offset's distance is -- the ramp's own expression read
             // at this point, and the one slot pushed is the divisor both paths get from
             // `driven_blend_divisor`. One slot either way, at the same position, so the normal
@@ -2982,13 +2995,13 @@ impl NodeEmitter<'_> {
             let (k, k_most, divided_by) = match fillet.radius.driver() {
                 None => {
                     let r = params.len();
-                    params.push(fillet.radius.clone());
-                    // A chamfer's second leg, a slot after the radius's (`round-chamfer-spec.md`
+                    params.push(fillet.radius);
+                    // A chamfer's second leg, a slot after the radius's (the round chamfer spec
                     // §9.2): read by scaling the operands below, the most either leg reaches
                     // for the mask's floor.
                     match fillet.second_leg() {
                         Some(second) => {
-                            params.push(second.clone());
+                            params.push(*second);
                             second_slot = Some(r + 1);
                             (
                                 format!("params[{r}]"),
@@ -3394,13 +3407,31 @@ impl NodeEmitter<'_> {
                 if document.curves.get(spine).is_some_and(|c| c.is_closed()) { 1.0 } else { 0.0 },
             ));
             let stretch = finite(
-                fieldform_field::sweep_stretch(document, outline, *spine, law),
+                fieldform_field::sweep_stretch(document, outline, *spine, section, law),
                 "a sweep's bend",
             )?;
             // A slot for the reason a driven pipe's divisor is: the bend is the spine's
             // shape, and this is the block whose spine people drag.
+            //
+            // **Negative for a section landed on its own plane** -- held square, and moved by
+            // a law or cut by a window (`fieldform_field::sweep_lands_on_its_section`). The
+            // shader makes that landing where the sign says so and divides by the size, so a
+            // law whose numbers a drag brings to rest, and back, changes one number and not
+            // the shader (`sweep_law_landing`, `sweep_stretch_at`).
+            //
+            // **And for a section started flush, negative and one more than how fast its law
+            // moves it along the path** (`fieldform_field::sweep_leaning_rate`): its divisor is
+            // worked out in the shader, where each point stands, from that and from what its
+            // landing owes the walk. Where the leaf's own divisor has no room the compile
+            // refuses the sweep by name, and what goes up here is not read.
             let bend = params.len();
-            params.push(ParamRef::Literal(stretch));
+            let lands = fieldform_field::sweep_lands_on_its_section(document, section, law);
+            let leaning = fieldform_field::sweep_leaning_rate(document, outline, *spine, section, law);
+            params.push(ParamRef::Literal(match leaning {
+                Some(rate) => -(1.0 + rate),
+                None if lands => -stretch,
+                None => stretch,
+            }));
             // **And the tube the section reads truly in, beside it** -- the section's reach and
             // the spine's tube, both nought where the whole reading is divided
             // (`fieldform_field::sweep_tube`). Slots, so a spine dragged into or out of a tube
@@ -3416,7 +3447,12 @@ impl NodeEmitter<'_> {
                     fieldform_field::sweep_cap_tube(document, outline, *spine, section, law)
                         .map(|(reach, tube)| (reach, -tube.min(1e30)))
                 })
-                .unwrap_or((0.0, 0.0));
+                // No tube at all: both nought -- but a flush section's divisor is measured
+                // against its reach whether it has a tube or not, so that still goes up.
+                .unwrap_or((
+                    leaning.map_or(0.0, |_| fieldform_field::sweep_reach(document, outline, *spine, law)),
+                    0.0,
+                ));
             params.push(ParamRef::Literal(reach));
             params.push(ParamRef::Literal(tube));
             // **Where the solid sits: at the profile, not at the curve.** The spine gives
@@ -3443,19 +3479,15 @@ impl NodeEmitter<'_> {
             for axis in 0..3 {
                 params.push(ParamRef::Literal(vb[axis]));
             }
-            params.push(ParamRef::Literal(match section {
-                fieldform_scene::Section::Square => 0.0,
-                fieldform_scene::Section::Skewed => 1.0,
-                fieldform_scene::Section::Parallel => 2.0,
-            }));
             // What both kinds are told after their bindings: where, how it closes, how it
-            // bends, and how the section is held.
+            // bends, and how the section is held -- that last written into the call
+            // (`held_as_written`).
             let carried = format!(
                 "{p} - vec3<f32>(params[{origin}], \
                  params[{}], params[{}]), params[{closed}], \
                  vec3<f32>(params[{bend}], params[{}], params[{}]), \
                  vec3<f32>(params[{axes}], params[{}], params[{}]), \
-                 vec3<f32>(params[{}], params[{}], params[{}]), params[{}]",
+                 vec3<f32>(params[{}], params[{}], params[{}]), {}",
                 origin + 1,
                 origin + 2,
                 bend + 1,
@@ -3465,13 +3497,14 @@ impl NodeEmitter<'_> {
                 axes + 3,
                 axes + 4,
                 axes + 5,
-                axes + 6,
+                held_as_written(section),
             );
-            // **A sweep that has not asked compiles to the call it always was, byte for
-            // byte**, as a full revolve does: the law is six more slots and a different
+            // **A square sweep that has not asked compiles to the call it always was, byte
+            // for byte**, as a full revolve does: the law is six more slots and a different
             // function, so setting one rebuilds the shader and dragging any of its numbers
-            // refills a buffer. See `law_slots`.
-            let under = law_slots(&mut params, document, outline, *spine, law);
+            // refills a buffer. A held section is written as a law whatever it holds
+            // (`written_as_a_law`). See `law_slots`.
+            let under = law_slots(&mut params, document, outline, *spine, law, section);
             let call = match (outline, under) {
                 (fieldform_scene::Outline::Closed { .. }, None) => {
                     format!("sweep_distance({s}u, {f}u, {c}u, {carried})")
@@ -3561,6 +3594,11 @@ impl NodeEmitter<'_> {
                 params.push(ParamRef::Literal(lofted.station(k)));
                 params.push(ParamRef::Literal(binding as f64));
                 params.push(ParamRef::Literal(slopes as f64));
+                // A thin loft's band, read from the build as the station is, so a thickness
+                // dragged refills a slot rather than rebuilding the shader.
+                let (lo, hi) = lofted.band(k);
+                params.push(ParamRef::Literal(lo));
+                params.push(ParamRef::Literal(hi));
             }
             // Slots, as a sweep's `closed` is: a toggle is a number somebody changes.
             let eased = params.len();
@@ -3570,26 +3608,40 @@ impl NodeEmitter<'_> {
             }));
             let bend = params.len();
             params.push(ParamRef::Literal(finite(lofted.stretch(), "a loft's bound")?));
+            // What kind of band the sections are, a slot after the bound: a section ticked a
+            // wall is a number somebody changes, as the smoothness is.
+            let wall = params.len();
+            params.push(ParamRef::Literal(loft_wall_slot(lofted.wall())));
             // A hard rim is the call it always was; a rim is the `_rim_` call with its reach a
             // slot after the bound and its exponent a literal, as the extrude's is.
             if rims.is_plainly_hard() {
                 format!(
                     "loft_distance({s}u, {f}u, {p}, {table}u, {}u, params[{eased}], \
-                     params[{bend}])",
+                     params[{bend}], params[{wall}])",
                     sections.len(),
                 )
             } else {
                 let r = params.len();
-                params.push(rims.radius.clone());
+                params.push(rims.radius);
                 params.extend(rims.fillet().second_leg().cloned());
                 format!(
                     "loft_rim_distance({s}u, {f}u, {p}, {table}u, {}u, params[{eased}], \
-                     params[{bend}], {})",
+                     params[{bend}], {}, params[{wall}])",
                     sections.len(),
                     rim_vector(r, rims, "0.0"),
                 )
             }
         })
+    }
+}
+
+/// The number `loft_on` reads for what a thin loft's sections are: nought for a solid loft.
+fn loft_wall_slot(wall: Option<fieldform_field::LoftWallKind>) -> f64 {
+    match wall {
+        None => 0.0,
+        Some(fieldform_field::LoftWallKind::Loop) => 1.0,
+        Some(fieldform_field::LoftWallKind::Open { round: false }) => 2.0,
+        Some(fieldform_field::LoftWallKind::Open { round: true }) => 3.0,
     }
 }
 
@@ -3601,7 +3653,7 @@ fn rimmed_call(call: String, rims: &fieldform_scene::Rims, params: &mut Vec<Para
         return call;
     }
     let r = params.len();
-    params.push(rims.radius.clone());
+    params.push(rims.radius);
     params.extend(rims.fillet().second_leg().cloned());
     rim_call(&call, &rim_vector(r, rims, "0.0"))
 }
@@ -3738,7 +3790,7 @@ fn rimmed_revolve_call(
         return call;
     }
     let r = params.len();
-    params.push(rims.radius.clone());
+    params.push(rims.radius);
     params.extend(rims.fillet().second_leg().cloned());
     params.push(ParamRef::Literal(scale.unwrap_or(0.0)));
     rim_call(&call, &rim_vector(r, rims, &format!("params[{}]", r + rim_slots(rims))))
@@ -3842,7 +3894,9 @@ fn rim_call(call: &str, rim: &str) -> String {
 /// written so it cannot ask.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum BakedLeaf {
+    /// The limit surface of a cage the document holds.
     Cage(CageId),
+    /// An imported triangle mesh the document holds.
     Mesh(fieldform_scene::MeshId),
 }
 
@@ -4751,7 +4805,7 @@ fn normal_function(
                 let run = looped_run(*op, graph, inputs, run_floor);
                 let mut values: Vec<String> = Vec::new();
                 let mut normals: Vec<String> = Vec::new();
-                match run.as_ref().zip(run_first_curve(&curves, run.as_ref())) {
+                match run.as_ref().zip(run_first_curve(curves, run.as_ref())) {
                     Some((run, first)) => {
                         for input in inputs.iter().take(run.at) {
                             values.push(value_of(&slot, (*input, inner))?);
@@ -4806,10 +4860,10 @@ fn normal_function(
             // written-out step makes, in one name.
             Node::Blend { op, inputs, fillet }
                 if blend_run(*op, graph, inputs, fillet, run_floor)
-                    .is_some_and(|run| run_first_curve(&curves, Some(&run)).is_some()) =>
+                    .is_some_and(|run| run_first_curve(curves, Some(&run)).is_some()) =>
             {
                 let run = blend_run(*op, graph, inputs, fillet, run_floor).expect("asked above");
-                let first = run_first_curve(&curves, Some(&run)).expect("asked above");
+                let first = run_first_curve(curves, Some(&run)).expect("asked above");
                 let r = params;
                 params += 1;
                 let k = format!("params[{r}]");
@@ -5219,7 +5273,7 @@ fn normal_function(
                 unreachable!("lowered into a difference before any point was assigned")
             }
             Node::Infill { .. } => unreachable!("refused in the value pass, which runs first"),
-            Node::Sweep { outline, spine, law, rims, .. } => {
+            Node::Sweep { outline, spine, section, law, rims, .. } => {
                 let first = match outline {
                     fieldform_scene::Outline::Closed { .. } => CurveUse::Profile(id),
                     fieldform_scene::Outline::Wall { .. } => CurveUse::Wall(id, WALL_PARTS[0]),
@@ -5243,14 +5297,15 @@ fn normal_function(
                 // And the three the move to the profile takes.
                 let origin = params;
                 params += 3;
-                // And the seven the held section takes: two axes and the flag.
+                // And the six the held section takes: its two axes. How it is held is written
+                // into the call, as the value pass writes it.
                 let axes = params;
-                params += 7;
+                params += 6;
                 // And the law's six, where the value pass pushed them -- before the wall's
                 // four, which is the order `law_slots` and `wall_slots` are called in. A
                 // plain law pushed none, and this arm must count exactly what that one did:
                 // a slot miscounted here reads somebody else's number as a twist.
-                let under = law_reader(&mut params, law);
+                let under = law_reader(&mut params, law, section);
                 // The same move to the profile the value pass makes, so the normal is read
                 // where the surface actually is.
                 let at = format!(
@@ -5262,7 +5317,7 @@ fn normal_function(
                     "{s}u, {f}u, {c}u, {at}, params[{closed}], \
                      vec3<f32>(params[{bend}], params[{}], params[{}]), \
                      vec3<f32>(params[{axes}], params[{}], params[{}]), \
-                     vec3<f32>(params[{}], params[{}], params[{}]), params[{}]",
+                     vec3<f32>(params[{}], params[{}], params[{}]), {}",
                     bend + 1,
                     bend + 2,
                     axes + 1,
@@ -5270,7 +5325,7 @@ fn normal_function(
                     axes + 3,
                     axes + 4,
                     axes + 5,
-                    axes + 6,
+                    held_as_written(section),
                 );
                 // **One call for both, because walking the spine is what costs.** Asking
                 // `sweep_distance` and then a normal walked the spine's index twice at the same
@@ -5369,15 +5424,17 @@ fn normal_function(
                     .position(|x| *x == CurveUse::Frame(id))
                     .expect("interned above");
                 let table = params;
-                params += 3 * sections.len();
+                params += 5 * sections.len();
                 let eased = params;
                 params += 1;
                 let bend = params;
                 params += 1;
+                let wall = params;
+                params += 1;
                 if rims.is_plainly_hard() {
                     blocks_before.push(format!(
                         "    let sw{n} = loft_value_normal({s}u, {f}u, {p}, {table}u, {}u, \
-                         params[{eased}], params[{bend}]);\n",
+                         params[{eased}], params[{bend}], params[{wall}]);\n",
                         sections.len(),
                     ));
                 } else {
@@ -5386,7 +5443,7 @@ fn normal_function(
                     params += rim_slots(rims);
                     blocks_before.push(format!(
                         "    let sw{n} = loft_rim_value_normal({s}u, {f}u, {p}, {table}u, {}u, \
-                         params[{eased}], params[{bend}], {});\n",
+                         params[{eased}], params[{bend}], {}, params[{wall}]);\n",
                         sections.len(),
                         rim_vector(r, rims, "0.0"),
                     ));
@@ -5904,14 +5961,51 @@ fn law_mitres(law: &fieldform_scene::SweepLaw) -> bool {
 /// Degrees become radians and a draft its tangent here, exactly as `fieldform_field::sweep_law`
 /// does for the kernel -- the two sides read one document and must agree about what a number
 /// means.
+/// How a sweep's section is held, as the shader's call says it: nought square to the path, one
+/// started flush, two parallel.
+///
+/// **Written into the call and not sent as a number**, so which landing a sweep makes is
+/// decided when its shader is compiled. A compiler cannot remove a branch on a buffer value, so
+/// while this was a slot every sweep carried every landing in every call: measured with a
+/// parallel section's own landing beside the first, a plain sweep's shader took 36 % longer to
+/// compile for a landing it never makes. The price is that changing how a section is held
+/// rebuilds the shader, which is a choice from a list and not a number dragged, and is what
+/// setting a law already costs. One function for the value pass and the normal pass, so the
+/// two cannot say it differently.
+fn held_as_written(section: &fieldform_scene::Section) -> &'static str {
+    match section {
+        fieldform_scene::Section::Square => "0.0",
+        fieldform_scene::Section::Skewed => "1.0",
+        fieldform_scene::Section::Parallel => "2.0",
+    }
+}
+
+/// Whether a sweep is written as a law at all: unless its law is plain *and* its section is held
+/// square.
+///
+/// **A held section is always written as a law**, so moving its start, its twist or its taper off
+/// the default refills a buffer rather than rebuilding the part's shader. Its landing is the same
+/// with or without one, and a law at rest reads as the plain sweep does, so nothing is drawn
+/// differently; measured on a flush square along a bend, the part's shader compiled in 8.8 s
+/// written as a law against 12.0 s plain, and the edit that first moved its start had cost a
+/// 14 s rebuild of every body in the part. **A square section keeps the plain call**, because
+/// its law form carries the square landing, a fifth to a quarter more compile for every plain
+/// sweep, which is what the plain sweep's first landing was kept to save; so the first law
+/// number moved on one still rebuilds once. One function for both passes, so they cannot
+/// disagree about which slots exist.
+fn written_as_a_law(law: &fieldform_scene::SweepLaw, section: &fieldform_scene::Section) -> bool {
+    !law.is_plain() || *section != fieldform_scene::Section::Square
+}
+
 fn law_slots(
     params: &mut Vec<ParamRef>,
     document: &fieldform_scene::Document,
     outline: &fieldform_scene::Outline,
     spine: fieldform_scene::CurveId,
     law: &fieldform_scene::SweepLaw,
+    section: &fieldform_scene::Section,
 ) -> Option<String> {
-    if law.is_plain() {
+    if !written_as_a_law(law, section) {
         return None;
     }
     let Ok(read) = fieldform_field::sweep_law(document, law) else {
@@ -5945,7 +6039,9 @@ fn law_slots(
         read.twist,
         shape,
         read.window.0 * length,
-        read.window.1 * length,
+        // A window that runs to the path's end is sent as such, and ended where the shader's
+        // own path ends (`law_on_path`): the length here is the path flattened at the default.
+        if read.window.1 >= 1.0 { -1.0 } else { read.window.1 * length },
         match law.corners {
             fieldform_scene::Corners::Round => 0.0,
             fieldform_scene::Corners::Sharp => 1.0,
@@ -5974,8 +6070,8 @@ fn law_slots(
 /// owns the `params` vector and pushes, the normal pass is handed a count and advances it --
 /// and the one thing they must agree about is how many, which is why the number is written
 /// once here as the array's own length.
-fn law_reader(params: &mut usize, law: &fieldform_scene::SweepLaw) -> Option<String> {
-    if law.is_plain() {
+fn law_reader(params: &mut usize, law: &fieldform_scene::SweepLaw, section: &fieldform_scene::Section) -> Option<String> {
+    if !written_as_a_law(law, section) {
         return None;
     }
     let first = *params;
@@ -7246,7 +7342,7 @@ fn triple(v: nalgebra::Vector3<f64>) -> [ParamRef; 3] {
 /// against itself written out. On blocks cut from one patterned ring it saved 0.4 % of the
 /// characters at two bodies and 6.5 % at sixteen, and nothing in `generate` or at the driver:
 /// 1 102 -> 1 110 ms cold at two, 50 820 -> 50 700 ms at sixteen, medians of five. The driver
-/// compiles what it inlines, and it inlines a call at every site (`union-compile-8fa06b7.md`
+/// compiles what it inlines, and it inlines a call at every site (the union compile note
 /// counted the lines), so the copies the text saved were copies it compiled anyway. What does
 /// grow is the number of bodies: those blocks compile in 1.1, 1.9, 10 and 51 s at 2, 3, 8 and 16,
 /// shared or not.
@@ -7830,7 +7926,9 @@ fn normal_of(
 /// differently, and those are two different polylines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CurveUse {
+    /// The curve itself, in world coordinates, as a pipe's or a sweep's path.
     Spine(CurveId),
+    /// The section the named block reads, flattened into that block's own frame.
     Profile(NodeId),
     /// A [`fieldform_scene::Node::Point`] an attractor is drawn toward, as a spine of one
     /// vertex.
@@ -8498,7 +8596,7 @@ fn run_among(
         {
             return None;
         }
-        Some((id, *curve, radius.clone()))
+        Some((id, *curve, *radius))
     };
     // An extrude this boolean alone consumes. Nothing on the node itself can disqualify it: the
     // sweep, the draft and the symmetric flag are all parameter slots, so every extrude compiles
@@ -8541,7 +8639,7 @@ fn run_among(
         // number in a slot and a ramp's reading are two, as two different ramps are. So a
         // stretch ends where the way its radius is given changes, and the next begins there.
         let mut pipes: Vec<(NodeId, CurveId, ParamRef)> = Vec::new();
-        while let Some(found) = inputs.get(at + pipes.len()).and_then(|slot| pipe_of(slot)) {
+        while let Some(found) = inputs.get(at + pipes.len()).and_then(&pipe_of) {
             if pipes.first().is_some_and(|(_, _, radius)| radius.driver() != found.2.driver()) {
                 break;
             }
@@ -8561,7 +8659,7 @@ fn run_among(
         let here: Option<(Vec<CurveUse>, RunKind)> = if !pipes.is_empty() {
             let spines = pipes.iter().map(|(_, c, _)| CurveUse::Spine(*c)).collect();
             Some(match pipes[0].2.driver() {
-                None => (spines, RunKind::Pipes(pipes.iter().map(|(_, _, r)| r.clone()).collect())),
+                None => (spines, RunKind::Pipes(pipes.iter().map(|(_, _, r)| *r).collect())),
                 Some(driver) => (
                     spines,
                     RunKind::DrivenPipes { driver, members: pipes.iter().map(|(id, _, _)| *id).collect() },
@@ -8583,12 +8681,12 @@ fn run_among(
                 RunKind::Walls(walls),
             ))
         } else if let Some((shape, _)) =
-            inputs.get(at).and_then(|s| primitive_of(s)).filter(|_| !pipes_only)
+            inputs.get(at).and_then(&primitive_of).filter(|_| !pipes_only)
         {
             // A stretch of one shape: a cylinder beside a cone ends both, as a pipe beside an
             // extrude does, since a loop has one body.
             let mut members = Vec::new();
-            while let Some((next, id)) = inputs.get(at + members.len()).and_then(|s| primitive_of(s)) {
+            while let Some((next, id)) = inputs.get(at + members.len()).and_then(&primitive_of) {
                 if next != shape {
                     break;
                 }
@@ -8603,13 +8701,12 @@ fn run_among(
         // measuring switch passes `usize::MAX` to mean never.
         let here = here.map(|(curves, kind)| OperandRun { at, curves, kind });
         let step = here.as_ref().map_or(1, OperandRun::len).max(1);
-        if let Some(run) = here {
-            if run.len() >= run.kind.least(floor).max(2)
+        if let Some(run) = here
+            && run.len() >= run.kind.least(floor).max(2)
                 && best.as_ref().is_none_or(|b| run.len() > b.len())
             {
                 best = Some(run);
             }
-        }
         at += step;
     }
     best

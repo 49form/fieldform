@@ -130,10 +130,10 @@
         // Spine, frame, then the wall's three, which is the order the shader's signature has.
         assert!(body.contains("wall_sweep_distance(3u, 4u, 0u, 1u, 2u, "), "{body}");
         assert!(body.contains("wall_sweep_value_normal_bake(3u, 4u, 0u, 1u, 2u, "), "{body}");
-        // A sweep's fourteen, then the wall's four.
-        assert_eq!(program.params.len(), 18);
-        assert_eq!(slots_read(&program), 18, "the two passes must count the same slots");
-        assert_eq!(numbers(&program, 14), [2.0, -1.0, 0.0, 0.0]);
+        // A sweep's thirteen, then the wall's four.
+        assert_eq!(program.params.len(), 17);
+        assert_eq!(slots_read(&program), 17, "the two passes must count the same slots");
+        assert_eq!(numbers(&program, 13), [2.0, -1.0, 0.0, 0.0]);
     }
 
     /// The contract `generate` rests on, for these two as for a thin extrude: everything about

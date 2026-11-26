@@ -59,3 +59,6 @@ required-features = ["march-stats"]
 [[example]]
 name = "framed_capture"
 required-features = ["march-stats"]
+
+[lints]
+workspace = true

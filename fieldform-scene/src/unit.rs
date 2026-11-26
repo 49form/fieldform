@@ -16,11 +16,16 @@ use serde::{Deserialize, Serialize};
 /// A unit a document may be authored and displayed in.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Unit {
+    /// The canonical unit, and the default.
     #[default]
     Millimetre,
+    /// Ten millimetres.
     Centimetre,
+    /// A thousand millimetres.
     Metre,
+    /// 25.4 millimetres, exactly.
     Inch,
+    /// Twelve inches: 304.8 millimetres.
     Foot,
 }
 
@@ -49,10 +54,14 @@ impl Unit {
     /// Converts canonical millimetres into this unit, for display. Test-only for the same
     /// reason as `to_millimetres`.
     #[cfg(test)]
+    // The unit is `self` and the length the argument: a unit says a length in itself.
+    #[allow(clippy::wrong_self_convention)]
     fn from_millimetres(self, millimetres: f64) -> f64 {
         millimetres / self.in_millimetres()
     }
 
+    /// The unit's short written form, as a number shown in it carries: `mm`, `cm`, `m`, `in`,
+    /// `ft`.
     pub fn abbreviation(self) -> &'static str {
         match self {
             Unit::Millimetre => "mm",

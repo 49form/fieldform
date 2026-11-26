@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! The marking menu's slots and the gesture that picks one (`interaction-spec.md` §7).
+//! The marking menu's slots and the gesture that picks one (the interaction spec §7).
 //!
 //! **Eight directions, fixed per kind of thing selected.** A slot table says, for a body, a curve,
 //! a profile, a plane, a cage and empty space, which command sits in which direction; a command not
@@ -181,7 +181,7 @@ mod tests {
     use super::*;
 
     /// **T8, the unit half: a drag picks the slot it points at, and a short one picks nothing**
-    /// (`interaction-spec.md` §7.3, §11). Every direction, its neighbours' edges, and the dead zone.
+    /// (the interaction spec §7.3, §11). Every direction, its neighbours' edges, and the dead zone.
     #[test]
     fn a_drag_picks_the_slot_it_points_at() {
         let r = 60.0;

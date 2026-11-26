@@ -50,7 +50,7 @@ impl<K> RefChoice<K> {
 
 /// A row its V can make a variable or put back inside.
 ///
-/// **Three kinds of row, and one act on each** (`block-ownership-spec.md` §10): the V writes the
+/// **Three kinds of row, and one act on each** (the block ownership spec §10): the V writes the
 /// stored ownership of the block the row stands for, and a name is a label on all three. They
 /// were declared three ways until the curves' V wrote the curve ownership (refactor plan 2.19) —
 /// a block by its name, a profile by a name of its own (`Document::profile_names`), and a plain

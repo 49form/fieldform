@@ -26,7 +26,7 @@ fn main() {
          Down the middle, through the face the two share:\n",
         HALF * 2.0
     );
-    println!("  {:>8}  {:>12}   {}", "z", "union", "");
+    println!("  {:>8}  {:>12}   ", "z", "union");
     for z in [-4.0f64, -2.0, -1.0, -0.1, -0.001, 0.0, 0.001, 0.1, 1.0, 2.0, 4.0] {
         let d = cutter.distance(Point3::new(0.0, 0.0, z));
         let note = if d.abs() < EPSILON { "<-- reads as a surface" } else { "" };
@@ -60,7 +60,7 @@ fn main() {
     // so `min` still reads `-w/2` in the middle of it. The sheet goes when that clears the hit
     // threshold, which the table finds rather than assumes.
     println!("\nHow much the two have to overlap before it stops \u{2014} threshold {EPSILON} mm:\n");
-    println!("  {:>10}  {:>14}  {}", "overlap", "worst reading", "");
+    println!("  {:>10}  {:>14}  ", "overlap", "worst reading");
     for over in [0.0f64, 0.0005, 0.002, 0.005, 0.02, 0.1] {
         let field = built(Shape::Overlapped(over));
         let worst = field.distance(Point3::new(0.0, 0.0, over / 2.0));

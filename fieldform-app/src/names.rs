@@ -28,7 +28,7 @@ pub fn in_use(doc: &Document) -> Vec<(NodeId, String)> {
 }
 
 /// The word a block of this kind is named after when the interface names it: `Sphere_0`
-/// (`notebook-spec.md` §5, `interaction-spec.md` §6.1).
+/// (the notebook spec §5, the interaction spec §6.1).
 ///
 /// **One word, no spaces**, so the name is one token wherever a line names it -- `target=Sphere_0`
 /// needs no quotes -- and an identifier wherever an expression could.
@@ -72,6 +72,17 @@ pub fn operation_word(node: &Node) -> &'static str {
     }
 }
 
+/// What an unnamed hole's row is called: the kind of hole it is, which is what reads down a list
+/// of several.
+pub fn hole_label(kind: &fieldform_scene::HoleKind) -> String {
+    match kind {
+        fieldform_scene::HoleKind::Simple { .. } => "Hole".to_string(),
+        fieldform_scene::HoleKind::Counterbore { .. } => "Counterbored hole".to_string(),
+        fieldform_scene::HoleKind::Countersink { .. } => "Countersunk hole".to_string(),
+        fieldform_scene::HoleKind::Tapped { designation, .. } => format!("{designation} tapped hole"),
+    }
+}
+
 /// The lowest `<word>_<n>` that no living block, curve or parameter answers to.
 ///
 /// **Against all three, ignoring case**, because a console word is looked up as a parameter, a
@@ -92,7 +103,7 @@ pub fn instance_name(doc: &Document, word: &str) -> String {
 }
 
 /// A name for a new variable, after `base`: `base` itself if nothing answers to it, else the
-/// lowest `base_<n>` that nothing does -- `Height`, then `Height_1` (`notebook-spec.md` §6.2).
+/// lowest `base_<n>` that nothing does -- `Height`, then `Height_1` (the notebook spec §6.2).
 /// Checked against blocks, curves and parameters in any case, for the reason [`instance_name`]
 /// gives.
 pub fn variable_name(doc: &Document, base: &str) -> String {

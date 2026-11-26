@@ -46,7 +46,7 @@
 //! extruded or as the line down its middle given the rectangle's width, which is the same solid
 //! exactly -- and the thin fan twice, written out a call an operand and walked as a run.
 //! Written out is what a thin extrude was when this was first run, and it is what
-//! `union-compile-8fa06b7.md` measured on pipes: 6 s cold for two blades, 14 for three, 25 for
+//! the union compile note measured on pipes: 6 s cold for two blades, 14 for three, 25 for
 //! four, **178 for eight**. As a run (`wall_extrude_run_distance`) it is 2.1 to 2.4 s at every
 //! count, and the frame at eight goes from 41.1 ms to 33.1, against 30.3 for eight thick.
 //! `WALL_RUN_FLOOR` has the table and what it says about where a run should start.

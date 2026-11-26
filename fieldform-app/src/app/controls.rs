@@ -11,7 +11,7 @@ impl App {
     /// originals keep their indices but have moved under the vertex-point rule, and every face
     /// is new. A selection that survived would keep the manipulator on indices that now mean
     /// something else and move the wrong points without a word — the one thing in
-    /// `cage-refine-spec.md` §7 that fails quietly. It is also why this runs on undo and redo:
+    /// the cage refine spec §7 that fails quietly. It is also why this runs on undo and redo:
     /// they put the other numbering back.
     pub(crate) fn forget_cage_selection(&mut self) {
         self.selection.clear();
@@ -37,12 +37,8 @@ impl App {
             );
             return;
         }
-        let args = match args.get("cage") {
-            Some(_) => args.clone(),
-            None => args
-                .clone()
-                .with("cage", Value::Str(self.active_cage.to_string())),
-        };
+        let Some(cage) = self.cage_named("cage.refine", args) else { return };
+        let args = args.clone().with("cage", Value::Str(cage.to_string()));
         let command = match self.registry.build("cage.refine", &args, &self.doc) {
             Ok(command) => command,
             Err(e) => {
@@ -56,7 +52,9 @@ impl App {
         }
         self.forget_cage_selection();
         self.after_document_change();
-        let (points, faces) = (self.cage().vertex_count(), self.cage().face_count());
+        // The cage refined, which a line may have named: not the one on screen.
+        let Some(refined) = self.doc.cage_body(cage).map(|b| b.mesh()) else { return };
+        let (points, faces) = (refined.vertex_count(), refined.face_count());
         self.say(format!(
             "Refined the cage: {points} control points, {faces} faces. The surface has not moved."
         ));

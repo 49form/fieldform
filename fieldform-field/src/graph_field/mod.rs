@@ -55,8 +55,9 @@ pub use lipschitz::{
     value_scale_with,
 };
 pub use loft_sweep::{
-    LoftParts, loft_built, loft_parts, loft_stretch, sweep_axes, sweep_frame, sweep_law,
-    sweep_cap_tube, sweep_lean, sweep_offset, sweep_reads_true, sweep_stretch, sweep_tube,
+    LoftParts, LoftWall, loft_built, loft_section_inside, loft_parts, loft_stretch, sweep_axes, sweep_frame, sweep_law,
+    sweep_cap_tube, sweep_lands_on_its_section, sweep_lean, sweep_leaning_rate, sweep_offset,
+    sweep_reach, sweep_reads_true, sweep_stretch, sweep_tube,
     wall_bakes_under,
 };
 pub use infill::{InfillCavity, infill_cavity, with_infills_lowered};
@@ -575,7 +576,7 @@ fn demanded_of(document: &Document, graph: &Graph, node: NodeId, depth: usize) -
             // The same, by the least factor: the input is read at the squeezed point, and a
             // demand of `d` out here reaches furthest into it along the least-scaled axis.
             fieldform_scene::Node::Scale { factors, .. } => {
-                let s = factors.iter().map(|f| resolve(f)).fold(f64::INFINITY, f64::min);
+                let s = factors.iter().map(&resolve).fold(f64::INFINITY, f64::min);
                 if s.is_finite() && s > 1e-9 { above / s } else { above }
             }
             // Everything else passes a distance through unchanged -- booleans depend only on
@@ -596,6 +597,10 @@ mod infill_tests;
 #[cfg(test)]
 mod tests;
 
+/// A pattern's bound, detail and normal folded, each held to every copy walked.
+#[cfg(test)]
+mod pattern_fold_tests;
+
 
 #[cfg(test)]
 mod boolean_list_tests;
@@ -606,7 +611,7 @@ mod point_as_a_frame;
 #[cfg(test)]
 mod body_frame_tests;
 
-/// `blend-integrity-spec.md` §2 and §8: what a blend does to a face its operands share, and what
+/// The blend integrity spec §2 and §8: what a blend does to a face its operands share, and what
 /// it may claim about its own magnitude there.
 ///
 /// Every older blend test builds perpendicular walls, where the two gradients are orthogonal, the
@@ -620,7 +625,7 @@ mod leaf_cache_tests;
 
 /// A thin extrude through the whole graph: the chain walked, its plane chosen, the wall built
 /// on it and the solid placed. `wall.rs` holds the wall to its own definition; these hold the
-/// block to what `outline-wall-spec.md` §7 says it should be, in closed form.
+/// block to what the outline wall spec §7 says it should be, in closed form.
 #[cfg(test)]
 mod thin_extrude_tests;
 
@@ -647,7 +652,7 @@ mod baked_wall_tests;
 mod thin_revolve_and_sweep_tests;
 
 /// An extrude's start and its sides, through the whole graph: the solids
-/// `extrude-revolve-options-spec.md` section 2.3 says they are, in closed form or against the
+/// the extrude revolve options spec section 2.3 says they are, in closed form or against the
 /// solid they must equal.
 #[cfg(test)]
 mod extrude_sides_tests;
@@ -659,7 +664,7 @@ mod extrude_sides_tests;
 mod sweep_bound_tests;
 
 /// A profile solid's rims, rounded or chamfered, through the whole graph: the shapes
-/// `round-chamfer-spec.md` section 4 says they are, and that none overstates.
+/// the round chamfer spec section 4 says they are, and that none overstates.
 #[cfg(test)]
 mod rims_tests;
 
@@ -674,7 +679,7 @@ mod red_cage_tests;
 mod draft_crossing_tests;
 
 /// A revolve through part of a turn, through the whole graph: the solids
-/// `extrude-revolve-options-spec.md` section 3.3 says it makes, against references written
+/// the extrude revolve options spec section 3.3 says it makes, against references written
 /// without the leaf's own arithmetic.
 #[cfg(test)]
 mod revolve_wedge_tests;

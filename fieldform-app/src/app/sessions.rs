@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
 //! A tool session: the block a command makes, pending until it is kept or taken back
-//! (`interaction-spec.md` §3).
+//! (the interaction spec §3).
 //!
 //! **No Apply, and nothing to be stuck in.** A session command makes its block at once, with the
 //! values it was last kept with or its defaults, and the block is live in the viewport and the

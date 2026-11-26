@@ -5,7 +5,7 @@
 use crate::*;
 
 impl App {
-    /// The menu bar, generated from the command registry (`interaction-spec.md` §10.1).
+    /// The menu bar, generated from the command registry (the interaction spec §10.1).
     ///
     /// It is not a fourth modality beside direct manipulation, the graph and expressions —
     /// those all edit the *document*, and this is the discoverable index of everything that can

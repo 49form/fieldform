@@ -59,8 +59,8 @@ fn shape_of(source: &str) -> (usize, usize, usize, usize, String) {
         }
         depth += line.matches('{').count();
         depth = depth.saturating_sub(line.matches('}').count());
-        if depth == 0 {
-            if let Some((from, name)) = start.take() {
+        if depth == 0
+            && let Some((from, name)) = start.take() {
                 let size: usize =
                     source.lines().skip(from).take(at - from + 1).map(|l| l.len() + 1).sum();
                 if size > longest {
@@ -68,7 +68,6 @@ fn shape_of(source: &str) -> (usize, usize, usize, usize, String) {
                     named = name;
                 }
             }
-        }
     }
     let loops = source.matches("loop {").count()
         + source.matches("for (").count()

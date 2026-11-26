@@ -25,7 +25,7 @@ pub(crate) fn split_degree_suffix(name: &str) -> (String, Option<u32>) {
 
 /// What a typed word means: every word in the command registry, each once.
 ///
-/// **The registry is the one list** (`commands.rs`, `interaction-spec.md` §2). This was a table of
+/// **The registry is the one list** (`commands.rs`, the interaction spec §2). This was a table of
 /// its own beside the primitives' derived words and the menu's hand-built items, and the plane
 /// and the point once landed in the menu alone; now the menu, the keymap and this are all read
 /// from one table, so a word cannot exist in one and not the others.
@@ -232,7 +232,7 @@ fn flag_name(word: &str) -> Option<(&str, bool)> {
 /// **A quoted word is a name for whatever the command makes.** Asked for:
 /// `sphere 'left bearing'` should leave a sphere called that, through the same `set_body_name`
 /// a row's rename uses, so a later line can type it. A name is a label, not a declaration
-/// (`block-ownership-spec.md` §6): the block is adopted by the first block that reads it all the
+/// (the block ownership spec §6): the block is adopted by the first block that reads it all the
 /// same. One mechanism for every command that makes something, rather than a
 /// `name=` argument each of them would have to read. Quoted *and* key=value is an argument
 /// whose value has spaces in it -- `expr="radius * 5 - 2"` -- not a name; a name with an `=` in
@@ -246,7 +246,7 @@ fn flag_name(word: &str) -> Option<(&str, bool)> {
 ///
 /// **And a long one may be followed by its value.** `extrude --wall 2 --side left` is
 /// `extrude wall=2 side=left`: two dashes, then the next word if it is neither a flag nor a
-/// key=value of its own. That is how `outline-wall-spec.md` §6 writes its commands and how a
+/// key=value of its own. That is how the outline wall spec §6 writes its commands and how a
 /// command line is usually written, so both spellings reach the same arguments. Only after two
 /// dashes -- `-u` stays a switch whatever follows it, so a stray word after one is still
 /// reported rather than swallowed as its value.

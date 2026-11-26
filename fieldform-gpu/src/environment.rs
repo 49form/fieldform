@@ -11,7 +11,7 @@
 //!
 //! # Why the environment is generated rather than shipped
 //!
-//! `shading-spec.md` §6.3 says to bake a fixed set of studio environments offline and ship
+//! The shading spec §6.3 says to bake a fixed set of studio environments offline and ship
 //! them. The [`Studio`] here is that environment, only described analytically — a graded dome
 //! with a few soft panels in it — so there is no asset to license, provenance to record (§11),
 //! or file to lose, and the bake takes tens of milliseconds at startup on the development
@@ -29,10 +29,20 @@ use nalgebra::Vector3;
 use rayon::prelude::*;
 use std::f32::consts::PI;
 
+mod elevation;
+pub use elevation::ElevationTable;
+
 /// Where light comes from: radiance per direction, in linear RGB.
 pub trait Environment: Sync {
     /// Radiance arriving *from* the unit direction `dir`, in world space.
     fn radiance(&self, dir: Vector3<f32>) -> [f32; 3];
+
+    /// Whether the radiance depends on elevation alone, the same all the way round. Such a room
+    /// is baked as a table by elevation and roughness rather than as cubes ([`ElevationTable`]),
+    /// which shows its edges as sharp as they are. A claim a test holds every such room to.
+    fn by_elevation(&self) -> bool {
+        false
+    }
 }
 
 /// The same radiance in every direction. What a white furnace test is run inside.
@@ -72,9 +82,13 @@ pub struct Panel {
 /// gradient and looks like plastic.
 #[derive(Clone, Debug)]
 pub struct Studio {
+    /// Linear RGB radiance of the dome straight up, along +Z.
     pub zenith: [f32; 3],
+    /// Linear RGB radiance at the horizon, where the upper and lower blends meet.
     pub horizon: [f32; 3],
+    /// Linear RGB radiance straight down, along −Z.
     pub floor: [f32; 3],
+    /// The soft lights, added on top of the dome.
     pub panels: Vec<Panel>,
 }
 
@@ -146,7 +160,11 @@ fn smoothstep(t: f32) -> f32 {
 /// One level of a cubemap: six square faces of RGBA texels, +X, −X, +Y, −Y, +Z, −Z.
 #[derive(Clone, Debug)]
 pub struct CubeLevel {
+    /// Texels along each edge of a face.
     pub size: u32,
+    /// The six faces in the order above, each `size × size` texels in rows from the top of the
+    /// face image. The colour is linear RGB -- radiance, or irradiance over π in the irradiance
+    /// cube -- and alpha is always one.
     pub faces: Vec<Vec<[f32; 4]>>,
 }
 
@@ -282,19 +300,30 @@ pub struct EnvironmentMaps {
     /// specular response to a unit environment is `F0 × scale + bias`. Square, `lut_size`
     /// a side, with `n·v` along the row.
     pub brdf_lut: Vec<[f32; 2]>,
+    /// Entries along each side of [`Self::brdf_lut`].
     pub lut_size: u32,
+    /// The room by elevation, for one that is the same all the way round, which the lighting
+    /// pass then reads in place of both cubes. `specular` and `irradiance` are a single texel
+    /// each when this is present: a bind group must name a texture there, and nothing samples it.
+    pub elevation: Option<ElevationTable>,
 }
 
 /// How finely the maps are made.
 ///
-/// The defaults are `shading-spec.md` §9.1's: a 128² base with six roughness levels is ample for
+/// The defaults are the shading spec §9.1's: a 128² base with six roughness levels is ample for
 /// the studio's soft panels, and bakes in about 70 ms. An environment with hard edges asks for
 /// [`BakeSettings::sharp`] instead — see [`EnvironmentChoice::settings`].
 #[derive(Clone, Copy, Debug)]
 pub struct BakeSettings {
+    /// Texels along a face edge of the sharpest specular level; each level after it is half
+    /// the size, down to one.
     pub specular_size: u32,
+    /// How many roughness levels the specular chain has, from a mirror to fully rough. Fewer
+    /// than two is read as two.
     pub specular_levels: u32,
+    /// Texels along a face edge of the irradiance cube.
     pub irradiance_size: u32,
+    /// Entries along each side of the square BRDF table. Fewer than two is read as two.
     pub lut_size: u32,
     /// GGX samples per prefiltered texel, and per BRDF table entry.
     pub samples: u32,
@@ -323,91 +352,125 @@ impl BakeSettings {
 }
 
 impl EnvironmentMaps {
+    /// Bakes every map the shader reads from `env`, on the CPU across every core: the specular
+    /// chain, the irradiance cube and the BRDF table.
     pub fn bake(env: &dyn Environment, settings: BakeSettings) -> Self {
-        // The environment rasterised once at twice the output size, then box-filtered down.
-        // The prefilter reads whichever level matches each sample's solid angle — filtered
-        // importance sampling — so a small bright panel is averaged rather than hit or missed
-        // by chance, which at 128 samples is the difference between a soft highlight and a
-        // sparkle of fireflies across every rough metal.
-        let source_size = (settings.specular_size * 2).max(8);
-        let mut source = vec![CubeLevel::filled(source_size, |face, i, j| {
-            let [r, g, b] = env.radiance(texel_direction(face, i, j, source_size));
-            [r, g, b, 1.0]
-        })];
-        while source.last().unwrap().size > 1 {
-            let next = source.last().unwrap().halved();
-            source.push(next);
+        let (brdf_lut, lut_size) = brdf_table(settings);
+        if env.by_elevation() {
+            let table = ElevationTable::bake(env);
+            let horizon = table.irradiance[table.irradiance_columns as usize / 2];
+            let single = CubeLevel::filled(1, |_, _, _| horizon);
+            return Self {
+                specular: vec![single.clone()],
+                irradiance: single,
+                brdf_lut,
+                lut_size,
+                elevation: Some(table),
+            };
         }
+        let (specular, irradiance) = cubes(env, settings);
+        Self { specular, irradiance, brdf_lut, lut_size, elevation: None }
+    }
 
-        let levels = settings.specular_levels.max(2);
-        let specular = (0..levels)
-            .map(|level| {
-                let size = (settings.specular_size >> level).max(1);
-                let roughness = level as f32 / (levels - 1) as f32;
-                if level == 0 {
-                    // A mirror shows the environment itself.
-                    CubeLevel::filled(size, |face, i, j| {
-                        let [r, g, b] = sample_chain(&source, texel_direction(face, i, j, size), 0.0);
-                        [r, g, b, 1.0]
-                    })
-                } else {
-                    CubeLevel::filled(size, |face, i, j| {
-                        let n = texel_direction(face, i, j, size);
-                        let [r, g, b] = prefilter(&source, n, roughness, settings.samples);
-                        [r, g, b, 1.0]
-                    })
-                }
-            })
-            .collect();
+    /// As [`Self::bake`], with cubes whatever the room: what an elevation table is held to.
+    pub(crate) fn bake_cubes(env: &dyn Environment, settings: BakeSettings) -> Self {
+        let (brdf_lut, lut_size) = brdf_table(settings);
+        let (specular, irradiance) = cubes(env, settings);
+        Self { specular, irradiance, brdf_lut, lut_size, elevation: None }
+    }
+}
 
-        // Integrated over every texel of a coarse source level rather than sampled: 16² × 6
-        // texels against a cosine is exact for that level and has no noise to hide.
-        let coarse = source
-            .iter()
-            .find(|l| l.size <= 16)
-            .unwrap_or_else(|| source.last().unwrap());
-        let cells: Vec<(Vector3<f32>, f32, [f32; 4])> = (0..6)
-            .flat_map(|face| {
-                (0..coarse.size).flat_map(move |j| {
-                    (0..coarse.size).map(move |i| (face, i, j))
+/// The prefiltered cube chain and the irradiance cube for `env`.
+fn cubes(env: &dyn Environment, settings: BakeSettings) -> (Vec<CubeLevel>, CubeLevel) {
+    // The environment rasterised once at twice the output size, then box-filtered down.
+    // The prefilter reads whichever level matches each sample's solid angle — filtered
+    // importance sampling — so a small bright panel is averaged rather than hit or missed
+    // by chance, which at 128 samples is the difference between a soft highlight and a
+    // sparkle of fireflies across every rough metal.
+    let source_size = (settings.specular_size * 2).max(8);
+    let mut source = vec![CubeLevel::filled(source_size, |face, i, j| {
+        let [r, g, b] = env.radiance(texel_direction(face, i, j, source_size));
+        [r, g, b, 1.0]
+    })];
+    while source.last().unwrap().size > 1 {
+        let next = source.last().unwrap().halved();
+        source.push(next);
+    }
+
+    let levels = settings.specular_levels.max(2);
+    let specular = (0..levels)
+        .map(|level| {
+            let size = (settings.specular_size >> level).max(1);
+            let roughness = level as f32 / (levels - 1) as f32;
+            if level == 0 {
+                // A mirror shows the environment itself.
+                CubeLevel::filled(size, |face, i, j| {
+                    let [r, g, b] = sample_chain(&source, texel_direction(face, i, j, size), 0.0);
+                    [r, g, b, 1.0]
                 })
+            } else {
+                CubeLevel::filled(size, |face, i, j| {
+                    let n = texel_direction(face, i, j, size);
+                    let [r, g, b] = prefilter(&source, n, roughness, settings.samples);
+                    [r, g, b, 1.0]
+                })
+            }
+        })
+        .collect();
+
+    // Integrated over every texel of a coarse source level rather than sampled: 16² × 6
+    // texels against a cosine is exact for that level and has no noise to hide.
+    let coarse = source
+        .iter()
+        .find(|l| l.size <= 16)
+        .unwrap_or_else(|| source.last().unwrap());
+    let cells: Vec<(Vector3<f32>, f32, [f32; 4])> = (0..6)
+        .flat_map(|face| {
+            (0..coarse.size).flat_map(move |j| {
+                (0..coarse.size).map(move |i| (face, i, j))
             })
-            .map(|(face, i, j)| {
-                (
-                    texel_direction(face, i, j, coarse.size),
-                    texel_solid_angle(i, j, coarse.size),
-                    coarse.texel(face, i, j),
-                )
-            })
-            .collect();
-        let irradiance = CubeLevel::filled(settings.irradiance_size, |face, i, j| {
-            let n = texel_direction(face, i, j, settings.irradiance_size);
-            let mut sum = [0.0f32; 3];
-            for (dir, omega, radiance) in &cells {
-                let cos = n.dot(dir);
-                if cos > 0.0 {
-                    for (s, c) in sum.iter_mut().zip(radiance) {
-                        *s += c * cos * omega;
-                    }
+        })
+        .map(|(face, i, j)| {
+            (
+                texel_direction(face, i, j, coarse.size),
+                texel_solid_angle(i, j, coarse.size),
+                coarse.texel(face, i, j),
+            )
+        })
+        .collect();
+    let irradiance = CubeLevel::filled(settings.irradiance_size, |face, i, j| {
+        let n = texel_direction(face, i, j, settings.irradiance_size);
+        let mut sum = [0.0f32; 3];
+        for (dir, omega, radiance) in &cells {
+            let cos = n.dot(dir);
+            if cos > 0.0 {
+                for (s, c) in sum.iter_mut().zip(radiance) {
+                    *s += c * cos * omega;
                 }
             }
-            [sum[0] / PI, sum[1] / PI, sum[2] / PI, 1.0]
-        });
+        }
+        [sum[0] / PI, sum[1] / PI, sum[2] / PI, 1.0]
+    });
+    (specular, irradiance)
+}
 
-        let lut_size = settings.lut_size.max(2);
-        let brdf_lut = (0..lut_size * lut_size)
-            .into_par_iter()
-            .map(|k| {
-                let i = k % lut_size;
-                let j = k / lut_size;
-                let n_dot_v = ((i as f32 + 0.5) / lut_size as f32).max(1e-3);
-                let roughness = (j as f32 + 0.5) / lut_size as f32;
-                integrate_brdf(n_dot_v, roughness, settings.samples * 4)
-            })
-            .collect();
+/// The split-sum BRDF table, which is the material's and not the room's.
+fn brdf_table(settings: BakeSettings) -> (Vec<[f32; 2]>, u32) {
+    let lut_size = settings.lut_size.max(2);
+    let brdf_lut = (0..lut_size * lut_size)
+        .into_par_iter()
+        .map(|k| {
+            let i = k % lut_size;
+            let j = k / lut_size;
+            let n_dot_v = ((i as f32 + 0.5) / lut_size as f32).max(1e-3);
+            let roughness = (j as f32 + 0.5) / lut_size as f32;
+            integrate_brdf(n_dot_v, roughness, settings.samples * 4)
+        })
+        .collect();
+    (brdf_lut, lut_size)
+}
 
-        Self { specular, irradiance, brdf_lut, lut_size }
-    }
+impl EnvironmentMaps {
 
     /// The split-sum table entry for a view angle and roughness, bilinearly interpolated — what
     /// the shader's sampler does, for tests that want to check a number.
@@ -713,6 +776,10 @@ impl Default for Zebra {
 }
 
 impl Environment for Zebra {
+    fn by_elevation(&self) -> bool {
+        true
+    }
+
     fn radiance(&self, dir: Vector3<f32>) -> [f32; 3] {
         // By elevation, so the bands are lines of latitude and a reflection of them reads the
         // surface's slope against the vertical.
@@ -780,6 +847,10 @@ impl Environment for Showroom {
 pub(crate) struct Horizon;
 
 impl Environment for Horizon {
+    fn by_elevation(&self) -> bool {
+        true
+    }
+
     fn radiance(&self, dir: Vector3<f32>) -> [f32; 3] {
         use crate::horizon_profile::HORIZON_ROWS;
         let last = (HORIZON_ROWS.len() - 1) as f32;
@@ -801,10 +872,13 @@ fn srgb_to_linear(c: u8) -> f32 {
 /// The environments the viewport offers, as `View > Environment` lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EnvironmentChoice {
+    /// The graded dome with soft panels, and the default. See [`Studio`].
     Studio,
+    /// Ceiling light strips over a dark polished floor. See [`Showroom`].
     Showroom,
     /// The owner's horizon gradient (2026-11-07). See [`Horizon`].
     Horizon,
+    /// Black and white bands for reading continuity in a mirror finish. See [`Zebra`].
     Zebra,
     /// Each pixel's normal painted as a colour, lighting nothing (backlog item 116).
     ///
@@ -824,6 +898,7 @@ pub enum EnvironmentChoice {
 }
 
 impl EnvironmentChoice {
+    /// Every choice, in the order the menu lists them.
     pub const ALL: [EnvironmentChoice; 5] = [
         EnvironmentChoice::Studio,
         EnvironmentChoice::Showroom,
@@ -832,6 +907,7 @@ impl EnvironmentChoice {
         EnvironmentChoice::Normals,
     ];
 
+    /// The name the menu shows.
     pub fn label(self) -> &'static str {
         match self {
             EnvironmentChoice::Studio => "Studio",
@@ -847,6 +923,7 @@ impl EnvironmentChoice {
         matches!(self, EnvironmentChoice::Normals)
     }
 
+    /// One sentence on what the choice looks like and what it is for, for a tooltip.
     pub fn hint(self) -> &'static str {
         match self {
             EnvironmentChoice::Studio => {
@@ -925,13 +1002,21 @@ impl EnvironmentChoice {
     pub(crate) fn settings(self) -> BakeSettings {
         match self {
             EnvironmentChoice::Studio => BakeSettings::default(),
-            // The horizon's line is a few rows of the picture thick, so it is baked sharp too.
+            // The horizon and the zebra are baked as tables by elevation and read these only when
+            // baked as cubes to be set beside one: sharp, as they were before the table.
             EnvironmentChoice::Showroom | EnvironmentChoice::Horizon | EnvironmentChoice::Zebra => {
                 BakeSettings::sharp()
             }
             // As the studio's, matching the maps above: nothing samples them.
             EnvironmentChoice::Normals => BakeSettings::default(),
         }
+    }
+
+    /// The maps for this environment as cubes, whatever the room: what the elevation table
+    /// replaced, for an instrument to set the two side by side. Nothing in the viewport asks.
+    #[doc(hidden)]
+    pub fn bake_as_cubes(self) -> EnvironmentMaps {
+        EnvironmentMaps::bake_cubes(&*self.environment(), self.settings())
     }
 
     /// The maps for this environment.
@@ -966,7 +1051,7 @@ mod choice_tests {
             let dir = Vector3::new(elevation.cos(), 0.0, elevation.sin());
             let v = zebra.radiance(dir)[0];
             samples += 1;
-            if v < 0.01 || v > 0.99 {
+            if !(0.01..=0.99).contains(&v) {
                 extremes += 1;
             }
         }

@@ -119,6 +119,7 @@ pub struct Thinness {
     pub thinnest_at: Point3<f64>,
     /// How many sampled points sat below the threshold, out of how many were looked at.
     pub below: usize,
+    /// How many points were looked at: every vertex of the mesh measured.
     pub sampled: usize,
 }
 
@@ -193,7 +194,7 @@ pub const ANCHORED_CORNERS_MAX: usize = 40_000_000;
 ///
 /// One function because two measurements read the same lattice: a body's mass properties and its
 /// local thickness. Two copies of this arithmetic would be two grids, and the whole point of the
-/// anchoring (`benchmark-suite-spec.md` §3.2) is that there is one.
+/// anchoring (the benchmark suite spec §3.2) is that there is one.
 fn anchored_mesh(
     field: &(dyn ScalarField + Sync),
     bounds: (Point3<f64>, Point3<f64>),
@@ -233,9 +234,11 @@ pub fn anchored_corners(bounds: (Point3<f64>, Point3<f64>), h: f64) -> usize {
 /// One anchored measurement: the mass properties and the bounds of the surface measured.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Measured {
+    /// Volume, area and centre of mass of the mesh on the anchored grid.
     pub props: MassProperties,
-    /// The axis-aligned bounds of the measured mesh (`benchmark-suite-spec.md` §3.6).
+    /// The axis-aligned bounds of the measured mesh (the benchmark suite spec §3.6).
     pub lo: Point3<f64>,
+    /// The greatest corner of those bounds, as `lo` is the least.
     pub hi: Point3<f64>,
     /// The grid spacing it was measured at.
     pub h: f64,
@@ -248,11 +251,15 @@ pub struct Measured {
 /// What [`MassProperties::anchored`] found.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Anchored {
+    /// A surface was found and measured.
     Measured(Measured),
     /// No surface inside the box.
     Empty,
     /// The grid would need more corners than [`ANCHORED_CORNERS_MAX`].
-    TooFine { corners: usize },
+    TooFine {
+        /// How many corners the grid would have needed.
+        corners: usize,
+    },
 }
 
 /// What a body weighs and where it balances, in millimetres and millimetres cubed.
@@ -262,7 +269,9 @@ pub enum Anchored {
 /// can answer, and the multiplication belongs where the material lives.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct MassProperties {
+    /// The volume the meshed surface encloses, cubic millimetres.
     pub volume_mm3: f64,
+    /// The meshed surface's area, square millimetres.
     pub surface_area_mm2: f64,
     /// The centroid of the enclosed volume, not of the surface. The two differ for anything
     /// that is not symmetric, and it is the volume's that balances.
@@ -295,7 +304,7 @@ impl MassProperties {
     /// about 0.02 % of a 93 000 mm³ body, which swamps a 80 mm³ fillet measured as the difference
     /// of two such bodies. On a grid fixed to the origin, two bodies a whole number of cells
     /// apart are sampled identically and the error **cancels exactly** in a difference or a
-    /// ratio (`benchmark-suite-spec.md` §3.2). And `h` is chosen by the caller because a single
+    /// ratio (the benchmark suite spec §3.2). And `h` is chosen by the caller because a single
     /// measurement says nothing about its own error: `expect` measures at `h` and `h/2` and reads
     /// the difference as the error estimate (§3.4), which only works when both grids are the
     /// same grid at two spacings.
@@ -681,7 +690,7 @@ mod tests {
 
     /// A box whose faces lie on the anchored grid is measured exactly, at any spacing that
     /// divides its faces' coordinates: every face is on a grid plane, so marching cubes rebuilds
-    /// it with no cut corner (`benchmark-suite-spec.md` §3.5). This is the case `expect`'s
+    /// it with no cut corner (the benchmark suite spec §3.5). This is the case `expect`'s
     /// convention probe t0-01 leans on.
     #[test]
     fn a_box_on_the_anchored_grid_measures_exactly() {

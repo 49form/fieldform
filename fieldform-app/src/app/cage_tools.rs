@@ -478,7 +478,7 @@ impl App {
         let placement = self.control_placement();
         let stroke = egui::Stroke::new(2.0_f32, PROPAGATED_COLOR);
         // Insert Edge: a tick across the end a typed offset is measured from, so the number is
-        // unambiguous (`cage-knife-spec.md` §3, the same mark the knife draws).
+        // unambiguous (the cage knife spec §3, the same mark the knife draws).
         if tool.command.op == "cage.insert_ring"
             && let Some(end) = tool.ref_end
             && let Some((a, b)) = tool.drag.or(if let Selection::Edge(a, b) = self.hover { Some((a, b)) } else { None })
@@ -768,6 +768,64 @@ impl App {
         self.say(format!("{n} selected"));
     }
 
+    /// The cage a cage verb's `cage=` names, or the one on screen where the line named none.
+    ///
+    /// **By the block's name, as every other verb takes a block**, so a script can say which of
+    /// two cages it means. The id a cage carries inside the document is read as well, because
+    /// it is what lines written before this said and what the echo still writes for a cage
+    /// with no name. Said, and `None`, when the word names nothing or a block that is not a cage.
+    pub(crate) fn cage_named(&mut self, op: &str, args: &Args) -> Option<CageId> {
+        let Some(value) = args.get("cage") else { return Some(self.active_cage) };
+        let word = commands::by_id(op).map_or(op, |c| c.console_name);
+        let text = value.text();
+        let refusal = match self.lookup(&text) {
+            console_keys::Lookup::Block(node) => match self.part_graph().node(node) {
+                Some(Node::Cage(cage)) => return Some(*cage),
+                _ => format!("`{word} cage=` names a cage, and {text:?} is a {}", self.derived_label(node)),
+            },
+            console_keys::Lookup::Nothing => match CageId::from_hex(&text) {
+                Some(id) if self.doc.cages.contains_key(&id) => return Some(id),
+                _ => format!("no cage is called {text:?}"),
+            },
+            console_keys::Lookup::Both => {
+                format!("{text:?} is both a parameter and a block — rename one, so `{word} cage=` knows which")
+            }
+            console_keys::Lookup::Parameter(_) => format!("`{word} cage=` names a cage, and {text:?} is a parameter"),
+        };
+        self.warn(refusal);
+        None
+    }
+
+    /// What a cage verb that worked says, so the line answers more than the fallback's
+    /// "cage.extrude ran": the cage it acted on where there are several, and the numbers a script
+    /// checks next -- its points and faces, the creases it carries, the points moved -- and that
+    /// it is open, where the edit left it so and it is no longer drawn.
+    pub(crate) fn cage_edit_said(&self, op: &str, args: &Args, cage: CageId) -> String {
+        let what = commands::by_id(op).map_or(op, |c| c.display_name);
+        let Some(body) = self.doc.cage_body(cage) else { return format!("{what}: the cage is gone") };
+        let mesh = body.mesh();
+        let which = if self.doc.cages.len() > 1 { crate::echo::cage_word(&self.doc, cage) } else { "the cage".to_string() };
+        let plural = |n: usize, word: &str| if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") };
+        let mut said = match op {
+            "cage.crease" | "cage.uncrease" => {
+                format!("{what}: {which} has {}", plural(mesh.crease_count(), "creased edge"))
+            }
+            "cage.set_positions" => {
+                let moved = args.get("vertices").map_or(0, |v| v.text().split(',').filter(|s| !s.trim().is_empty()).count());
+                format!("{what}: moved {} of {which}", plural(moved, "control point"))
+            }
+            _ => format!(
+                "{what}: {which} has {} and {}",
+                plural(mesh.vertex_count(), "control point"),
+                plural(mesh.face_count(), "face"),
+            ),
+        };
+        if let Some(why) = body.describe_error() {
+            said.push_str(&format!(" \u{2014} {why}, not drawn"));
+        }
+        said
+    }
+
     /// Fills the element arguments a cage operation takes from the selection, where a key or a
     /// menu ran it without any: the faces picked for `deletefaces`, the two rims for `bridge`,
     /// the pair for `weld`, the rim edge for `fillhole`, the edge for `insertring`.
@@ -789,18 +847,21 @@ impl App {
 
 /// The console line a cage verb ran as: its word and every key it was given, in a fixed order,
 /// naming the cage only where the document holds more than one -- the echo's convention, so the
-/// same edit writes the same line in every run. `None` for an op no command has a word for.
-pub(crate) fn cage_console_line(op: &str, args: &Args, several_cages: bool) -> Option<String> {
+/// same edit writes the same line in every run. `cage` is what to call the cage there, by its
+/// name where it has one (`echo::cage_word`). `None` for an op no command has a word for.
+pub(crate) fn cage_console_line(op: &str, args: &Args, cage: Option<String>) -> Option<String> {
     let word = crate::commands::by_id(op)?.console_name;
     let mut keys: Vec<(String, String)> = args
         .iter()
-        .filter(|(k, _)| *k != "cage" || several_cages)
+        .filter(|(k, _)| *k != "cage")
         .map(|(k, v)| (k.to_string(), v.text()))
+        .chain(cage.map(|c| ("cage".to_string(), c)))
         .collect();
     keys.sort();
     let mut line = word.to_string();
     for (k, v) in keys {
-        line.push_str(&format!(" {k}={v}"));
+        line.push(' ');
+        line.push_str(&crate::echo::word(&k, &v));
     }
     Some(line)
 }

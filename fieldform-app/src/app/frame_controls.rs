@@ -202,7 +202,7 @@ impl App {
     /// The identity when no plane is active, which is why every caller can apply it
     /// unconditionally: a curve built with no plane set comes out exactly where it did before
     /// this existed.
-    pub(crate) fn into_drawing_plane(&self, local: Point3<f64>) -> Point3<f64> {
+    pub(crate) fn onto_drawing_plane(&self, local: Point3<f64>) -> Point3<f64> {
         let Some(frame) = self.drawing_frame() else { return local };
         let numbers = |r: &ParamRef| Some(self.resolve(*r));
         match fieldform_field::resolve_frame(&self.doc, self.part_graph(), &frame, &numbers) {
@@ -299,7 +299,7 @@ impl App {
             other => {
                 // **Picking a plane and orienting to it is one act, not two** — you turned to
                 // look at the back because that is where you are about to draw
-                // (`sketcher-spec.md` §5). Drawing on a plane you are looking at edge-on is a
+                // (the sketcher spec §5). Drawing on a plane you are looking at edge-on is a
                 // way of placing points you cannot see.
                 let turned = if swing == Swing::Yes
                     && let Some(normal) = self.drawing_normal()
@@ -1111,7 +1111,7 @@ impl App {
         .ok()?;
         let curve_id = curve.id;
         self.doc.curves.insert(curve_id, curve);
-        // Placed now, as everything written past the history is (`block-ownership-spec.md`
+        // Placed now, as everything written past the history is (the block ownership spec
         // §4.1), rather than reading as free until some later edit settles.
         self.doc.settle_ownership();
         self.rebuild_curve_display();
@@ -1265,6 +1265,10 @@ impl App {
     /// is about to make one has it.
     pub(crate) fn inside_of(&self, block: &Node, curve: CurveId) -> Option<fieldform_scene::WallSide> {
         use fieldform_scene::{Outline, WallEnds, WallSide};
+        // A loft's sections are each laid in their own plane, as it reads them.
+        if let Node::Loft { spine, .. } = block {
+            return fieldform_field::loft_section_inside(&self.doc, curve, *spine);
+        }
         let mut block = block.clone();
         let closes = self.doc.curves.get(&curve)?.is_closed()
             || fieldform_field::loop_from(&self.doc, curve, block.aimed_by()).is_ok();

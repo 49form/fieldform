@@ -85,12 +85,9 @@ pub(crate) fn cage_absence_reason(app: &App) -> String {
     }
 }
 
-/// The cage's own extent, with a margin, for sizing its bake.
-///
-/// The margin matters rather than being tidiness: outside its bake the shader bounds the
-/// distance using the distance to the box, and that bound is only useful while the surface
-/// keeps clear of the faces.
-pub(crate) fn cage_box(cage: &QuadMesh) -> (Point3<f64>, Point3<f64>) {
+/// The box the cage's control points span, with no margin: what a message reports as its size.
+/// `None` for a mesh with no points.
+pub(crate) fn cage_hull(cage: &QuadMesh) -> Option<(Point3<f64>, Point3<f64>)> {
     let mut lo = Point3::new(f64::MAX, f64::MAX, f64::MAX);
     let mut hi = Point3::new(f64::MIN, f64::MIN, f64::MIN);
     for v in cage.vertex_ids() {
@@ -98,10 +95,43 @@ pub(crate) fn cage_box(cage: &QuadMesh) -> (Point3<f64>, Point3<f64>) {
         lo = Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
         hi = Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
     }
-    if !lo.x.is_finite() {
-        return (Point3::origin(), Point3::origin());
-    }
-    let margin = (hi - lo).norm() * 0.08;
+    lo.x.is_finite().then_some((lo, hi))
+}
+
+/// [`cage_hull`] with `fraction` of its diagonal added on every side; the origin twice for a
+/// mesh with no points. One function for every box a cage is given, so two can differ only in
+/// the margin each asks for.
+pub(crate) fn padded_cage_box(cage: &QuadMesh, fraction: f64) -> (Point3<f64>, Point3<f64>) {
+    let Some((lo, hi)) = cage_hull(cage) else { return (Point3::origin(), Point3::origin()) };
+    let margin = (hi - lo).norm() * fraction;
     let m = Vector3::new(margin, margin, margin);
     (lo - m, hi + m)
+}
+
+/// The box a bake gives a cage: its hull with 5 % of its diagonal on every side. The limit
+/// surface lies inside the control hull, so the hull with a little room certainly holds it.
+pub(crate) fn bake_box(cage: &QuadMesh) -> (Point3<f64>, Point3<f64>) {
+    padded_cage_box(cage, 0.05)
+}
+
+/// How far a cage is subdivided before its field is sampled for a bake: a depth from its own
+/// size, over [`bake_box`], since a 10 mm cage and a metre one need different numbers of levels
+/// to land within the same tolerance.
+///
+/// **The one the model check asks too**, because the check says it reads the very surface the bake
+/// builds and shares its tessellation: sized from another box, the two landed a level apart for
+/// about one size in sixteen, and then the check judged a surface the bake does not draw.
+pub(crate) fn bake_levels(cage: &QuadMesh, tolerance_mm: f64) -> usize {
+    let (lo, hi) = bake_box(cage);
+    fieldform_field::levels_for_tolerance((hi - lo).norm(), tolerance_mm)
+}
+
+/// The cage's own extent, with a margin, for sizing its bake.
+///
+/// The margin matters rather than being tidiness: outside its bake the shader bounds the
+/// distance using the distance to the box, and that bound is only useful while the surface
+/// keeps clear of the faces. **Not a size to report**: it is the hull and 8 % of its
+/// diagonal again on every side, so a 20 m cube read 25.5 m; [`cage_hull`] is the size.
+pub(crate) fn cage_box(cage: &QuadMesh) -> (Point3<f64>, Point3<f64>) {
+    padded_cage_box(cage, 0.08)
 }

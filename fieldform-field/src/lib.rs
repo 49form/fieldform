@@ -42,7 +42,10 @@ mod mesh;
 mod mesh_judge;
 mod written;
 mod oloid;
+mod outline_index;
 mod overlay;
+mod patch_sheet;
+pub use patch_sheet::{behind, closest_point, signed_distance, CentredSheet, Foot, FootPlace, OneSidedSheet};
 pub use overlay::{
     display_graph_with_stand_ins, is_reference_body, pick_bounds, plane_frames, point_positions,
     KeptReadings, OverlayInputs, OverlayReadings,
@@ -64,6 +67,8 @@ pub use shared_tessellation::{shared_tessellation, SharedTessellation};
 mod simplify;
 mod tessellate;
 mod spine;
+mod section_outline;
+pub use section_outline::{section_outline, CutPlane, OUTLINE_CELLS};
 mod surface_query;
 pub use surface_query::{
     crease_angle, crossings, surface_normal, walk_to_surface, Crossing, SearchError, CREASE_ANGLE_DEG,
@@ -89,13 +94,14 @@ pub use graph_field::{
     AXIS_FLOOR, CompileError, GraphField, LeafCache, approximate_blends,
     carries_true_distance, driven_blend_divisor, driven_lattice_divisor, driven_morph_divisor,
     driven_offset_divisor, driven_pipe_divisor, fillet_reach, graph_extent, graph_lipschitz,
-    levels_for_tolerance, loft_built, loft_parts, loft_stretch, LoftParts, mirror_one_side,
+    levels_for_tolerance, loft_built, loft_parts, loft_stretch, loft_section_inside, LoftParts, LoftWall, mirror_one_side,
     mirror_reaches_its_plane,
     operand_carries_true_distance, operand_extent, operand_lipschitz,
     outline_miters, packed_surfaces, part_extent, pattern_grid_anchor_in,
     pattern_origin_in, pattern_reach, pattern_reach_axes_in, pattern_reach_in,
     profile_reads_out_to, reach_across_axis, reads_widened, red_cage_behind, surface_levels, sweep_axes,
-    sweep_cap_tube, sweep_frame, sweep_law, sweep_lean, sweep_offset, sweep_reads_true,
+    sweep_cap_tube, sweep_frame, sweep_lands_on_its_section, sweep_law, sweep_lean,
+    sweep_leaning_rate, sweep_offset, sweep_reach, sweep_reads_true,
     sweep_stretch, sweep_tube,
     taper_ratio, wall_bakes_under,
     resolve_frame, resolve_pivot, resolve_place, resolve_place_for, rotation_from_z,
@@ -156,7 +162,10 @@ pub use primitive::{Cuboid, Edge, EdgedCuboid, SkewedBox, Sphere};
 pub(crate) use primitive::{EdgedCone, EdgedCylinder};
 pub(crate) use oloid::Oloid;
 pub(crate) use primitive::{Capsule, Cone, Cylinder, Plane, Point, Torus};
-pub use simplify::{Simplified, improve_shape, relax, simplify, weld};
+pub use simplify::{
+    Simplified, improve_shape, relax, simplify, simplify_keeping_shape, simplify_no_sharper_than,
+    weld,
+};
 pub use adaptive::LeafEstimate;
 pub use tessellate::{
     Cancel, Estimate, Progress, Stage, Stopped, Tessellated, estimate, surface_leaves, tessellate,
@@ -164,7 +173,7 @@ pub use tessellate::{
 };
 pub use sdf::{CageField, ClosestPoint, MeshError, MeshField};
 pub use spine::{Nearest, Spine};
-pub use lofted::{derived_centerline_cubic, LoftError, Lofted};
+pub use lofted::{derived_centerline_cubic, LoftError, LoftWallKind, Lofted};
 pub(crate) use lofted::{derived_centerline, Smooth};
 pub use swept::{Held, SectionLaw, SpineFrame, SweepError, Swept, Taper};
 pub(crate) use swept::max_curvature;
@@ -190,6 +199,13 @@ use nalgebra::{Point3, Vector3};
 /// the geometry looks plausible and is wrong.
 ///
 /// So a blend requires [`Normalization::Distance`] operands, and a boolean accepts either.
+///
+/// **And a third kind promises the sign alone.** [`Normalization::SignOnly`] is for a field whose
+/// magnitude may read long as well as short — a sheet thickened to one side of an open surface,
+/// whose free edges have no side of their own. Such a field carries a second, honest number,
+/// [`ScalarField::clearance`], and everything that steps or prunes by the value must read that
+/// instead. The three are ordered `Distance > LowerBound > SignOnly`, and whatever combines fields
+/// reports the weakest of what it combined ([`Normalization::meet`]).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Normalization {
     /// The magnitude is the Euclidean distance: unit gradient, and a radius means what it says.
@@ -206,6 +222,34 @@ pub enum Normalization {
     /// value that runs well under the true distance — measurably 58–71% of it for a gyroid
     /// divided by the provable `sqrt(6) k`. Safe to trace, safe to prune, wrong to blend.
     LowerBound,
+    /// Only the sign is promised: negative inside, positive outside, finite everywhere. The
+    /// magnitude may read long or short and may jump, so it is not safe to trace or to prune by,
+    /// nor to blend, offset or shell.
+    ///
+    /// What *is* safe comes from [`ScalarField::clearance`]: a ball of that radius about the point
+    /// is proved to miss the surface, so a tracer may step by it and a pruner may read it, and a
+    /// source of this kind must also supply an [`ScalarField::interval`] that encloses both its
+    /// values and its clearances. The motivating case is a sheet thickened behind an open surface:
+    /// beyond a free edge it has no side, and the value read there can overstate the distance to
+    /// the wall that closes it by up to the thickness.
+    SignOnly,
+}
+
+impl Normalization {
+    /// The weaker of two claims: what a field combined from both can honestly say.
+    ///
+    /// Written as an exhaustive match, so a fourth kind does not compile until somebody says where
+    /// it sits. Comparing against `Distance` and treating everything else as `LowerBound` — the
+    /// shape this code had while there were two kinds — would silently promote a sign-only field
+    /// to a bound, and a tracer would then step by a value that can read long.
+    pub fn meet(self, other: Normalization) -> Normalization {
+        use Normalization::*;
+        match (self, other) {
+            (SignOnly, _) | (_, SignOnly) => SignOnly,
+            (LowerBound, _) | (_, LowerBound) => LowerBound,
+            (Distance, Distance) => Distance,
+        }
+    }
 }
 
 /// The worst deviation from unit gradient over `points`, measured by central differences.
@@ -262,7 +306,10 @@ pub fn overstatement(
 ) -> f64 {
     let mut worst: f64 = 0.0;
     for &p in points {
-        let claimed = field.distance(p);
+        // The clearance, which is what a field promises about room before a surface: the value
+        // itself for a distance or a bound, and for a sign-only field the number it carries
+        // beside its value for exactly this.
+        let claimed = field.clearance(p);
         if claimed <= 0.0 {
             continue;
         }
@@ -334,6 +381,8 @@ pub fn probe_directions() -> Vec<Vector3<f64>> {
 /// [`distance`]: ScalarField::distance
 /// [`lipschitz`]: ScalarField::lipschitz
 pub trait ScalarField: Send + Sync {
+    /// The signed distance from `p` to the surface, millimetres: negative inside, positive
+    /// outside, and never more than the true Euclidean distance.
     fn distance(&self, p: Point3<f64>) -> f64;
 
     /// The field's exact analytic normal near `p`, if it has one.
@@ -377,6 +426,25 @@ pub trait ScalarField: Send + Sync {
     /// [`lipschitz`]: ScalarField::lipschitz
     fn normalization(&self) -> Normalization {
         Normalization::Distance
+    }
+
+    /// A radius about `p` proved to hold no surface: positive outside, where the open ball of that
+    /// radius misses the solid; negative inside, where the ball of its magnitude lies within it;
+    /// nought where nothing is claimed.
+    ///
+    /// For a [`Normalization::Distance`] or [`Normalization::LowerBound`] field this is the value
+    /// itself, which is what the default returns, so no existing field changes. A
+    /// [`Normalization::SignOnly`] field, whose value may read long, must override it, and
+    /// everything that steps through space by a field's value or prunes by it reads this instead.
+    fn clearance(&self, p: Point3<f64>) -> f64 {
+        self.distance(p)
+    }
+
+    /// The value and the clearance together, for a caller that wants both: a field built on one
+    /// search answers both from it. Must return exactly what [`ScalarField::distance`] and
+    /// [`ScalarField::clearance`] return.
+    fn distance_and_clearance(&self, p: Point3<f64>) -> (f64, f64) {
+        (self.distance(p), self.clearance(p))
     }
 
     /// A copy of this field shortened to what can matter inside a box, when there is one.
@@ -477,6 +545,11 @@ pub trait ScalarField: Send + Sync {
     fn interval(&self, lo: Point3<f64>, hi: Point3<f64>) -> (f64, f64) {
         let centre = Point3::from((lo.coords + hi.coords) * 0.5);
         let slack = self.lipschitz() * (hi - lo).norm() * 0.5;
+        // A field with no bound on its rate of change says nothing about a box from one point,
+        // and an unbounded rate times a box of no size is NaN, which `min` and `max` would drop.
+        if !slack.is_finite() {
+            return (f64::NEG_INFINITY, f64::INFINITY);
+        }
         let d = self.distance(centre);
         (d - slack, d + slack)
     }

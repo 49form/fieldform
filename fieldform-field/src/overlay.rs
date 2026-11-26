@@ -192,7 +192,7 @@ pub fn display_graph_with_stand_ins(
             || is_reference_body(document, part, id)
             || drawn_as_mesh(id)
             // **A body with an empty slot is dropped**, the fourth term beside the three above
-            // (`notebook-spec.md` §7.2). The precedent is `is_reference_body` two lines up,
+            // (the notebook spec §7.2). The precedent is `is_reference_body` two lines up,
             // excluded for exactly this reason: one body that cannot compile used to take the
             // whole viewport with it, so after a partial import a cube made afterwards did not
             // appear either. A holed body cannot compile, so left in it would blank everything.
@@ -280,7 +280,7 @@ pub fn plane_frames(
             if flipped {
                 // Flipped is a half turn about the plane's own X: the normal reverses and
                 // the square stays where it is, which is what flipping a half-space means.
-                facing = facing * Rotation3::from_euler_angles(std::f64::consts::PI, 0.0, 0.0);
+                facing *= Rotation3::from_euler_angles(std::f64::consts::PI, 0.0, 0.0);
             }
             let at = resolve_place(document, part, &origin, numbers)
                 .unwrap_or_else(|_| Point3::origin());
@@ -533,7 +533,7 @@ mod tests {
                 let place = old_placement_in(doc, &placed, id);
                 let mut facing = place.isometry.rotation.to_rotation_matrix();
                 if flipped {
-                    facing = facing * Rotation3::from_euler_angles(std::f64::consts::PI, 0.0, 0.0);
+                    facing *= Rotation3::from_euler_angles(std::f64::consts::PI, 0.0, 0.0);
                 }
                 let at = resolve_place(doc, part, &origin, &numbers)
                     .unwrap_or_else(|_| Point3::origin());

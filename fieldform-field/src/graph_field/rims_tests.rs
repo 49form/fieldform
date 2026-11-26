@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (c) 2026 49form
 //! Tests of a profile solid's rims -- rounded or chamfered where the side meets each end --
-//! through the whole graph. `round-chamfer-spec.md` §4 and §6.
+//! through the whole graph. The round chamfer spec §4 and §6.
     use super::*;
     use fieldform_scene::{
         Continuity, Curve, CurveId, Document, Rims, Graph, Node, Outline, ParamRef, Sides, Sweep,

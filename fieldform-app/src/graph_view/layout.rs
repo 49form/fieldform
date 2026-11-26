@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The automatic layout: layered, left to right, deterministic.
 //!
-//! Deterministic is a requirement and not a nicety (`notebook-graph-view-spec.md` §5): tests and
+//! Deterministic is a requirement and not a nicety (the notebook graph view spec §5): tests and
 //! screenshots depend on the same document laying out the same way on every machine. So nothing
 //! here iterates a hash map, every tie is broken by row order, and the arithmetic is a fixed
 //! sequence of `f32` operations with no dependence on thread count.
@@ -47,7 +47,7 @@ pub(crate) fn layout(model: &GraphModel) -> Layout {
         let mut moved = false;
         for w in &model.wires {
             let (Some(&f), Some(&t)) = (index.get(&w.from), index.get(&w.to)) else { continue };
-            if f != t && rank[t] < rank[f] + 1 && rank[f] + 1 <= n {
+            if f != t && rank[t] < rank[f] + 1 && rank[f] < n {
                 rank[t] = rank[f] + 1;
                 moved = true;
             }
@@ -140,6 +140,7 @@ mod tests {
             owners: vec![],
             children: vec![],
             references: refs.into_iter().map(id).collect(),
+            slots: Vec::new(),
             eye: None,
             number: None,
             status: Default::default(),

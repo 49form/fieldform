@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! `snapshot` (`mcp-server-spec.md` §5.11): the viewport's picture, as an image.
+//! `snapshot` (the MCP server spec §5.11): the viewport's picture, as an image.
 //!
 //! **A tool that outlives the frame it began in.** A still converges over several frames, so the
 //! job is begun by the same `snap` verb a typed line uses and answered when that verb has written

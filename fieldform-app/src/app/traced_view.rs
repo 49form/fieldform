@@ -79,7 +79,10 @@ impl App {
             // The CPU compile is the authority rather than a second opinion, because it is the
             // one that owns the rule. Drawing nothing and explaining why in the panel is worse
             // to look at than a wrong shape and better than one.
-            let graph = if self.compile_error.is_some() {
+            //
+            // **Nothing only when nothing builds.** A body that fails on its own is left out of
+            // the display graph by the compile above and named, and the others are drawn.
+            let graph = if self.compile_error.is_some() && self.refused_bodies.is_empty() {
                 Graph::empty()
             } else {
                 self.display_graph()
@@ -175,6 +178,7 @@ impl App {
             .get(&self.active_part)
             .and_then(|p| p.material.clone())
             .unwrap_or_default();
+        let paints = self.body_paints();
         let view = traced::View {
             selected,
             sections,
@@ -197,7 +201,7 @@ impl App {
             reflections: self.view.idle_reflections && self.view.quality.reflections(),
             exact_finish: self.view.quality.exact_finish(),
             environment: self.view.environment,
-            draft: self.draft_overlay(),
+            paints,
             max_pixels: self.view.quality.still_pixels(),
             interactive_pixels: self.view.quality.drag_pixels(),
             still_frames: self.view.quality.still_frames(),
@@ -248,7 +252,10 @@ impl App {
     /// that way, and saying so each time filled the console with one sentence at the frame
     /// rate. The condition is continuous; the report is not.
     pub(crate) fn say_why_nothing_is_traced(&mut self) {
-        let error = self.traced.error().map(|e| e.to_string());
+        // **Every body on show as triangles is not a fault**: the trace was given nothing
+        // because the meshes stand in for all of it, and a warning there stopped a script at
+        // the line after a tessellation, for a viewport showing exactly what it was asked to.
+        let error = if self.traces_only_triangles() { None } else { self.traced.error().map(|e| e.to_string()) };
         if error != self.console.traced_error_said {
             if let Some(why) = &error {
                 self.warn(why.clone());

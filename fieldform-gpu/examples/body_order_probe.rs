@@ -23,12 +23,12 @@
 //! question worth a number is how much of the part it disturbs."* Either way. Ordering the bodies
 //! by when they were made does not avoid the compile, because the driver keeps a pipeline only when
 //! the **whole** source is identical and a creation never leaves it so. The first table below is
-//! that, measured; `body-order-decision.md` §9 is the correction it forced.
+//! that, measured; the body order decision note §9 is the correction it forced.
 //!
 //! So this file carries both: the fresh-ids questions that first showed the order was id-driven,
 //! the whole-source question that says what the driver charges for, and the candidate orderings.
 //! Its point table is also theirs rather than the original: **a point is never a body** since
-//! 2026-09-26 (`Node::is_body`, the owner's decision on `profile-group-spec.md` §4.5), so a loose
+//! 2026-09-26 (`Node::is_body`, the owner's decision on the profile group spec §4.5), so a loose
 //! joint costs no root and no generated line, and the rows below check that rather than assume it.
 //!
 //! Run with: `cargo run --release -p fieldform-gpu --example body_order_probe`
@@ -101,7 +101,7 @@ fn what_the_driver_recompiles() {
     println!();
     println!("  What the ordering buys is the third row: a list reordered by hand generates the");
     println!("  same bytes, so it is free. That needs the list's order and the compilers' order to");
-    println!("  be separate, which is what `block-order-spec.md` §4 ruled.");
+    println!("  be separate, which is what the block order spec §4 ruled.");
 }
 
 /// Whether adding a body leaves the whole source identical. It does not, either way.
@@ -155,7 +155,7 @@ fn add_body(graph: &mut Graph, document: &mut Document, made: &mut u64, stamped:
 /// **Not a measure of compiles saved** — the row above is. Kept because it is the measure of how
 /// much of the program a creation disturbs, which is what a per-function or incremental compiler
 /// would charge for, and because it is the number that would matter if `split_into_bodies` named
-/// its functions by body rather than by position (`block-order-spec.md` §4.1).
+/// its functions by body rather than by position (the block order spec §4.1).
 ///
 /// **The bodies are of different kinds, and that is the measurement, not the scene dressing.**
 /// Written first with spheres throughout, this reported no cost at all -- and was right about that

@@ -24,6 +24,7 @@ pub struct SetCageMesh {
 }
 
 impl SetCageMesh {
+    /// A cage's mesh as it was and as it is now, under the name the undo history shows.
     pub fn new(cage: CageId, name: &'static str, before: MeshSnapshot, after: MeshSnapshot) -> Self {
         Self { cage, name, before, after }
     }

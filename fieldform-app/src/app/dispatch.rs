@@ -36,10 +36,8 @@ impl App {
                 // same way the graph's does, so they end with it (`step_history`).
                 self.material_gesture = None;
                 self.outputs.gesture = None;
-                let pull = typed_direction(&self.doc, &self.view.draft.pull);
                 match step_history(&mut self.stack, &mut self.doc, &mut self.gesture, true) {
                     Some(name) => {
-                        keep_typed_direction(&self.doc, &mut self.view.draft.pull, pull);
                         self.say(format!("Undo: {name}"));
                         // Undoing a refine is the same renumbering run backwards.
                         if name == "cage.refine" {
@@ -53,10 +51,8 @@ impl App {
             "edit.redo" => {
                 self.material_gesture = None;
                 self.outputs.gesture = None;
-                let pull = typed_direction(&self.doc, &self.view.draft.pull);
                 match step_history(&mut self.stack, &mut self.doc, &mut self.gesture, false) {
                     Some(name) => {
-                        keep_typed_direction(&self.doc, &mut self.view.draft.pull, pull);
                         self.say(format!("Redo: {name}"));
                         if name == "cage.refine" {
                             self.forget_cage_selection();
@@ -103,11 +99,11 @@ impl App {
             "create.cage" => self.add_cage_body(),
             // `extrude --wall 2 --side left`, `revolve --wall 3 --side centre`,
             // `sweep --wall 1.5 --ends round`: a wall is asked for by name, on the word of the
-            // block it is a kind of, rather than by three more words (`outline-wall-spec.md`
+            // block it is a kind of, rather than by three more words (the outline wall spec
             // §6). The same arguments in the console's own spelling: `extrude wall=2`.
             // And an extrude's depth, after it is made: `extrude --start 5 --two 10 --draft2 3`,
             // `extrude --symmetric`, `extrude --depth 30 --draft 5`
-            // (`extrude-revolve-options-spec.md` §4). Applied to the block the command left
+            // (the extrude revolve options spec §4). Applied to the block the command left
             // selected, so a wall and a profile are told the same way.
             // `extrude profile=Profile1 height=30 draft=2`, `extrude curve=l1 wall=2`: the curve
             // named rather than the one in hand (A6). The field names and the older spellings
@@ -161,7 +157,7 @@ impl App {
                 self.apply_sweep_options(args);
             }
             "create.loft" => self.add_loft_body(args),
-            // Both are placed by clicking — the start, then the end (`sketcher-spec.md` §7).
+            // Both are placed by clicking — the start, then the end (the sketcher spec §7).
             // The line a pipe or a draft vector makes for itself still comes from `add_line`,
             // because those need a curve to exist now rather than after two clicks.
             // `line p0=0,0,0 p1=40,0,0` places one now; `line` alone starts clicking (A6).
@@ -324,13 +320,16 @@ impl App {
             "cage.check" => self.check_from_console(),
             "select.loop" | "select.ring" | "select.grow" | "select.shrink" => self.select_along(op),
             "view.environment" => self.set_environment_from_console(args),
-            "view.draft" => self.draft_from_console(args),
+            "evaluate.isophotes" => self.read_command(read_block::ReadVerb::Isophotes, args),
+            "evaluate.highlights" => self.read_command(read_block::ReadVerb::Highlights, args),
+            "evaluate.curvature" => self.read_command(read_block::ReadVerb::Curvature, args),
+            "evaluate.draft" => self.read_command(read_block::ReadVerb::Draft, args),
             "view.grid" => self.grid_from_console(args),
             "view.perf" => self.perf_from_console(args),
             "view.display" => self.display_from_console(args),
             // The View menu's settings that had no operation of their own: a tick box flipped a
             // field and nothing else could reach it, which P3 calls a bug -- the GUI could do
-            // something the console could not (`interaction-spec.md` §1).
+            // something the console could not (the interaction spec §1).
             "view.control_points" => {
                 self.curve_ui.show_control_points = !self.curve_ui.show_control_points;
                 self.say(if self.curve_ui.show_control_points {
@@ -432,9 +431,6 @@ impl App {
             "check.expect" => self.expect_command(args),
             "view.snap" => self.snap_command(args),
             "file.import" => self.import_command(args),
-            "file.import_obj" => self.import_obj(),
-            "file.import_iges" => self.import_iges(),
-            "file.import_step" => self.import_step(),
             "cage.refine" => self.refine_cage(args),
             "modify.split" => self.split_body(args),
             "construct.axis" => self.axis_command(args),
@@ -444,13 +440,15 @@ impl App {
                 // registry takes the only cage and refuses to guess among several, and the app
                 // has the answer it lacks.
                 // And on the elements selected, where a key or a menu ran it without naming any.
+                // The selection is the active cage's elements, so a line naming another cage
+                // takes none of it: its numbers would be read against the wrong mesh.
                 let with_cage;
+                let mut cage = None;
                 let args = if op.starts_with("cage.") {
-                    let mut filled = self.cage_selection_args(op, args);
-                    if filled.get("cage").is_none() {
-                        filled = filled.with("cage", Value::Str(self.active_cage.to_string()));
-                    }
-                    with_cage = filled;
+                    let Some(named) = self.cage_named(op, args) else { return };
+                    cage = Some(named);
+                    let filled = if named == self.active_cage { self.cage_selection_args(op, args) } else { args.clone() };
+                    with_cage = filled.with("cage", Value::Str(named.to_string()));
                     &with_cage
                 } else {
                     args
@@ -466,8 +464,11 @@ impl App {
                         if let Err(e) = self.stack.execute(&mut self.doc, cmd) {
                             self.warn(e.to_string());
                         } else {
-                            if op.starts_with("cage.") {
-                                self.console.cage_line = app::cage_tools::cage_console_line(op, args, self.doc.cages.len() > 1);
+                            if let Some(cage) = cage {
+                                let word = (self.doc.cages.len() > 1).then(|| crate::echo::cage_word(&self.doc, cage));
+                                self.console.cage_line = app::cage_tools::cage_console_line(op, args, word);
+                                let said = self.cage_edit_said(op, args, cage);
+                                self.say(said);
                             }
                             // A topology edit renumbers what a selection names, as a refine does.
                             // A crease keeps every number, and the edges stay picked so the

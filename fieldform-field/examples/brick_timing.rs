@@ -2,7 +2,7 @@
 // Copyright (c) 2026 49form
 //! Spike D: does per-brick pruning *save wall-clock*, and how dear must a leaf be before it does?
 //!
-//! `brick_pruning.rs` measured tape *lengths* — 19x to 58x shorter — and `backlog.md` item 17
+//! `brick_pruning.rs` measured tape *lengths* — 19x to 58x shorter — and the backlog item 17
 //! records the caveat that decides whether any of it is worth building:
 //!
 //! > these are tape lengths, not wall-clock. A shorter tape is strong evidence of less work but
@@ -235,14 +235,9 @@ fn measure(count: usize, grid: usize, per_brick: usize, work: usize) -> Row {
                 }
                 visited += 1;
 
-                let simplified = match trace {
-                    Some(trace) => Some(
-                        shape
+                let simplified = trace.map(|trace| shape
                             .simplify(trace, Default::default(), &mut workspace)
-                            .expect("the trace came from this shape"),
-                    ),
-                    None => None,
-                };
+                            .expect("the trace came from this shape"));
                 let tape = match &simplified {
                     Some(s) => s.ez_float_slice_tape(),
                     None => float_tape.clone(),

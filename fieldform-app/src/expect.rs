@@ -2,7 +2,7 @@
 // Copyright (c) 2026 49form
 //! `expect`: a measurement asserted, with an error estimate and three verdicts.
 //!
-//! `benchmark-suite-instructions.md` §2 A8 and `benchmark-suite-spec.md` §3–§4. The point of the
+//! The benchmark suite instructions §2 A8 and the benchmark suite spec §3–§4. The point of the
 //! verb is that a script can say what a part must measure and the application can say whether it
 //! does, so a scripted build checks itself instead of being read by eye.
 //!

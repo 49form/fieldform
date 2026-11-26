@@ -59,7 +59,7 @@ impl App {
                 .collect()
         });
 
-        // **Typing into a pending session's panel needs no click** (`interaction-spec.md` §4.3):
+        // **Typing into a pending session's panel needs no click** (the interaction spec §4.3):
         // a digit or the first letter of a parameter's name starts it, and the plain keys this
         // frame are then text, not bindings -- `h` starting `height` must not also hide.
         let typed_into_panel = self.panel_typed(ui.ctx()) || self.cage_panel_typed(ui.ctx()) || self.cage_tool_panel_typed(ui.ctx());
@@ -102,7 +102,7 @@ impl App {
             if (typing || typed_into_panel) && !shortcut.modifiers.any() {
                 continue;
             }
-            // **Enter keeps a pending session and Esc takes it back** (`interaction-spec.md` §3.4,
+            // **Enter keeps a pending session and Esc takes it back** (the interaction spec §3.4,
             // §3.5), ahead of any binding: they are what a session is left by, and nothing else
             // is blocked while one is pending.
             if self.tools.session.is_some() && !shortcut.modifiers.any() && matches!(key, egui::Key::Enter | egui::Key::Escape) {
@@ -194,7 +194,7 @@ impl App {
     }
 
     /// What a shortcut means where the cursor is: Ctrl+V lands the copied curve under the
-    /// cursor when the cursor is over the viewport (`profile-group-spec.md` §4.4). The same
+    /// cursor when the cursor is over the viewport (the profile group spec §4.4). The same
     /// word from the Edit menu, a row's menu or the console pastes in place, because none of
     /// those has a cursor over the viewport when it fires.
     pub(crate) fn shortcut_op(&self, op: String) -> String {

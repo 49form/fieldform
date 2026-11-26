@@ -24,6 +24,7 @@ pub enum LoftSmooth {
 }
 
 impl LoftSmooth {
+    /// Every choice, in the order the block offers them.
     pub const ALL: [LoftSmooth; 2] = [LoftSmooth::G0, LoftSmooth::G1];
 
     /// What the block calls it — the same words a blend's continuity uses, for the same idea.

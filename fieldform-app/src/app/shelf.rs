@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! The shelf and the first-run hint (`interaction-spec.md` §10.2, §10.3).
+//! The shelf and the first-run hint (the interaction spec §10.2, §10.3).
 //!
 //! **The shelf is a person's own strip of commands, empty until they build it.** There is no
 //! default toolbar: a command goes on the shelf by being dragged there from a menu row or a

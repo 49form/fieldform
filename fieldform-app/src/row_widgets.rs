@@ -27,7 +27,7 @@ pub(crate) fn skip_dots(
     // where the copies do.
     let lines: Vec<std::ops::Range<u32>> = match per_line {
         Some(n) if n > 0 => (0..shown.div_ceil(n)).map(|r| r * n..((r + 1) * n).min(shown)).collect(),
-        _ => vec![0..shown],
+        _ => std::iter::once(0..shown).collect(),
     };
     ui.vertical(|ui| {
         for (line, range) in lines.into_iter().enumerate() {

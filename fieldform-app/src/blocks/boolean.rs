@@ -268,7 +268,7 @@ impl App {
             new_continuity = Some(Continuity::G1);
         }
         // **Titled as the spec names the tool, and the picker as every other panel names
-        // it** (`round-chamfer-spec.md` §7): the section is *Fillet / Chamfer* and the row is
+        // it** (the round chamfer spec §7): the section is *Fillet / Chamfer* and the row is
         // *Shape*, the word a pattern's fold and a profile solid's rims already use for the same
         // three shapes (D9). G0 is the plain boolean -- no fillet -- and sits first.
         ui.label(egui::RichText::new("Fillet / Chamfer").strong());
@@ -330,7 +330,7 @@ impl App {
             new_fillet = ParamRef::Literal(gap * 1.5);
         }
         if let Some(shape) = new_continuity {
-            // **One number, or a ramp** (`round-chamfer-spec.md` §9.1): the offset's two
+            // **One number, or a ramp** (the round chamfer spec §9.1): the offset's two
             // buttons and the one picker every driveable socket shares, so a radius that
             // grows along a seam is wired the way a thickness that grows along a body is.
             // Each switch edits the graph itself and returns, leaving the rest of this panel
@@ -339,12 +339,11 @@ impl App {
             let mut switched = false;
             ui.horizontal(|ui| {
                 row_label(ui, "Radius:");
-                if ui.add(mode_button(driver.is_none(), "One number")).clicked() {
-                    if let Some(ramp) = driver {
+                if ui.add(mode_button(driver.is_none(), "One number")).clicked()
+                    && let Some(ramp) = driver {
                         self.drop_driver(id, ramp);
                         switched = true;
                     }
-                }
                 if ui.add(mode_button(driver.is_some(), "Ramp")).clicked() && driver.is_none() {
                     self.drive_blend(id);
                     switched = true;
@@ -386,7 +385,7 @@ impl App {
             {
                 ui.label(egui::RichText::new(note).small().weak());
             }
-            // A chamfer's two legs (`round-chamfer-spec.md` §9.2): the first is the number
+            // A chamfer's two legs (the round chamfer spec §9.2): the first is the number
             // above, along A from B; the second along B from A. The rims' editor shows the
             // same rows (D9). Not with a radius a ramp drives, which the kernel refuses.
             if driver.is_none() {

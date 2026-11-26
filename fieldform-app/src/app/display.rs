@@ -28,8 +28,13 @@ impl App {
     /// which bodies this application is drawing as a mesh.
     pub(crate) fn display_graph_with_stand_ins(&self) -> (Graph, std::collections::HashMap<NodeId, NodeId>) {
         fieldform_field::display_graph_with_stand_ins(&self.doc, self.part_graph(), &|id| {
-            self.drawn_as_mesh(id)
+            self.drawn_as_mesh(id) || self.is_refused_body(id)
         })
+    }
+
+    /// Whether the last compile left `body` out of the view because it fails on its own.
+    pub(crate) fn is_refused_body(&self, body: NodeId) -> bool {
+        self.refused_bodies.iter().any(|(id, _)| *id == body)
     }
 
     /// What the viewport draws, and nothing else. Most callers want only this.
@@ -69,7 +74,7 @@ impl App {
         let consumed = part.consumed();
         if shown.is_empty() {
             // **A body with an empty slot is pruned, the fourth term of the same predicate**
-            // (`notebook-spec.md` §7.2, the `is_reference_body` precedent: one body that
+            // (the notebook spec §7.2, the `is_reference_body` precedent: one body that
             // cannot compile used to take the whole viewport with it). Said here as well as in
             // `display_graph_with_stand_ins` because this is the hand-written copy of that
             // predicate, and the two lists have to be the same list or the wrong body lights
@@ -87,6 +92,7 @@ impl App {
                     is_visible_among(&self.doc, part, &consumed, *id)
                         && !self.is_reference_body(*id)
                         && !self.drawn_as_mesh(*id)
+                        && !self.is_refused_body(*id)
                         && !holed.contains(id)
                 })
                 .collect();
@@ -102,7 +108,8 @@ impl App {
                 stand_ins.contains_key(id)
                     || (is_visible_among(&self.doc, part, &consumed, *id)
                         && !self.is_reference_body(*id)
-                        && !self.drawn_as_mesh(*id))
+                        && !self.drawn_as_mesh(*id)
+                        && !self.is_refused_body(*id))
             })
             .map(|id| stand_ins.get(&id).copied().unwrap_or(id))
             .collect()
@@ -185,7 +192,7 @@ impl App {
     }
 
     /// The flag this block's eye reads and writes, and never anything else
-    /// (`block-ownership-spec.md` §7.2).
+    /// (the block ownership spec §7.2).
     ///
     /// `hidden` while it is a body, since a body draws unless hidden; `shown` once something
     /// consumes it, since an ingredient draws only when asked for. So a body's eye goes off as it

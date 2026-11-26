@@ -6,7 +6,7 @@
 //! whether the point lies on the CPU field's surface. A ray that tunnels through one wall and
 //! stops on the next lies on a surface, so it passes. That is how V8's hop skipped its vouch
 //! unseen from the day the grid and the over-relaxation were combined until a 2 mm shell showed
-//! it (`tile-mask-design-01941c5.md` §1.7c). What catches a march that stops in the wrong place
+//! it (the tile mask design note §1.7c). What catches a march that stops in the wrong place
 //! is a march that stops in the right one: `fieldform_gpu::cpu_march` runs the same loop with the
 //! same numbers and the same grid in `f32`, and this compares the two over whole frames.
 //!
@@ -136,7 +136,7 @@ fn shells(count: usize, pitch: f64, radius: f64, wall: f64) -> Graph {
     for k in 0..count {
         let (x, y, z) = (k % side, (k / side) % side, k / (side * side));
         let at = [lit(x as f64 * pitch), lit(y as f64 * pitch), lit(z as f64 * pitch)];
-        let outer = graph.add(Node::Sphere { centre: Place::At(at.clone()), radius: lit(radius) });
+        let outer = graph.add(Node::Sphere { centre: Place::At(at), radius: lit(radius) });
         let inner = graph.add(Node::Sphere { centre: Place::At(at), radius: lit(radius - wall) });
         graph.add(Node::Boolean { op: BooleanOp::Difference, inputs: vec![outer.into(), inner.into()] });
     }
@@ -299,7 +299,7 @@ fn compare(
     // The program's `SETTLES`, so the replica runs the loop the shader was generated with.
     settles: bool,
 ) -> Verdict {
-    let mut camera = camera.clone();
+    let mut camera = *camera;
     camera.cull = cull;
     let gpu = renderer.render(&camera, WIDTH, HEIGHT, BUDGET).expect("renders");
     // Straight after the render whose camera it was recorded for, and before anything else is

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! The properties `mcp-server-spec.md` §11 names for the agent host (T2, T3, T9, T10, T12 and the
+//! The properties the MCP server spec §11 names for the agent host (T2, T3, T9, T10, T12 and the
 //! path rules at the level of a line). Run on a headless `App`, so a missing GPU skips them as it
 //! does the other `App` tests.
 
@@ -345,7 +345,7 @@ fn the_text_form_rebuilds_its_document() {
     assert!(script.omitted.is_empty(), "{:?}\n{}", script.omitted, script.text);
     let out = run(&mut rebuilt, &script.text);
     assert!(out.ok, "{:?}\n{}", out.error, script.text);
-    assert_eq!(shape(&original), shape(&rebuilt), "{}", script.text);
+    assert_eq!(shape_named_or_not(&original), shape_named_or_not(&rebuilt), "{}", script.text);
     // Ids are random, so the order independent blocks come in is not; the lines are.
     let lines = |app: &App| {
         let mut l: Vec<String> = app.agent_script().text.lines().map(str::to_string).collect();
@@ -355,14 +355,95 @@ fn the_text_form_rebuilds_its_document() {
     assert_eq!(lines(&original), lines(&rebuilt), "the text form is stable under a rebuild");
 }
 
+/// [`shape`], with the names the text form makes up for unnamed blocks (`b1`, `b2`, …) read as no
+/// name, which is the one way a rebuilt document is allowed to differ.
+fn shape_named_or_not(app: &App) -> Vec<String> {
+    let mut rows: Vec<String> = app
+        .agent_document()["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|p| p["blocks"].as_array().unwrap().iter())
+        .map(|b| {
+            let name = b["name"].as_str().filter(|n| !(n.starts_with('b') && n[1..].chars().all(|c| c.is_ascii_digit())));
+            format!("{} {:?} body={}", b["kind"], name, b["body"])
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
 #[test]
 fn what_the_text_form_cannot_write_it_names() {
     let Some(mut app) = headless_app() else { return };
-    run(&mut app, "tpms cell=gyroid cell_size=10 'g'\nsphere radius=3 'ok'");
+    run(
+        &mut app,
+        "cage 'K'\nsphere radius=3 'ok'\ntpms cell=gyroid cell_size=10 'g'\n\
+         line p0=0,200,0 p1=40,200,0 'ch1'\ncurve p=40,200,0;50,210,0;60,210,0;70,200,0 'ch2'\ncontinuity at=ch1.end g=1",
+    );
     let script = app.agent_script();
     assert!(script.text.contains("sphere radius=3"), "{}", script.text);
-    assert_eq!(script.omitted.len(), 1, "{:?}", script.omitted);
+    assert!(script.text.contains("tpms "), "a lattice is written now: {}", script.text);
+    assert_eq!(script.omitted.len(), 2, "{:?}", script.omitted);
+    assert!(script.omitted.iter().any(|o| o.contains("\"K\"") && o.contains("default cube")), "{:?}", script.omitted);
+    assert!(script.omitted.iter().any(|o| o.contains("relation")), "the held join is named: {:?}", script.omitted);
     assert!(script.text.contains("# omitted: "), "{}", script.text);
+}
+
+/// **The text form rebuilds a document of many kinds, not five.** Four of the smoke scripts --
+/// spheres, cubes, cylinders, lattices, booleans, mirrors, a twist, a pattern, an offset; lines
+/// and curves with the extrudes, revolves, sweeps and pipes made from them; holes, coils and a
+/// thread; infills, shells, a ramp and a plane -- each section built, written as text, and the
+/// text run on an empty document, come back block for block with nothing omitted, the points a
+/// closed loop's joints are made of among them. The script's held joins are left out, being
+/// relations, which the text form names rather than writes. The writer it
+/// replaced wrote a sphere, a cube, a cylinder, a boolean and a move, and named every other block
+/// as left out. Blocks are compared; curves are what the blocks are made from, so a curve that
+/// came back wrong would show in them.
+#[test]
+fn the_text_form_rebuilds_the_smoke_scripts_documents() {
+    let Some(mut original) = headless_app() else { return };
+    let Some(mut rebuilt) = headless_app() else { return };
+    let scripts = [
+        ("phase-a", include_str!("../../../benchmarks/smoke/phase-a.ffc")),
+        ("curves", include_str!("../../../benchmarks/smoke/curves.ffc")),
+        ("helix-hole", include_str!("../../../benchmarks/smoke/helix-hole.ffc")),
+        ("infill", include_str!("../../../benchmarks/smoke/infill.ffc")),
+    ];
+    let mut blocks = 0;
+    for (name, text) in scripts {
+        // Each `new` starts a document of its own, and each is rebuilt on its own.
+        let mut sections: Vec<Vec<&str>> = vec![Vec::new()];
+        for line in text.lines().map(str::trim) {
+            if line == "new" {
+                sections.push(Vec::new());
+            } else if !line.is_empty()
+                && !line.starts_with('#')
+                // A held join is a relation, which the text form names as omitted rather than
+                // writes (`what_the_text_form_cannot_write_it_names`), so it is left out here.
+                && !["saveas", "expect", "snap", "open", "help", "continuity"].iter().any(|w| line.starts_with(w))
+            {
+                sections.last_mut().expect("one section at least").push(line);
+            }
+        }
+        for (i, section) in sections.iter().enumerate().filter(|(_, s)| !s.is_empty()) {
+            for app in [&mut original, &mut rebuilt] {
+                app.mark_saved();
+                app.dispatch("file.new", &Args::new());
+            }
+            let built = original.agent_run(&RunRequest { lines: section.join("\n"), atomic: false, ..Default::default() });
+            // A smoke script refuses some lines on purpose; what was kept is what is rebuilt.
+            let _ = built;
+            let script = original.agent_script();
+            assert!(script.omitted.is_empty(), "{name} section {i}: {:?}\n{}", script.omitted, script.text);
+            let out = rebuilt.agent_run(&RunRequest { lines: script.text.clone(), atomic: false, ..Default::default() });
+            assert!(out.kept && out.error.is_none(), "{name} section {i}: {:?}\n{}", out.error, script.text);
+            let want = shape_named_or_not(&original);
+            assert_eq!(want, shape_named_or_not(&rebuilt), "{name} section {i}:\n{}", script.text);
+            blocks += want.len();
+        }
+    }
+    assert!(blocks > 60, "the comparison held {blocks} blocks");
 }
 
 fn read(app: &mut App, tool: &str, args: serde_json::Value) -> serde_json::Value {
@@ -479,13 +560,12 @@ fn allow_agent_publishes_an_endpoint_and_turning_it_off_takes_it_away() {
     let bar = crate::commands::menu_bar();
     let (_, edit) = bar.iter().find(|(t, _)| *t == "Edit").expect("an Edit menu");
     assert!(crate::commands::menu_commands(edit).iter().any(|c| c.id == "edit.allow_agent"));
+    let ended = app.agent_link.host.as_ref().expect("a host while it is on").ended();
     app.run_command("allowagent");
     assert!(!app.agent_link.allowed && app.agent_link.host.is_none(), "the Edit menu's command turns it off");
-    // The listener ends on its own thread; give it the moment it needs.
-    let started = std::time::Instant::now();
-    while can_connect(&endpoint) && started.elapsed() < std::time::Duration::from_secs(5) {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    // The listener ends on its own thread, and says so once its endpoint is gone: waited on, not
+    // timed, since a five-second wait missed once in a full suite. The ceiling only stops a hang.
+    assert!(ended.wait(std::time::Duration::from_secs(120)), "the listener never ended");
     assert!(!can_connect(&endpoint), "off: nothing is published");
 }
 

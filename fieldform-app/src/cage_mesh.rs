@@ -174,11 +174,10 @@ impl CageMesh {
             let b = Point3::from(self.vertices[tri[1] as usize].position);
             let c = Point3::from(self.vertices[tri[2] as usize].position);
 
-            if let Some(t) = moller_trumbore(origin, dir, a, b, c) {
-                if closest.is_none_or(|(best, _)| t < best) {
+            if let Some(t) = moller_trumbore(origin, dir, a, b, c)
+                && closest.is_none_or(|(best, _)| t < best) {
                     closest = Some((t, tri_index));
                 }
-            }
         }
 
         closest.map(|(t, tri_index)| (origin + dir * t, self.face_of_triangle[tri_index]))

@@ -25,9 +25,11 @@ pub(crate) enum RowKey {
     Image(fieldform_scene::SaveImageId),
     /// A curvature comb's row.
     Comb(fieldform_scene::CombId),
+    /// A surface read's row.
+    Read(fieldform_scene::ReadId),
     Import(fieldform_scene::id::SourceId),
     /// A profile row, keyed by its first curve. Its name is `Document::profile_names`
-    /// (`profile-group-spec.md` §3.3), and an empty one puts "Profile N" back.
+    /// (the profile group spec §3.3), and an empty one puts "Profile N" back.
     Profile(CurveId),
 }
 
@@ -198,6 +200,8 @@ pub(crate) enum Block {
     Image(fieldform_scene::SaveImageId),
     /// A curvature comb: a reading of a curve, drawn along it. Placed below what it reads.
     Comb(fieldform_scene::CombId),
+    /// A surface read: a body painted with a diagnostic of its surface. Placed below its body.
+    Read(fieldform_scene::ReadId),
     /// Everything one file brought in, as one row that opens.
     ///
     /// A STEP assembly is one solid per body — forty of them for a real machine — and forty
@@ -214,7 +218,7 @@ pub(crate) enum Block {
     /// part company the moment a curve moves. The key is the loop's first curve in block-list
     /// order, which is stable while that curve stays in the loop. A single closed curve is not
     /// one of these; it is its own row, since a group of one is a disclosure triangle over
-    /// nothing. `profile-group-spec.md` §3.
+    /// nothing. The profile group spec §3.
     Profile(CurveId),
 }
 
@@ -232,8 +236,9 @@ impl Block {
     pub(crate) fn family(&self, graph: &Graph) -> Option<fieldform_scene::Family> {
         use fieldform_scene::Family;
         match self {
-            // A comb is drawn the way construction geometry is, and composes nothing.
-            Block::Parameter(_) | Block::Comb(_) => Some(Family::Reference),
+            // A comb is drawn the way construction geometry is, and composes nothing; so is a
+            // read, which paints a body and makes nothing.
+            Block::Parameter(_) | Block::Comb(_) | Block::Read(_) => Some(Family::Reference),
             Block::Curve(_) | Block::Profile(_) => Some(Family::Curve),
             Block::Surface(_)
             | Block::Import(_)
@@ -276,7 +281,7 @@ pub(crate) struct BlockRow {
     pub(crate) inside: Vec<BlockRow>,
     /// Whether this row is itself drawn inside another. It decides one thing: whether the row
     /// offers a grip, which for a nested row is the drag that takes it out to the top level
-    /// (`notebook-spec.md` §7.2) — a plain block, not a variable.
+    /// (the notebook spec §7.2) — a plain block, not a variable.
     pub(crate) nested: bool,
     /// How many blocks read this one, taken from the same walk that decided the nesting.
     ///
@@ -304,7 +309,7 @@ const GUTTER_HEIGHT: f32 = 8.0;
 /// Where each row's branch begins: the body a drop above this row would put a block in front of, or
 /// `None` if a drop there means nothing.
 ///
-/// **A drag moves a body together with what only it reads**, which `block-order-spec.md` §2 settled
+/// **A drag moves a body together with what only it reads**, which the block order spec §2 settled
 /// and `listed_blocks` arranges: a block pinned above the body that consumes it travels with it. So
 /// the line has to be drawn above the first row that moves, not above the body's own row — drawn on
 /// the body, a drop lands one row higher than the line promised, which is exactly what running it
@@ -343,7 +348,7 @@ pub(crate) fn branch_starts(rows: &[BlockRow], graph: &Graph) -> Vec<Option<Node
 ///
 /// **What is left of a refusal that is gone.** This was `put_back_refusal`, which said why a
 /// variable two blocks read could not go back inside one of them: a nested row had one owner, so
-/// two readers left nowhere for the row to go. `notebook-spec.md` §6.6 puts the block back inside
+/// two readers left nowhere for the row to go. The notebook spec §6.6 puts the block back inside
 /// **every** reader instead — a shared instance (§7.3) — so there is nothing to refuse, and the
 /// names are wanted for the opposite line: what the row went into.
 ///
@@ -363,11 +368,11 @@ pub(crate) fn names_in_a_row(names: &[String]) -> String {
     }
 }
 
-/// The refusal for clearing a variable's name (`block-ownership-spec.md` §5.3, I4).
+/// The refusal for clearing a variable's name (the block ownership spec §5.3, I4).
 const A_VARIABLE_NEEDS_A_NAME: &str =
     "A variable needs a name \u{2014} put it back inside first to clear it";
 
-/// *Make variable* (`block-ownership-spec.md` §5.1): the command, or `None` for a block that
+/// *Make variable* (the block ownership spec §5.1): the command, or `None` for a block that
 /// already is one.
 ///
 /// **The name it keeps, or one `invented` for it**, since a variable is what other blocks refer
@@ -390,7 +395,7 @@ pub(crate) fn make_variable(
     Some(fieldform_ops::SetOwnership::new(block, Ownership::Variable, Some(&name)))
 }
 
-/// *Put back inside* (`block-ownership-spec.md` §5.2): the command, or the readers that refuse it.
+/// *Put back inside* (the block ownership spec §5.2): the command, or the readers that refuse it.
 ///
 /// Inside the one block that reads it, or free when nothing does; with two or more there is no
 /// one block to go into (R1 inverted 2026-10-24: a settle would declare it straight back, so the
@@ -409,7 +414,7 @@ pub(crate) fn put_back_inside(
     Ok(fieldform_ops::SetOwnership::new(block, target, name_of(doc, block).as_deref()))
 }
 
-/// *Put back inside* for a parameter (`block-ownership-spec.md` §11): one entry that writes its
+/// *Put back inside* for a parameter (the block ownership spec §11): one entry that writes its
 /// number into the one socket holding it and takes the parameter out, or why it has to stay a
 /// variable.
 ///
@@ -520,7 +525,7 @@ fn name_of(doc: &Document, block: BlockKey) -> Option<String> {
     }
 }
 
-/// A rename (`block-ownership-spec.md` §5.3): the command, carrying the name and the ownership
+/// A rename (the block ownership spec §5.3): the command, carrying the name and the ownership
 /// the block already has, or why it may not.
 ///
 /// **It never moves a block**, because a name is a label now: the ownership it carries is the
@@ -550,7 +555,7 @@ pub(crate) fn rename_block(
 ///
 /// **Nothing greys the untick, since 112.** It used to go dead, with the reason on its hover,
 /// where two or more blocks read the variable: there was no single block for it to go back
-/// inside. A block goes back inside every reader now (`notebook-spec.md` §6.6), so the untick
+/// inside. A block goes back inside every reader now (the notebook spec §6.6), so the untick
 /// always has an answer and the guard — and the reader names it was given to say — are gone.
 ///
 /// **Greyed both ways where the row's V is another row's**, `elsewhere` saying why: a curve drawn
@@ -576,7 +581,7 @@ pub(crate) fn variable_item(
 /// bundled faces -- Ubuntu-Light, Hack and the two emoji faces -- cover a basic mathematical
 /// operator. They do not: it rendered as the empty box that the comment defending the choice was
 /// itself warning about, which reads as a broken feature rather than a missing character. Found by
-/// running the list under a display for the first time, which is what `block-order-spec.md` §8.4
+/// running the list under a display for the first time, which is what the block order spec §8.4
 /// said to do before building anything else on this drag. Three filled rectangles cannot be
 /// missing from any font, and this is the mark every list uses for the job anyway.
 pub(crate) fn grip_mark(ui: &mut egui::Ui) {
@@ -640,7 +645,7 @@ pub(crate) fn lock_mark(ui: &mut egui::Ui) -> egui::Response {
 
 /// A block being dragged by its grip, and the block whose slot it was drawn in.
 ///
-/// **The holder travels with the drag because the drop needs it** (`notebook-spec.md` §7.2):
+/// **The holder travels with the drag because the drop needs it** (the notebook spec §7.2):
 /// taking a nested row out empties the slot it came from, and a bare `NodeId` cannot say which
 /// block that was. A shared instance is drawn in every reader — `listed_blocks` clones its row per
 /// owner — so "the slot it came from" is a fact about the *row* that was grabbed, and the row is
@@ -665,7 +670,7 @@ pub(crate) struct DraggedBlock {
 /// **Because the block's own frame cannot mean both things.** A drop means "before this row",
 /// and once a block's frame contains the blocks it is made of, highlighting that frame says the
 /// opposite -- goes inside. A line between two rows can only mean one thing, which is what an
-/// insertion point is for. `block-order-spec.md` §9 carries the decision and §8.3 the bug that
+/// insertion point is for. The block order spec §9 carries the decision and §8.3 the bug that
 /// made a separate end-of-list target necessary in the first place.
 ///
 /// Invisible until there is something to drop, because a permanent line between every row is a
@@ -715,7 +720,7 @@ pub(crate) fn drop_gutter(ui: &mut egui::Ui, live: bool) -> Option<DraggedBlock>
 /// Arranges the flat block list into the tree the panel draws.
 ///
 /// **The order is already right; what this adds is depth.** `Document::listed_blocks` gathers each
-/// branch contiguously (`block-order-spec.md` §8.2), so a block is always directly above the block
+/// branch contiguously (the block order spec §8.2), so a block is always directly above the block
 /// that consumes it and the rows arrive in the order this walk needs them.
 /// [`fieldform_scene::Document::nesting_in`] says *which* block owns which, read from the stored
 /// ownership, and carries the reasoning.
@@ -739,7 +744,7 @@ pub(crate) fn nest_rows(
             _ => None,
         })
         .collect();
-    // **Every block that draws it, not the one it belongs to** (`notebook-spec.md` R1, §7.3). A
+    // **Every block that draws it, not the one it belongs to** (the notebook spec R1, §7.3). A
     // block two blocks read is a shared instance: one block, drawn in full inside each of them,
     // so it comes back here as two owners and is cloned into both.
     let owners_of = |i: usize, block: &Block| -> Vec<NodeId> {
@@ -785,7 +790,8 @@ pub(crate) fn nest_rows(
             | Block::Tessellation(_)
             | Block::Export(_)
             | Block::Image(_)
-            | Block::Comb(_) => Vec::new(),
+            | Block::Comb(_)
+            | Block::Read(_) => Vec::new(),
         };
         // An owner further down the list holds this row; one that is not is not a row of this
         // list, and the block keeps a row of its own rather than vanishing into nothing.
@@ -957,7 +963,7 @@ pub(crate) fn folded_curve_row_in(
 /// the key is a row of its own ([`folded_curve_row_in`]), not this row's.
 ///
 /// One curve, though two blocks may each hold a different curve of one loop (loop members are not
-/// adopted, `block-ownership-spec.md` §10): the row moves to the other block, and the V moves it
+/// adopted, the block ownership spec §10): the row moves to the other block, and the V moves it
 /// again from there.
 pub(crate) fn profile_v_curve_in(
     doc: &Document,
@@ -982,7 +988,7 @@ pub(crate) fn profile_v_curve_in(
 /// **The loop's, for every curve drawn in its row that it could move.** The curve heading a loop
 /// has the profile row for its row, so declaring it cannot give it one of its own, and a click
 /// there was a click that did nothing — what sent somebody looking for a curve that had vanished
-/// (`profile-group-spec.md` §11.2). A member a block reads is the loop to that block and stays in
+/// (the profile group spec §11.2). A member a block reads is the loop to that block and stays in
 /// the row ([`folded_curve_row_in`]), so its V could only do what the profile row's does, as a
 /// second handle on it. A member nothing reads keeps its own: making it a variable gives it a row
 /// of its own, and putting it back returns it to the loop.

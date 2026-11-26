@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! The MCP server and the socket it listens on (`mcp-server-spec.md` §3).
+//! The MCP server and the socket it listens on (the MCP server spec §3).
 //!
 //! **A thread that only carries.** The listener runs on a tokio runtime of its own; every tool call
 //! becomes a [`Job`] on a channel that the frame loop drains between frames, so the document is only
@@ -44,9 +44,37 @@ pub(crate) struct Host {
     clients: Arc<AtomicUsize>,
     disconnect: Arc<Notify>,
     stop: Arc<Notify>,
+    #[cfg(test)]
+    ended: Arc<Ended>,
 }
 
-/// Whose session this is (`mcp-server-spec.md` §3.2): one the agent started and owns, or a
+/// That the listener's thread has finished: set once, after the runtime that served it has shut
+/// down, so whoever waits on it finds the endpoint already gone. A test that turns the host off
+/// waits on this rather than on a clock, since how long the thread takes depends on how busy the
+/// machine is, and a five-second wait missed once in a full suite.
+#[derive(Default)]
+pub(crate) struct Ended {
+    done: std::sync::Mutex<bool>,
+    told: std::sync::Condvar,
+}
+
+impl Ended {
+    fn set(&self) {
+        *self.done.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        self.told.notify_all();
+    }
+
+    /// Waits for the listener to end, up to `ceiling`: a guard against a hang, not the wait
+    /// itself. Whether it ended.
+    #[cfg(test)]
+    pub(crate) fn wait(&self, ceiling: std::time::Duration) -> bool {
+        let done = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        let (done, _) = self.told.wait_timeout_while(done, ceiling, |d| !*d).unwrap_or_else(|e| e.into_inner());
+        *done
+    }
+}
+
+/// Whose session this is (the MCP server spec §3.2): one the agent started and owns, or a
 /// person's, which the agent is a guest in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum HostMode {
@@ -72,6 +100,12 @@ impl Host {
     /// Drops every connection and leaves the endpoint open: the indicator's click.
     pub(crate) fn disconnect_all(&self) {
         self.disconnect.notify_waiters();
+    }
+
+    /// What says when this host's listener has ended, to hold past the host itself.
+    #[cfg(test)]
+    pub(crate) fn ended(&self) -> Arc<Ended> {
+        self.ended.clone()
     }
 }
 
@@ -234,6 +268,8 @@ pub(crate) fn start(endpoint: String, cancel: Arc<AtomicBool>, wake: Waker, mode
     let handler =
         Handler { jobs: jobs_tx, wake: wake.clone(), cancel, clients: clients.clone(), disconnect: disconnect.clone(), stop: stop.clone() };
     let name = endpoint.clone();
+    let ended = Arc::new(Ended::default());
+    let ending = ended.clone();
     std::thread::Builder::new()
         .name("fieldform-agent".into())
         .spawn(move || {
@@ -241,14 +277,28 @@ pub(crate) fn start(endpoint: String, cancel: Arc<AtomicBool>, wake: Waker, mode
                 Ok(r) => r,
                 Err(e) => {
                     let _ = ready_tx.send(Err(format!("cannot start the agent runtime: {e}")));
+                    ending.set();
                     return;
                 }
             };
             runtime.block_on(listen(name, handler, ready_tx));
+            // The connections it spawned go with the runtime, so the endpoint is gone after this.
+            drop(runtime);
+            ending.set();
         })
         .map_err(|e| format!("cannot start the agent thread: {e}"))?;
     ready_rx.recv().map_err(|_| "the agent thread ended before it was ready".to_string())??;
-    Ok(Host { jobs: jobs_rx, endpoint, wake, mode, clients, disconnect, stop })
+    Ok(Host {
+        jobs: jobs_rx,
+        endpoint,
+        wake,
+        mode,
+        clients,
+        disconnect,
+        stop,
+        #[cfg(test)]
+        ended,
+    })
 }
 
 async fn serve_one<S>(stream: S, handler: Handler)
@@ -359,7 +409,7 @@ async fn listen(endpoint: String, handler: Handler, ready: mpsc::Sender<Result<(
 impl crate::App {
     /// `--agent-host <endpoint> [--root DIR]...`: listen for an MCP relay on `endpoint`. With no
     /// root, files go in a fresh folder under the temp directory. Nothing is listening without the
-    /// flag (`mcp-server-spec.md` §9.1: attach mode is opt-in).
+    /// flag (the MCP server spec §9.1: attach mode is opt-in).
     pub(crate) fn start_agent_host(&mut self, ctx: &eframe::egui::Context) {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let Some(at) = args.iter().position(|a| a == "--agent-host") else { return };
@@ -475,7 +525,7 @@ impl crate::App {
             .collect()
     }
 
-    /// Allow agent (`mcp-server-spec.md` §9.1): publishes the endpoint, or takes it away and
+    /// Allow agent (the MCP server spec §9.1): publishes the endpoint, or takes it away and
     /// drops whoever is connected. Does nothing when the host was started by `--agent-host`,
     /// which is a session the agent owns.
     pub(crate) fn set_allow_agent(&mut self, allow: bool, ctx: &eframe::egui::Context) {

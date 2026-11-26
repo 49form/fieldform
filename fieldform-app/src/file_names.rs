@@ -20,11 +20,10 @@ pub(crate) const DOCUMENT_EXTENSIONS: &[&str] = &["fform", "fieldform"];
 /// A folder of benchmarks is `*/scene.ffc`, so every one of them is called `scene.ffc` and a
 /// report naming them that identifies none. The folder is what the suite calls each one.
 pub(crate) fn benchmark_name(path: &std::path::Path) -> String {
-    if path.file_name().is_some_and(|n| n == "scene.ffc") {
-        if let Some(folder) = path.parent().and_then(|p| p.file_name()) {
+    if path.file_name().is_some_and(|n| n == "scene.ffc")
+        && let Some(folder) = path.parent().and_then(|p| p.file_name()) {
             return folder.to_string_lossy().into_owned();
         }
-    }
     file_name(path)
 }
 

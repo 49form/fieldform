@@ -114,12 +114,16 @@ pub fn r3_point(n: u64) -> Point3<f64> {
 /// equality; `PartialEq` is kept because the tests do.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum CellKind {
+    /// A minimal surface: a trig sum banded by an isovalue, a lower bound on the distance.
     Tpms(TpmsKind),
+    /// A wireframe of struts: a distance to their axes, exact on an even rectangular map.
     Beam(BeamKind),
+    /// A planar tiling of walls carried straight through the map's third axis.
     Prism(PrismKind),
     /// A cell built from a grid of *jittered seeds* rather than from a formula: the first one
-    /// whose shape depends on numbers of its own. `voronoi-lattice-spec.md`, Track A.
+    /// whose shape depends on numbers of its own. The voronoi lattice spec, Track A.
     Stochastic {
+        /// Which feature of the seeds' Voronoi diagram is material: its walls or its edges.
         kind: StochasticKind,
         /// Nought to one. At nought the seeds sit at cell centres; at one a seed may sit
         /// anywhere inside its own cell and **never leaves it**, which is the property every
@@ -132,6 +136,7 @@ pub enum CellKind {
 }
 
 impl CellKind {
+    /// The cell's name as the panel and the console's messages show it.
     pub fn label(self) -> &'static str {
         match self {
             CellKind::Tpms(kind) => kind.label(),
@@ -168,6 +173,7 @@ impl CellKind {
         }
     }
 
+    /// The bandings this cell can be built with, which is what the panel offers and nothing else.
     pub fn supported_bandings(self) -> &'static [Banding] {
         match self {
             CellKind::Tpms(kind) => kind.supported_bandings(),
@@ -230,6 +236,7 @@ impl From<fieldform_scene::LatticeCell> for CellKind {
 /// isovalue takes a point that its solid arm ignores.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Phase {
+    /// A wall about the cell's surface: a minimal surface's sheet, a honeycomb's or a foam's walls.
     Sheet {
         /// Nominal wall thickness in millimetres. See [`TpmsKind::surface_gradient`] for why
         /// nominal.
@@ -238,11 +245,14 @@ pub enum Phase {
         /// the side where `F` is positive. Zero is a plain sheet. See `LatticePhase::Sheet`.
         offset_mm: f64,
     },
+    /// A minimal surface's one side filled: where `F` is at or below the isovalue the density
+    /// sets.
     Solid {
         /// Fraction of a cell's volume that is material, in `0..=1`, read through
         /// [`TpmsKind::isovalue_for_density`].
         density: f64,
     },
+    /// Beams of this radius about a wireframe's strut axes, or a Voronoi cell's edges.
     Strut {
         /// Radius of the beams, in millimetres, subtracted from a distance — so unlike the other
         /// two this number is exact, with nothing averaged or tabulated between what is asked
@@ -319,7 +329,12 @@ pub enum RelativeDensity {
     Exact(f64),
     /// A TPMS solid at or below its saddle: separate pieces, not one lattice. `built` is what
     /// the typed number fills; `joins_above` is the fill at the saddle, where it becomes one.
-    Disconnected { built: f64, joins_above: f64 },
+    Disconnected {
+        /// The fraction of a cell the typed number fills, in `0..=1`.
+        built: f64,
+        /// The fraction filled at the saddle, above which the solid is one piece.
+        joins_above: f64,
+    },
     /// None can be quoted, and the reason is said where the number would be.
     Unavailable(&'static str),
 }
@@ -446,6 +461,7 @@ pub fn uniform_density(cell: CellKind, phase: Phase, cell_mm: f64) -> RelativeDe
 /// anywhere that measures.
 #[derive(Clone, Debug)]
 pub struct Lattice {
+    /// What repeats: a minimal surface, a wireframe of beams, a prism of walls, or a seeded cell.
     pub cell: CellKind,
     /// How the cells tile space. Cell *size* lives here rather than on the lattice, because it
     /// describes how the pattern tiles and not what the pattern is — a gyroid is a gyroid
@@ -698,7 +714,7 @@ impl ScalarField for Lattice {
                 Phase::Sheet { thickness_mm, .. } => thickness_mm * 0.5,
                 Phase::Strut { radius_mm } => radius_mm,
                 // Refused when the document is compiled: a density needs a table this family
-                // does not have. `voronoi-lattice-spec.md` §4.5.
+                // does not have. The voronoi lattice spec §4.5.
                 Phase::Solid { .. } => 0.0,
             };
             let raw = measure * std::f64::consts::TAU;
@@ -927,7 +943,7 @@ impl ScalarField for Lattice {
             (CellKind::Prism(_), LatticeMap::Rectangular { .. }) => Normalization::Distance,
             // **A Voronoi measure understates under every map**, which is the one place this
             // family is simpler than a beam rather than harder: there is no configuration that
-            // makes it exact, so there is no condition to check. `voronoi-lattice-spec.md` §4.4.
+            // makes it exact, so there is no condition to check. The voronoi lattice spec §4.4.
             (CellKind::Stochastic { .. }, _) => Normalization::LowerBound,
             _ => Normalization::LowerBound,
         }

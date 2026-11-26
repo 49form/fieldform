@@ -27,7 +27,12 @@ pub enum Unrecognised {
     /// The node is readable in every other respect and is kept intact; what cannot be done is
     /// evaluate it, because the value that was not understood is the one that decides the
     /// shape.
-    Value { field: String, value: String },
+    Value {
+        /// The field's name as the file spells it, `"continuity"` in the example above.
+        field: String,
+        /// The value it carried that this build does not know, `"g2"` in the example above.
+        value: String,
+    },
     /// The kind is known, but the node carries fields this build cannot account for.
     ///
     /// Preserved *and* refused, deliberately. An unrecognised field on a blend may well be
@@ -210,7 +215,7 @@ fn outline_fields<E: serde::ser::Error>(
 
 /// How a swept section changes along its path, written flat and only where it is not the
 /// default -- `taper_scale` or `taper_draft`, `twist`, `law`, `extent` -- so a sweep that has
-/// not asked writes exactly the bytes it did. `sweep-v2-spec.md` §6.
+/// not asked writes exactly the bytes it did. The sweep v2 spec §6.
 fn law_fields<E: serde::ser::Error>(law: &SweepLaw) -> Result<Vec<(&'static str, Value)>, E> {
     let plain = SweepLaw::default();
     let mut fields = Vec::new();
@@ -530,7 +535,7 @@ impl Serialize for Node {
                 if !frame.is_default() {
                     fields.push(("frame", json(frame)?));
                 }
-                json_fields(fields.into_iter())
+                json_fields(fields)
             }
             Node::Sphere { centre, radius } => json_object([
                 (KIND, json(&"sphere")?),
@@ -858,7 +863,7 @@ impl Serialize for Node {
             Node::Loft { sections, spine, smooth, rims } => {
                 let mut listed: Vec<Value> = Vec::with_capacity(sections.len());
                 for section in sections {
-                    listed.push(json_fields(outline_fields(section)?.into_iter()));
+                    listed.push(json_fields(outline_fields(section)?));
                 }
                 let mut fields: Vec<(&str, Value)> =
                     vec![(KIND, json(&"loft")?), ("sections", Value::Array(listed))];
@@ -872,7 +877,7 @@ impl Serialize for Node {
                     fields.push(("smooth", json(smooth)?));
                 }
                 fields.extend(rim_fields(rims)?);
-                json_fields(fields.into_iter())
+                json_fields(fields)
             }
             Node::Pipe { curve, radius } => json_fields(
                 [(KIND, json(&"pipe")?)]
@@ -1219,11 +1224,11 @@ impl<'de> Deserialize<'de> for Node {
             "pipe" => &[KIND, "curve", "radius"],
             // A wall is a different set of fields and not more of them, here as on an extrude
             // and for the reason given there.
-            // And the law's four, written flat and only when set (`sweep-v2-spec.md` §6).
+            // And the law's four, written flat and only when set (the sweep v2 spec §6).
             // A loft's sections are objects inside its own list, so their fields are not the
             // node's to declare.
             // `rims` and `rims_continuity` are 3.17's, on all three profile solids
-            // (`round-chamfer-spec.md` §4); a build before them meets an unknown field and keeps
+            // (the round chamfer spec §4); a build before them meets an unknown field and keeps
             // the node rather than drawing it with a hard rim it was not.
             "loft" => &[KIND, "sections", "spine", "smooth", "rims", "rims_continuity", "rims_at", "rims_second"],
             "sweep" if object.contains_key("wall") => &[
@@ -1248,7 +1253,7 @@ impl<'de> Deserialize<'de> for Node {
             // something this build cannot mean, and is kept and refused like any other.
             // `start`, `height_2` and `draft_2` are format 3.8's: where the material begins
             // along the sweep, and a second side with a depth and a draft of its own
-            // (`extrude-revolve-options-spec.md` §2.1). A node saying both `symmetric` and
+            // (the extrude revolve options spec §2.1). A node saying both `symmetric` and
             // `height_2` says two things about its sides, and is refused below.
             "extrude" if object.contains_key("wall") => &[
                 KIND, "wall", "thickness", "side", "ends", "sweep", "start", "height", "draft",
@@ -1259,7 +1264,7 @@ impl<'de> Deserialize<'de> for Node {
                 "draft_2", "corners", "frame", "rims", "rims_continuity", "rims_at", "rims_second",
             ],
             // `angle`, `symmetric` and `angle_2` are format 3.8's: a partial revolve, and which
-            // way about the profile's half-plane it turns (`extrude-revolve-options-spec.md`
+            // way about the profile's half-plane it turns (the extrude revolve options spec
             // §3.1). As on an extrude, `symmetric` beside `angle_2` is refused.
             "revolve" if object.contains_key("wall") => {
                 &[KIND, "wall", "thickness", "side", "ends", "frame", "angle", "symmetric", "angle_2"]
@@ -1426,7 +1431,7 @@ impl<'de> Deserialize<'de> for Node {
         // **A slot: filled when the field is there, empty when it is absent.** Beside `field`
         // rather than through it, because the two answer opposite questions about a missing key —
         // `field` says the file is damaged, and an absent slot says the block is waiting to be
-        // told what to read, which is a state somebody saved on purpose (`notebook-spec.md` §7.2).
+        // told what to read, which is a state somebody saved on purpose (the notebook spec §7.2).
         // The ramp's own arm read its input this way before 112; every slot can be empty now, so
         // the special case became the rule.
         let slot = |name: &str| -> Result<Operand, D::Error> {

@@ -56,6 +56,7 @@ impl Aabb {
     ///
     /// This is the pruning test, so it must never *over*-estimate — a box reported as farther
     /// than it is would let the search skip the triangle that actually wins.
+    #[inline]
     fn distance_squared(&self, p: Point3<f64>) -> f64 {
         let dx = (self.lo.x - p.x).max(0.0).max(p.x - self.hi.x);
         let dy = (self.lo.y - p.y).max(0.0).max(p.y - self.hi.y);
@@ -237,6 +238,7 @@ impl Bvh {
     /// that triangle; the search uses the smallest value seen so far to prune. Keeping the
     /// triangle maths in the caller is deliberate — the caller also needs to know *which*
     /// feature of the triangle won, which matters for the inside/outside test.
+    #[inline]
     pub(crate) fn nearest<F>(&self, p: Point3<f64>, mut eval: F)
     where
         F: FnMut(u32) -> f64,

@@ -416,7 +416,7 @@ fn a_driven_wall_is_the_typed_wall_of_that_thickness() {
             lattice_cell,
             rectangular(),
             fieldform_scene::Frame::default(),
-            |thickness| LatticePhase::sheet(thickness),
+            LatticePhase::sheet,
             2.0,
             5.0,
         );
@@ -510,7 +510,7 @@ fn a_ramp_may_drive_a_lattices_phase_and_nothing_else_on_it() {
         LatticeCell::Gyroid,
         rectangular(),
         fieldform_scene::Frame::default(),
-        |t| LatticePhase::sheet(t),
+        LatticePhase::sheet,
         1.0,
         2.0,
     );
@@ -546,7 +546,7 @@ fn a_ramp_may_drive_a_lattices_phase_and_nothing_else_on_it() {
         LatticeCell::Gyroid,
         rectangular(),
         aimed,
-        |t| LatticePhase::sheet(t),
+        LatticePhase::sheet,
         1.0,
         2.0,
     );
@@ -589,7 +589,7 @@ fn a_graded_wall_costs_less_than_the_offset_that_stood_in_for_it() {
         LatticeCell::Gyroid,
         rectangular(),
         fieldform_scene::Frame::default(),
-        |t| LatticePhase::sheet(t),
+        LatticePhase::sheet,
         2.0,
         5.0,
     );

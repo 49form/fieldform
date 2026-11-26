@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! A block's own keys applied to the block it already is (`interaction-spec.md` §6.2).
+//! A block's own keys applied to the block it already is (the interaction spec §6.2).
 //!
 //! **What `set Sphere_0.radius=12` does, and what a create verb's keys do once its block exists.**
 //! A create verb reads its keys onto a default block (`console_keys`); this reads the same keys,
@@ -41,6 +41,8 @@ pub struct Context<'a> {
     /// The phases a lattice cell offers, and the phase a lattice is seeded with for one.
     pub offered: &'a dyn Fn(&LatticeCell) -> &'static [Banding],
     pub seed: &'a dyn Fn(Banding) -> LatticePhase,
+    /// A surface to follow, by its name: what a conformal map names.
+    pub surface: &'a dyn Fn(&str) -> Option<fieldform_scene::QuadMeshId>,
 }
 
 /// The console verb that makes a block of this kind, and the operation it runs -- `None` for a
@@ -124,7 +126,7 @@ pub fn node_with_keys(node: Node, args: &Args, cx: &Context) -> Result<Node, Str
         | Node::Plane { .. }
         | Node::Point { .. } => console_keys::primitive_with_keys(node, word, args, lookup),
         Node::Expression { .. } => console_keys::expression_with_keys(node, word, args, lookup),
-        Node::Lattice { .. } => console_keys::lattice_with_keys(node, args, cx.offered, cx.seed, lookup),
+        Node::Lattice { .. } => console_keys::lattice_with_keys_on(node, args, cx.offered, cx.seed, lookup, cx.surface),
         // `target` is the tool's, read when the hole is made; on a hole that exists it names
         // nothing to change, since the hole is already cut from its body.
         Node::Hole { .. } => {
@@ -301,7 +303,7 @@ fn boolean_with_keys(node: Node, args: &Args, lookup: &dyn Fn(&str) -> Lookup) -
             None => return Err("`boolean g=` goes with a radius, `radius=`".to_string()),
         }
     }
-    // A chamfer's second leg (`round-chamfer-spec.md` §9.2); nought takes it away.
+    // A chamfer's second leg (the round chamfer spec §9.2); nought takes it away.
     if let Some(v) = args.get("second") {
         let second = match param_one(verb, "second", v, Slot::Number, lookup)? {
             ParamRef::Literal(s) if s <= 0.0 => None,
@@ -506,6 +508,26 @@ pub fn extrude_with_keys(mut node: Node, args: &Args, cx: &Context) -> Result<No
     if let Some(v) = args.get("corners") {
         *corners = corners_named(v)?;
     }
+    // **Which way it travels**: `normal`, straight out of the profile's plane and exact; a
+    // curve's name, along that curve end to end; or three numbers, toward that direction.
+    if let Some(v) = args.get("sweep") {
+        let text = v.text();
+        let word = text.trim();
+        let way = if word.eq_ignore_ascii_case("normal") {
+            fieldform_scene::Sweep::Normal
+        } else if word.contains(',') {
+            fieldform_scene::Sweep::Toward { xyz: param_triple(verb, "sweep", v, Slot::Number, lookup)? }
+        } else if let Some(curve) = (cx.curve)(word) {
+            fieldform_scene::Sweep::Along { curve }
+        } else {
+            return Err(format!(
+                "nothing is called {word:?} — `extrude sweep=` is `normal`, a curve's name, or a direction x,y,z"
+            ));
+        };
+        if let Node::Extrude { sweep, .. } = &mut node {
+            *sweep = way;
+        }
+    }
     Ok(node)
 }
 
@@ -626,7 +648,9 @@ pub fn sweep_with_keys(mut node: Node, args: &Args, cx: &Context) -> Result<Node
 }
 
 /// A loft's keys: `sections=` in the order the path meets them, `spine=` a curve or `none` for
-/// the one built from the end sections, and `smooth=`.
+/// the one built from the end sections, `smooth=`, and a thin loft's `wall=`, `thickness=`,
+/// `side=` and `ends=`, which are every section's -- each section holds its own, as a thin
+/// extrude's outline does, and a line sets them on all of them.
 pub fn loft_with_keys(mut node: Node, args: &Args, cx: &Context) -> Result<Node, String> {
 
     let Node::Loft { sections, spine, smooth, rims } = &mut node else {
@@ -641,10 +665,66 @@ pub fn loft_with_keys(mut node: Node, args: &Args, cx: &Context) -> Result<Node,
         // `sections=none` empties the list, and one name is a loft still short of its second:
         // either leaves the block waiting rather than refusing the line (`waits_for_a_curve`).
         let listed = text.split(',').map(str::trim).filter(|n| !n.is_empty());
+        // Each the kind the loft already is, so naming the sections of a thin loft keeps it thin.
+        let template = sections.first().copied().unwrap_or_else(Outline::empty);
         for name in listed.filter(|n| !n.eq_ignore_ascii_case(console_keys::NOTHING)) {
-            found.push(Outline::closed((cx.profile)(name).ok_or_else(|| format!("no curve or profile is called {name:?}"))?));
+            let curve = (cx.profile)(name).or_else(|| (cx.curve)(name));
+            found.push(template.reading(curve.ok_or_else(|| format!("no curve or profile is called {name:?}"))?));
         }
         *sections = found;
+    }
+    let lookup = cx.lookup;
+    let walled = |o: &Outline| match o {
+        Outline::Wall { .. } => *o,
+        Outline::Closed { profile } => Outline::Wall {
+            curve: *profile,
+            thickness: ParamRef::Literal(2.0),
+            side: WallSide::Centre,
+            ends: WallEnds::Square,
+        },
+    };
+    let mut thickness: Option<ParamRef> = None;
+    match args.get("wall") {
+        None => {}
+        Some(Value::Bool(true)) => sections.iter_mut().for_each(|o| *o = walled(o)),
+        Some(Value::Bool(false)) => sections.iter_mut().for_each(|o| *o = Outline::Closed { profile: *o.slot() }),
+        Some(v) => thickness = Some(param_one("loft", "wall", v, Slot::Number, lookup)?),
+    }
+    if let Some(v) = args.get("thickness") {
+        thickness = Some(param_one("loft", "thickness", v, Slot::Number, lookup)?);
+    }
+    if let Some(t) = thickness {
+        if let ParamRef::Literal(t) = t
+            && t <= 0.0
+        {
+            return Err(format!("A wall needs a thickness above zero, and {t} is not"));
+        }
+        for o in sections.iter_mut() {
+            *o = walled(o);
+            if let Outline::Wall { thickness, .. } = o {
+                *thickness = t;
+            }
+        }
+    }
+    if let Some(v) = args.get("ends") {
+        let ends = crate::console::ends_from_word(&v.text())?;
+        for o in sections.iter_mut() {
+            match o {
+                Outline::Wall { ends: slot, .. } => *slot = ends,
+                Outline::Closed { .. } => return Err("`loft ends=` is a thin loft's — say wall=yes or thickness= too".to_string()),
+            }
+        }
+    }
+    if let Some(v) = args.get("side") {
+        let probe = Node::Loft { sections: sections.clone(), spine: *spine, smooth: *smooth, rims: *rims };
+        for o in sections.iter_mut() {
+            let inside = o.curve().and_then(|c| (cx.inside)(&probe, c));
+            let side = crate::console::side_from_word(&v.text(), inside)?;
+            match o {
+                Outline::Wall { side: slot, .. } => *slot = side,
+                Outline::Closed { .. } => return Err("`loft side=` is a thin loft's — say wall=yes or thickness= too".to_string()),
+            }
+        }
     }
     if let Some(v) = args.get("spine") {
         let name = v.text();

@@ -37,11 +37,31 @@ pub struct Spine {
     /// search, which turns a linear walk into a quadratic one for an answer that never
     /// changes.
     cumulative: Vec<f64>,
+    /// Which of the points are the curve's own corners ([`corner_marks`]), one a point; empty
+    /// where the spine was not made from a curve, and then every joint is taken for a corner.
+    corners: Vec<bool>,
+}
+
+/// Which of a walk's points are corners of the curve it walked, one a point: the curve's own
+/// corners ([`fieldform_scene::Curve::corners`]), found among the points where the walk put
+/// them -- a walk breaks at every knot and evaluates it there, so a corner is one of its points
+/// to the last few bits. Every other joint is one the walk made by cutting a smooth curve.
+///
+/// Read by both sides from their own walk of the curve, the kernel's sweep from its spine and
+/// the shader from what `sweep_frame` sends with the frame, so a walk at any fineness keeps the
+/// curve's corners and only those.
+pub(crate) fn corner_marks(curve: &fieldform_scene::Curve, points: &[Point3<f64>]) -> Vec<bool> {
+    let corners = curve.corners();
+    points
+        .iter()
+        .map(|p| corners.iter().any(|c| (p - c).norm() <= 1e-6))
+        .collect()
 }
 
 /// The nearest point on a spine, and where along it that is.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Nearest {
+    /// The nearest point on the polyline, millimetres.
     pub point: Point3<f64>,
     /// Distance from the queried point to [`Nearest::point`].
     pub distance: f64,
@@ -83,14 +103,13 @@ impl Spine {
     /// attractor missing it has a gap in its pull exactly there.
     pub fn of_curve(curve: &fieldform_scene::Curve, tolerance_mm: f64) -> Self {
         let mut points = curve.tessellate(tolerance_mm);
-        if curve.is_closed() {
-            if let (Some(&first), Some(&last)) = (points.first(), points.last()) {
-                if (last - first).norm() > f64::EPSILON {
+        if curve.is_closed()
+            && let (Some(&first), Some(&last)) = (points.first(), points.last())
+                && (last - first).norm() > f64::EPSILON {
                     points.push(first);
                 }
-            }
-        }
-        Self::new(points)
+        let corners = corner_marks(curve, &points);
+        Self { corners, ..Self::new(points) }
     }
 
     /// Builds a spine from tessellated points, measuring as it goes.
@@ -103,13 +122,34 @@ impl Spine {
             }
             cumulative.push(total);
         }
-        Self { points, cumulative }
+        Self { points, cumulative, corners: Vec::new() }
     }
 
+    /// The polyline's points in order, millimetres; a closed curve's last repeats its first.
     pub fn points(&self) -> &[Point3<f64>] {
         &self.points
     }
 
+    /// A spine from walked points whose corners are already known, one mark a point
+    /// ([`corner_marks`]): the walk a shader is handed, measured as the kernel measures its own.
+    pub(crate) fn with_corners(points: Vec<Point3<f64>>, corners: Vec<bool>) -> Self {
+        Self { corners, ..Self::new(points) }
+    }
+
+    /// Whether point `i` is a corner of the curve the spine was walked from, rather than a joint
+    /// the walk made. Every joint is, on a spine that was not made from a curve.
+    pub(crate) fn is_corner(&self, i: usize) -> bool {
+        self.corners.get(i).copied().unwrap_or(true)
+    }
+
+    /// How far along the spine its point `i` is, in millimetres of arc: what `nearest` adds a
+    /// segment's share to. For a reader that has found its own segment and must report an arc
+    /// the rest of the spine agrees with.
+    pub(crate) fn arc_of(&self, i: usize) -> f64 {
+        self.cumulative[i]
+    }
+
+    /// Whether the spine has no points at all; one point is not empty, only of no length.
     pub fn is_empty(&self) -> bool {
         self.points.is_empty()
     }

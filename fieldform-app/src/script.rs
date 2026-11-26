@@ -14,7 +14,7 @@ pub(crate) enum SaveAs {
 }
 
 /// A file of console lines, run through `run_command` one after another
-/// (`benchmark-suite-instructions.md` §2 A7, and A8's `--run`).
+/// (the benchmark suite instructions §2 A7, and A8's `--run`).
 ///
 /// **No second path.** A script line is a typed line: it goes through the same `run_command`,
 /// is refused by the same key table, and reports into the same console, so the two cannot come
@@ -58,7 +58,20 @@ pub(crate) struct ScriptTally {
     /// Line number and index into `scripting.expect_results`, for the report.
     pub(crate) expects: Vec<(usize, usize)>,
     pub(crate) started: Option<std::time::Instant>,
+    /// Since when the run has been held for an export with nothing running towards it, so a
+    /// block that never starts ends the wait with a message ([`EXPORT_WAIT_MAX`]).
+    pub(crate) export_wait: Option<std::time::Instant>,
+    /// Exports the run gave up waiting for, so it does not wait for them again, and how many:
+    /// a file asked for and not written is a run that did not pass.
+    pub(crate) exports_given_up: Vec<fieldform_scene::ExportId>,
 }
+
+/// How long a run waits for an export that nothing is running towards before giving up and
+/// saying so. A tessellation or a write in progress is waited for however long it takes -- that
+/// is work being done, and a large part is minutes of it; this is for the block that never
+/// starts, so a run ends with a message rather than a window nobody closes, as
+/// [`SNAP_WAIT_MAX`] is for a view that never settles.
+pub(crate) const EXPORT_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// How long a snapshot waits for the still before giving up and saying so, not counting time the
 /// driver spends compiling a shader.
@@ -82,7 +95,7 @@ pub(crate) struct ExpectRecord {
 }
 
 /// What a `--run … --exit` asks the process to exit with: the number of failed benchmarks
-/// (`benchmark-suite-instructions.md` A8), and a script is one benchmark -- so 1 if any expect
+/// (the benchmark suite instructions A8), and a script is one benchmark -- so 1 if any expect
 /// failed or was unresolved or the run stopped at a refusal, else 0. Negative until a run has
 /// finished, and read by `main` once the window has closed.
 pub(crate) static SCRIPT_EXIT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
@@ -113,7 +126,7 @@ impl Script {
     }
 
     /// Every `*/scene.ffc` under `folder`, in sorted order — the suite's own arrangement
-    /// (`benchmark-suite-instructions.md` A8). A folder naming none is an error rather than an
+    /// (the benchmark suite instructions A8). A folder naming none is an error rather than an
     /// empty run, since a mistyped path is the likelier reason for finding nothing.
     fn scripts_in(folder: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
         let mut found: Vec<std::path::PathBuf> = std::fs::read_dir(folder)

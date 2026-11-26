@@ -27,6 +27,7 @@ pub enum BeamKind {
 }
 
 impl BeamKind {
+    /// Every wireframe once, which is what the tests and the profiling example walk.
     pub const ALL: [BeamKind; 5] = [
         BeamKind::Cubic,
         BeamKind::Bcc,
@@ -35,6 +36,7 @@ impl BeamKind {
         BeamKind::Diamond,
     ];
 
+    /// The wireframe's name as the panel and the console's messages show it.
     pub fn label(self) -> &'static str {
         match self {
             BeamKind::Cubic => "Cubic",

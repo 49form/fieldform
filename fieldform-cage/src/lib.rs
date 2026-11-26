@@ -23,6 +23,8 @@ pub use edit::{EditError, EditResult, Highlight};
 
 macro_rules! index_type {
     ($name:ident) => {
+        /// A typed index into one of the mesh's arenas, so a vertex, a half-edge and a face cannot
+        /// be mistaken for one another. It means something only in the mesh it was read from.
         #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub struct $name(u32);
 
@@ -55,6 +57,8 @@ index_type!(FaceId);
 /// A vertex in the cage
 #[derive(Copy, Clone, Debug)]
 pub struct Vertex {
+    /// Where the control point sits, in millimetres; the limit surface does not in general pass
+    /// through it.
     pub position: Point3<f64>,
     /// One half-edge originating at this vertex
     half_edge: HalfEdgeId,
@@ -69,6 +73,8 @@ pub struct HalfEdge {
     pub twin: HalfEdgeId,
     /// Next half-edge around this half-edge's face, in the same winding direction
     pub next: HalfEdgeId,
+    /// The face this half-edge bounds. A boundary half-edge on an open mesh is its own twin, and
+    /// so has a face like any other.
     pub face: FaceId,
 }
 
@@ -83,19 +89,45 @@ pub struct Face {
 /// (closed, 2-manifold, all-quad) true by construction rather than by later validation.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq)]
 pub enum CageError {
+    /// A face with other than four corners.
     #[error("face {face} has {len} vertices; cages are quad-only")]
-    NonQuadFace { face: usize, len: usize },
+    NonQuadFace {
+        /// The face's position in the input face list.
+        face: usize,
+        /// How many corners it has.
+        len: usize,
+    },
+    /// A face naming a vertex past the end of the position list.
     #[error("face {face} references vertex index {index}, out of range")]
-    VertexIndexOutOfRange { face: usize, index: u32 },
+    VertexIndexOutOfRange {
+        /// The face's position in the input face list.
+        face: usize,
+        /// The first out-of-range index it names.
+        index: u32,
+    },
+    /// An edge used by three or more faces.
     #[error(
         "edge ({from:?} -> {to:?}) is shared by more than two faces (non-manifold)"
     )]
-    NonManifoldEdge { from: VertexId, to: VertexId },
+    NonManifoldEdge {
+        /// One end of the edge, as one of its faces runs it.
+        from: VertexId,
+        /// The other end.
+        to: VertexId,
+    },
+    /// An edge with one face: the mesh has a boundary, so it is not a closed cage. Asked only
+    /// when a mesh is promoted to a [`Cage`]; an open [`QuadMesh`] is legal.
     #[error(
         "edge ({from:?} -> {to:?}) has no matching reverse edge in another face \
          (mesh is not closed / has a boundary)"
     )]
-    UnmatchedEdge { from: VertexId, to: VertexId },
+    UnmatchedEdge {
+        /// Where the boundary edge starts, as its one face runs it.
+        from: VertexId,
+        /// Where it ends.
+        to: VertexId,
+    },
+    /// The face list is empty.
     #[error("cage has no faces")]
     Empty,
     /// Two faces run the same edge the same way round: one of them is flipped. It used to be
@@ -104,19 +136,33 @@ pub enum CageError {
         "edge ({from:?} -> {to:?}) is used twice in the same direction: a face is flipped \
          (winding is inconsistent)"
     )]
-    InconsistentWinding { from: VertexId, to: VertexId },
+    InconsistentWinding {
+        /// Where the edge starts, in the direction both faces run it.
+        from: VertexId,
+        /// Where the edge ends, in the same direction.
+        to: VertexId,
+    },
     /// Two fans of faces meet at one vertex — a bowtie. The half-edge walk around a vertex sees
     /// one fan, so this was invisible: valence, neighbours and the limit surface there all
     /// answered for half the vertex.
     #[error("vertex {vertex:?} joins two separate fans of faces (a bowtie); it is non-manifold")]
-    NonManifoldVertex { vertex: VertexId },
+    NonManifoldVertex {
+        /// The vertex where the fans meet.
+        vertex: VertexId,
+    },
     /// A vertex no face uses. It has no fan, so every neighbourhood query on it would answer for
     /// whichever half-edge its placeholder pointed at, and the limit position panics on it.
     #[error("vertex {vertex:?} is used by no face")]
-    UnusedVertex { vertex: VertexId },
+    UnusedVertex {
+        /// The unused vertex, in the input position list.
+        vertex: VertexId,
+    },
     /// A face that names one vertex twice: a self-loop edge, or a quad collapsed to a triangle.
     #[error("face {face} uses the same vertex twice")]
-    DegenerateFace { face: usize },
+    DegenerateFace {
+        /// The face's position in the input face list.
+        face: usize,
+    },
 }
 
 impl CageError {
@@ -371,12 +417,11 @@ impl QuadMesh {
         }
     }
 
+    /// The number of vertices, every one used by a face.
     pub fn vertex_count(&self) -> usize {
         self.vertices.len()
     }
 
-    /// Number of undirected edges (half the half-edge count, since every edge has
-    /// exactly two half-edges once the cage is constructed)
     /// The number of undirected edges.
     ///
     /// **Not `half_edges / 2`, which is what this was.** An interior edge has two half-edges
@@ -387,14 +432,17 @@ impl QuadMesh {
         self.edges().count()
     }
 
+    /// The number of faces, every one a quad.
     pub fn face_count(&self) -> usize {
         self.faces.len()
     }
 
+    /// Every vertex, indexed by [`VertexId::index`].
     pub fn vertices(&self) -> &[Vertex] {
         &self.vertices
     }
 
+    /// Every face, indexed by [`FaceId::index`].
     pub fn faces(&self) -> &[Face] {
         &self.faces
     }
@@ -712,6 +760,9 @@ impl Cage {
     /// clone: the document keeps the edited [`QuadMesh`] either way, and only a closed one also
     /// becomes a `Cage`. Besides [`Self::from_faces`], this is
     /// the only route from a mesh to a cage, so a `CageField` keeps its compile-time guarantee.
+    // The large error is the mesh handed back, which is the point: boxing it would cost the
+    // allocation this signature exists to avoid.
+    #[allow(clippy::result_large_err)]
     pub fn try_from_mesh(mesh: QuadMesh) -> Result<Self, (QuadMesh, CageError)> {
         let boundary = (0..mesh.half_edges.len()).find(|&i| mesh.is_boundary(HalfEdgeId::new(i)));
         match boundary {

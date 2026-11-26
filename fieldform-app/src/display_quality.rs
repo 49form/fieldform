@@ -17,7 +17,7 @@ pub(crate) const SLOW_FRAME_MS: f32 = 150.0;
 
 /// How much of the display this machine is asked to pay for: one ladder, every dial.
 ///
-/// **A tier policy, not a shader** (performance-plan-of-action.md §0 A and step 1). The lighting
+/// **A tier policy, not a shader** (the performance plan §0 A and step 1). The lighting
 /// pass is a fixed few tenths of a millisecond whatever the field — `shading_cost` measures it —
 /// so there is no cheaper shading to fall back to. What costs is field evaluation per ray, and
 /// a still pays it once per pixel per jittered frame with five occlusion samples and a shadow

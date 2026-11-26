@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
 //! The agent host: what an MCP client's tool calls do to the application
-//! (`mcp-server-spec.md` §3–§5). This is the protocol-free core — each method takes plain data
+//! (the MCP server spec §3–§5). This is the protocol-free core — each method takes plain data
 //! and returns plain data — so it is held by tests on a headless `App` before any transport
 //! carries a request to it.
 //!
@@ -115,7 +115,7 @@ pub(crate) struct RunResponse {
     pub(crate) error: Option<LineError>,
 }
 
-/// Verbs an agent may not run (`mcp-server-spec.md` §9.3): they end the process or open a
+/// Verbs an agent may not run (the MCP server spec §9.3): they end the process or open a
 /// window of the application's own.
 pub(crate) const REFUSED: &[(&str, &str)] = &[
     ("file.exit", "it would end the application the person has open"),
@@ -204,7 +204,7 @@ impl App {
                 None => {
                     let mut outcome = self.run_line(&line);
                     self.drain_ownership_changes(false);
-                    // A snapshot waits for frames this loop does not draw (`mcp-server-spec.md`
+                    // A snapshot waits for frames this loop does not draw (the MCP server spec
                     // §5.11 is a tool of its own); better refused than left pending.
                     if self.pending_snap.take().is_some() {
                         outcome = refused_outcome(tool_error("not_available", "`snap` needs frames; use the snapshot tool"));
@@ -295,6 +295,8 @@ impl App {
 
     /// While an agent is driving, every file key goes through the guard (`paths.rs`). Returns the
     /// arguments with each path made absolute, or the refusal.
+    // The error is what the agent is told, whole; it is made once a refusal and never on a hot path.
+    #[allow(clippy::result_large_err)]
     pub(crate) fn agent_guard_paths(&self, op: &str, mut args: Args) -> Result<Args, LineError> {
         let Some(guard) = &self.agent_link.state.guard else { return Ok(args) };
         let writes = matches!(op, "file.save_as" | "view.snap");
@@ -327,6 +329,8 @@ impl App {
 
     /// Steps the shared history, as Ctrl+Z / Ctrl+Y do. Takes back a person's edit only when
     /// `force` (T10). Returns the names stepped over and the new revision, or the refusal.
+    // As `agent_guard_paths`: the error is the agent's answer, whole.
+    #[allow(clippy::result_large_err)]
     pub(crate) fn agent_undo(&mut self, steps: usize, redo: bool, force: bool) -> Result<(Vec<String>, u64), LineError> {
         if !redo && !force {
             let (done, _) = self.stack.history();
@@ -378,6 +382,10 @@ impl App {
             // The viewport, not the document: `sample` and `measure` already read the edit, and a
             // `snapshot` waits for this to clear. Never the same thing as `busy`, which is a person.
             "compiling": self.traced.is_compiling().is_some(),
+            // An export is written some frames after the line that asked for it, and `run` has
+            // answered by then: this is where an agent finds out that its file is there, or why
+            // it is not. `pending` is true until the write has finished or cannot happen.
+            "exports": self.exports_for_agent(),
             // A minimised window still answers every tool but `snapshot`, which needs it drawn.
             "window": if self.agent_link.window_hidden { "minimised" } else { "shown" },
             // What another host left unsaved, copied into this one's folder when it started.

@@ -99,7 +99,7 @@ fn main() {
 
             let start = Instant::now();
             let image = ctx
-                .run(&render_shape, &mut buffers, &mut out, config.clone())
+                .run(&render_shape, &mut buffers, &mut out, config)
                 .expect("the GPU render succeeds");
             let first = start.elapsed().as_secs_f64();
 

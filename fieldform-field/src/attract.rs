@@ -82,7 +82,7 @@ pub const FOLD_PUSH_STRENGTH: f64 = -1.0;
 /// *somewhere*, which is not the same as visibly: the fold may lie inside solid material or
 /// outside the body entirely. So this is what the panel warns from, not what anything refuses.
 pub fn folds(strength: f64) -> bool {
-    strength > FOLD_STRENGTH || strength < FOLD_PUSH_STRENGTH
+    !(FOLD_PUSH_STRENGTH..=FOLD_STRENGTH).contains(&strength)
 }
 
 /// How much of the pull is felt at distance `d` from the curve: 1 on it, 0 at `radius` and

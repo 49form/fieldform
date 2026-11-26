@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
-//! The GUI types the command language (`interaction-spec.md` §6).
+//! The GUI types the command language (the interaction spec §6).
 //!
 //! **Every block can be written as the line that makes it, and every edit as the keys that
 //! changed.** [`keys_of`] is the inverse of the readers in `console_keys` and `block_edit`: what it
@@ -34,6 +34,11 @@ impl Names<'_> {
             .get(&id)
             .and_then(|m| m.name.clone())
             .ok_or_else(|| "it reads a block with no name, which no line can name".to_string())
+    }
+
+    /// A surface to follow, by the name its row shows.
+    pub fn surface(&self, id: fieldform_scene::QuadMeshId) -> Result<String, String> {
+        self.doc.surface_names.get(&id).cloned().ok_or_else(|| "it follows a surface with no name, which no line can name".to_string())
     }
 
     pub fn curve(&self, id: CurveId) -> Result<String, String> {
@@ -307,8 +312,15 @@ pub fn keys_of(node: &Node, n: &Names) -> Result<Written, String> {
                     keys.push(("azimuth", azimuth_count.to_string()));
                     keys.push(("polar", polar_count.to_string()));
                 }
-                CellMap::Conformal { .. } => {
-                    return Err("a conformal map follows a quad mesh, which is picked in the panel".to_string())
+                CellMap::Conformal { surface, cells_per_face, depth, thickness } => {
+                    keys.push(("map", "conformal".to_string()));
+                    keys.push(("surface", n.surface(*surface)?));
+                    keys.push(("cells_per_face", cells_per_face.to_string()));
+                    keys.push(("cell_depth", value(depth, n)?));
+                    keys.push(("shell", match thickness {
+                        Some(t) => value(t, n)?,
+                        None => "none".to_string(),
+                    }));
                 }
             }
             match phase {
@@ -537,10 +549,12 @@ pub fn keys_of(node: &Node, n: &Names) -> Result<Written, String> {
         }
         Node::Cage(_) => {}
         Node::Extrude { outline: o, sweep, start, height, sides, draft, corners, rims } => {
-            if !sweep.is_exact() {
-                return Err("which way an extrude travels, if not straight out, is chosen in the panel".to_string());
-            }
             outline(o, n, &mut keys)?;
+            match sweep {
+                fieldform_scene::Sweep::Normal => {}
+                fieldform_scene::Sweep::Along { curve } => keys.push(("sweep", n.curve(*curve)?)),
+                fieldform_scene::Sweep::Toward { xyz } => keys.push(("sweep", triple(xyz, n)?)),
+            }
             keys.push(("height", value(height, n)?));
             keys.push(("start", value(start, n)?));
             keys.push(("draft", value(draft, n)?));
@@ -639,7 +653,7 @@ pub fn keys_of(node: &Node, n: &Names) -> Result<Written, String> {
 }
 
 /// One `key=value` word, quoted whole when it holds a space, so the console reads it as one.
-fn word(key: &str, value: &str) -> String {
+pub(crate) fn word(key: &str, value: &str) -> String {
     let pair = format!("{key}={value}");
     if pair.contains(char::is_whitespace) {
         let mark = if pair.contains('"') { '\'' } else { '"' };
@@ -945,7 +959,7 @@ pub fn depths(graph: &Graph) -> std::collections::HashMap<NodeId, usize> {
 }
 
 /// Whether `id` is a loop's joint: a point a curve's end sits on. Closing a loop makes those
-/// itself (`profile-group-spec.md` §4), so the lines that draw the loop make them again on replay,
+/// itself (the profile group spec §4), so the lines that draw the loop make them again on replay,
 /// and a line of their own would make each twice -- which is how T1 first found them.
 pub fn is_joint(doc: &Document, graph: &Graph, id: NodeId) -> bool {
     matches!(graph.node(id), Some(Node::Point { .. }))
@@ -1078,8 +1092,16 @@ pub fn lines(before: &Snapshot, doc: &Document, graph: &Graph, fresh: &[NodeId])
             out.push(format!("set {}", keys.iter().map(|(k, v)| word(k, v)).collect::<Vec<_>>().join(" ")));
         }
     }
-    // New blocks, then edited ones.
+    // New blocks, then edited ones; a hole as the line that cuts it (`hole_cuts`).
+    let cuts = hole_cuts(before, doc, graph, fresh);
     for id in fresh {
+        if let Some(lines) = cuts.at.get(id) {
+            out.extend(lines.iter().cloned());
+            continue;
+        }
+        if cuts.said.contains(id) {
+            continue;
+        }
         if let Ok(made) = create_lines(doc, graph, *id) {
             out.extend(made);
         }
@@ -1087,6 +1109,9 @@ pub fn lines(before: &Snapshot, doc: &Document, graph: &Graph, fresh: &[NodeId])
     let mut edited: Vec<(String, String)> = graph
         .nodes()
         .filter_map(|(id, node)| {
+            if cuts.edited.contains(&id) {
+                return None;
+            }
             let was = before.graph.node(id)?;
             if was == node {
                 return None;
@@ -1138,6 +1163,141 @@ pub fn lines(before: &Snapshot, doc: &Document, graph: &Graph, fresh: &[NodeId])
     out
 }
 
+/// The holes made since `before`, as the lines that cut them, where the hole tool made them.
+#[derive(Default)]
+struct HoleCuts {
+    /// What to write at a fresh block's turn in [`new_blocks`]' order, in place of its own line.
+    at: std::collections::HashMap<NodeId, Vec<String>>,
+    /// Fresh blocks those lines make, which write nothing at their own turn.
+    said: std::collections::HashSet<NodeId>,
+    /// Blocks that were there and whose only change is the holes those lines append to them.
+    edited: std::collections::HashSet<NodeId>,
+}
+
+/// **A hole is written as the line that cuts it.** `hole` always cuts a body -- the one `target=`
+/// names, else the one selected -- and no line makes a hole alone, so a hole's own line, replayed,
+/// cut whatever was selected, and the difference's line after it found its operand already taken.
+/// What the hole tool makes is written as the tool's line instead, which names both blocks it
+/// can make: the first hole of a new difference names the body it cuts, the difference by
+/// `into=`, and the hole by the line's own name; a hole added to a difference that was there names
+/// that difference and the hole. The agent's text form writes holes the same way.
+///
+/// Anything else -- a hole some other way into a difference, read by a second block too, or a
+/// difference that is not a body and its holes -- keeps the lines it had.
+fn hole_cuts(before: &Snapshot, doc: &Document, graph: &Graph, fresh: &[NodeId]) -> HoleCuts {
+    let n = Names { doc };
+    let new: std::collections::HashSet<NodeId> = fresh.iter().copied().collect();
+    let readers = |h: NodeId| graph.nodes().filter(|(_, node)| node.inputs().contains(&h)).count();
+    let lone_hole = |h: NodeId| new.contains(&h) && matches!(graph.node(h), Some(Node::Hole { .. })) && readers(h) == 1;
+    let hole_lines = |hole: NodeId, target: &str, into: Option<&str>| -> Option<Vec<String>> {
+        hole_cut_lines(graph.node(hole)?, n.block(hole).ok().as_deref(), target, into, &n)
+    };
+    let mut cuts = HoleCuts::default();
+    for (id, node) in graph.nodes() {
+        let (Node::Boolean { op: BooleanOp::Difference, inputs } | Node::Blend { op: BooleanOp::Difference, inputs, .. }) = node
+        else {
+            continue;
+        };
+        let sources: Vec<NodeId> = inputs.iter().filter_map(|o| o.source()).collect();
+        if sources.len() != inputs.len() || sources.len() < 2 {
+            continue;
+        }
+        if new.contains(&id) {
+            // Made by the cut: the tool wraps a body in a plain difference of it and the hole.
+            let (body, holes) = (sources[0], &sources[1..]);
+            if !matches!(node, Node::Boolean { .. })
+                || matches!(graph.node(body), Some(Node::Hole { .. }))
+                || !holes.iter().all(|h| lone_hole(*h))
+            {
+                continue;
+            }
+            let (Ok(body_name), Ok(name)) = (n.block(body), n.block(id)) else { continue };
+            let lines: Option<Vec<Vec<String>>> = holes
+                .iter()
+                .enumerate()
+                .map(|(k, h)| if k == 0 { hole_lines(*h, &body_name, Some(&name)) } else { hole_lines(*h, &name, None) })
+                .collect();
+            let Some(lines) = lines else { continue };
+            cuts.said.extend(holes.iter().copied());
+            // At the difference's turn, which comes after its body's.
+            cuts.at.insert(id, lines.concat());
+        } else if let Some(was) = before.graph.node(id) {
+            // There before: the holes appended to its list since, and nothing else changed.
+            let (Node::Boolean { inputs: old, .. } | Node::Blend { inputs: old, .. }) = was else { continue };
+            if old.len() >= inputs.len() || inputs[..old.len()] != old[..] {
+                continue;
+            }
+            let mut trimmed = node.clone();
+            if let Node::Boolean { inputs, .. } | Node::Blend { inputs, .. } = &mut trimmed {
+                inputs.truncate(old.len());
+            }
+            let added = &sources[old.len()..];
+            if trimmed != *was || !added.iter().all(|h| lone_hole(*h)) {
+                continue;
+            }
+            let Ok(name) = n.block(id) else { continue };
+            let lines: Option<Vec<(NodeId, Vec<String>)>> =
+                added.iter().map(|h| hole_lines(*h, &name, None).map(|l| (*h, l))).collect();
+            let Some(lines) = lines else { continue };
+            // At each hole's own turn: what it cuts was there already.
+            cuts.at.extend(lines);
+            cuts.edited.insert(id);
+        }
+    }
+    cuts
+}
+
+/// The line that cuts `hole` from `target`, and a `set` after it for what the verb could not say:
+/// `hole target=… <keys> [into=<difference>] ["<hole>"]`. `into` only where the line makes the
+/// difference. `None` for a block that is not a hole, or one that cannot be written.
+pub(crate) fn hole_cut_lines(
+    hole: &Node,
+    name: Option<&str>,
+    target: &str,
+    into: Option<&str>,
+    n: &Names,
+) -> Option<Vec<String>> {
+    if !matches!(hole, Node::Hole { .. }) {
+        return None;
+    }
+    let written = keys_of(hole, n).ok()?;
+    let mut line = format!("hole {}", word("target", target));
+    for (k, v) in &written.keys {
+        line.push(' ');
+        line.push_str(&word(k, v));
+    }
+    if let Some(into) = into {
+        line.push(' ');
+        line.push_str(&word("into", into));
+    }
+    if let Some(name) = name {
+        line.push(' ');
+        line.push_str(&quoted(name));
+    }
+    let mut lines = vec![line];
+    match name {
+        Some(name) => lines.extend(set_line(name, &written.after)),
+        None if !written.after.is_empty() => return None,
+        None => {}
+    }
+    Some(lines)
+}
+
+/// What a line calls a cage: the name of the block that holds it, as every other verb names a
+/// block, or the id the document keeps for it where that block has no name -- which a cage
+/// verb reads too, so the line still runs.
+pub(crate) fn cage_word(doc: &Document, id: fieldform_scene::CageId) -> String {
+    let mut named: Vec<(NodeId, &str)> = doc
+        .parts
+        .values()
+        .flat_map(|part| part.graph.nodes())
+        .filter(|(_, node)| matches!(node, Node::Cage(c) if *c == id))
+        .filter_map(|(node, _)| doc.node_meta.get(&node).and_then(|m| m.name.as_deref()).map(|n| (node, n)))
+        .collect();
+    named.sort_by_key(|(node, _)| node.raw());
+    named.first().map_or_else(|| id.to_string(), |(_, name)| name.to_string())
+}
+
 /// The cage vertices moved by hand since `before`, as `setpositions` lines -- one per cage, in a
 /// fixed order, naming the cage only where the document holds more than one. A cage whose vertex
 /// or face count changed is left out: that was a topology edit, which writes its own line.
@@ -1172,7 +1332,7 @@ fn cage_lines(before: &Snapshot, doc: &Document) -> Vec<String> {
                 .collect();
             let mut line = String::from("setpositions ");
             if several {
-                line.push_str(&format!("cage={id} "));
+                line.push_str(&format!("{} ", word("cage", &cage_word(doc, id))));
             }
             line.push_str(&format!("vertices={} to={}", vertices.join(","), to.join(";")));
             Some(line)
@@ -1331,7 +1491,6 @@ mod tests {
     fn every_block_written_reads_back_to_itself() {
         let samples = crate::console_keys::tests::samples();
         let (doc, words, curve) = named(&samples);
-        let n = Names { doc: &doc };
         let lookup = |t: &str| words.get(t).copied().unwrap_or(Lookup::Nothing);
         let curves = |t: &str| (t == "C").then_some(curve);
         let inside = |_: &Node, _: CurveId| Some(WallSide::Left);
@@ -1341,7 +1500,18 @@ mod tests {
             Banding::Solid => LatticePhase::Solid { density: ParamRef::Literal(0.9) },
             Banding::Strut => LatticePhase::Strut { radius: ParamRef::Literal(9.0) },
         };
-        let cx = Context { lookup: &lookup, curve: &curves, profile: &curves, inside: &inside, offered: &offered, seed: &seed };
+        // The conformal sample's surface, by the name a line calls it.
+        let mut doc = doc;
+        let followed = samples.iter().find_map(|s| match s {
+            Node::Lattice { map: CellMap::Conformal { surface, .. }, .. } => Some(*surface),
+            _ => None,
+        });
+        if let Some(id) = followed {
+            doc.surface_names.insert(id, "S".to_string());
+        }
+        let n = Names { doc: &doc };
+        let surface = |t: &str| (t == "S").then_some(followed).flatten();
+        let cx = Context { lookup: &lookup, curve: &curves, profile: &curves, inside: &inside, offered: &offered, seed: &seed, surface: &surface };
         let mut written = 0;
         for sample in &samples {
             let w = match keys_of(sample, &n) {

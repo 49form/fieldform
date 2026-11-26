@@ -59,7 +59,7 @@ pub(crate) const EDGE_ON: f32 = 0.087;
 
 /// Where a click in the viewport lands in space.
 ///
-/// Three answers, in an order that is the whole design (`sketcher-spec.md` §7):
+/// Three answers, in an order that is the whole design (the sketcher spec §7):
 ///
 /// 1. **A drawing plane, if one is set.** Points land on it even where the model is behind
 ///    them — that is what setting one means, and it is what keeps a profile drawn over a body
@@ -95,7 +95,7 @@ pub(crate) fn landing_point(
 ///
 /// **Application state, not document state.** It is where the next thing you draw goes — the same
 /// category as which body is selected or where the camera is — and nothing saved refers to it.
-/// `sketcher-spec.md` §4 is explicit that this is what keeps the whole feature off the file
+/// The sketcher spec §4 is explicit that this is what keeps the whole feature off the file
 /// format: the plane a curve *remembers* is a different thing, and is §6's stamp.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum DrawingPlane {
