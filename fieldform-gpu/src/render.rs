@@ -1068,8 +1068,14 @@ pub struct BuildCost {
     pub buffers_ms: f32,
     /// The driver parsing and validating the WGSL.
     pub module_ms: f32,
-    /// The driver turning that module into the compute pipelines — three of them.
+    /// The driver turning that module into the compute pipelines — four of them, compiled side
+    /// by side, so this is the wall's time for all four and about the longest of them.
     pub pipelines_ms: f32,
+    /// What each of the four took on its own thread: the march, the hits' normals, the skip
+    /// grid's fill and the tile cull, nought where a program has none. Which of them the wait
+    /// was is what says where to look next -- the march and the fill each carry the composition
+    /// once, and the normals carry it with every leaf's gradient beside its value.
+    pub pipeline_parts_ms: [f32; 4],
     /// **Everything else `build` does**, by subtraction rather than by a stopwatch of its own:
     /// the bind group layouts, the pipeline layouts, the bind groups and the skip grid's own
     /// buffer, which is `SKIP_GRID_MAX`³ cells whatever grid the frame will ask for.
@@ -1107,19 +1113,131 @@ pub struct RendererBytes {
     pub other: u64,
 }
 
+/// One entry point of `module` as a compute pipeline, made under error scopes of the calling
+/// thread's own: the pipeline, what the driver refused it with if it did, and the milliseconds
+/// it took. For a pipeline made off the thread that pushed the build's scopes, whose stack an
+/// error raised here would never reach.
+fn scoped_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    label: &str,
+    entry: &str,
+) -> (wgpu::ComputePipeline, Option<String>, f32) {
+    let started = std::time::Instant::now();
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        module,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let refused = pollster::block_on(validation.pop())
+        .or_else(|| pollster::block_on(memory.pop()))
+        .or_else(|| pollster::block_on(internal.pop()))
+        .map(|error| error.to_string());
+    (pipeline, refused, started.elapsed().as_secs_f32() * 1e3)
+}
+
+/// The two pipelines a still's reflections are traced by: the reflected march, and the normal of
+/// every pixel it hit, dispatched after it. Made together and used together; see
+/// [`StillParts::reflect`].
+#[derive(Clone)]
+pub(crate) struct ReflectPipelines {
+    march: wgpu::ComputePipeline,
+    normals: wgpu::ComputePipeline,
+}
+
+/// What making one of the still's lazy pipelines needs, owned so a worker can hold it.
+#[derive(Clone)]
+struct StillParts {
+    device: wgpu::Device,
+    module: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    size: crate::codegen::ShaderSize,
+}
+
+impl StillParts {
+    /// The still's occlusion and shadow; see [`Renderer::occlude_pipeline`].
+    fn occlude(&self) -> Option<wgpu::ComputePipeline> {
+        self.make("occlude", "occlude", "still occlusion", "occlusion or shadow")
+    }
+
+    /// The still's reflected march and the pipeline that reads its hits' normals; see
+    /// [`Renderer::reflect_pipeline`].
+    ///
+    /// **Side by side, and both or neither.** Each is an entry point of its own so that the
+    /// driver compiles them on two threads, as it does the draft's march and its normals. And the
+    /// march leaves in the reflections buffer what the normals' dispatch reads each normal by, in
+    /// the place the normal then goes: a march with nothing after it would hand the lighting pass
+    /// two distances to shade as a direction. So a refusal of either is a still without
+    /// reflections, which is what a refusal of the one pipeline was.
+    fn reflect(&self) -> Option<ReflectPipelines> {
+        let (march, normals) = std::thread::scope(|scope| {
+            let normals = scope
+                .spawn(|| self.make("reflect-normals", "reflect_normals", "reflected hits' normals", "reflections"));
+            let march = self.make("reflect", "reflect_march", "reflected march", "reflections");
+            (march, normals.join().ok().flatten())
+        });
+        Some(ReflectPipelines { march: march?, normals: normals? })
+    }
+
+    /// `entry` of the module, or `None` where the driver refuses it, said once with what the
+    /// viewport will do without it. Under error scopes, so a refusal is a picture without the pass
+    /// rather than a panic on whichever thread asked.
+    fn make(&self, label: &str, entry: &str, what: &str, without: &str) -> Option<wgpu::ComputePipeline> {
+        let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(label),
+            layout: Some(&self.layout),
+            module: &self.module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let refused = pollster::block_on(validation.pop())
+            .or_else(|| pollster::block_on(memory.pop()))
+            .or_else(|| pollster::block_on(internal.pop()));
+        match refused {
+            Some(error) => {
+                eprintln!(
+                    "the driver would not compile this part's {what} ({}) — the viewport will shade \
+                     it without {without}. Driver: {error}",
+                    self.size,
+                );
+                None
+            }
+            None => Some(pipeline),
+        }
+    }
+}
+
 /// A compiled program with its buffers, ready to render repeatedly.
 pub struct Renderer {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     pub(crate) pipeline: wgpu::ComputePipeline,
+    /// The normal of every pixel the march hit (`hit_normals`), dispatched after it wherever
+    /// what it marched is to be seen: see [`Renderer::record_march`].
+    normal_pipeline: wgpu::ComputePipeline,
     /// Fills the skip grid from the field. Same module, so kept and made with the march's.
     skip_pipeline: wgpu::ComputePipeline,
     /// The still tier's occlusion and shadow, made on the first still frame -- see
     /// [`Pipelines::occlude`].
     occlude_pipeline: std::sync::Arc<std::sync::OnceLock<Option<wgpu::ComputePipeline>>>,
-    /// The still tier's reflected march (item 54), made on the first still frame that asks for
-    /// one, for the reason `occlude` is lazy: it inlines the whole field again.
-    reflect_pipeline: std::sync::Arc<std::sync::OnceLock<Option<wgpu::ComputePipeline>>>,
+    /// The still tier's reflected march and its hits' normals (item 54), made on the first still
+    /// frame that asks for them, for the reason `occlude` is lazy: each inlines the whole field
+    /// again.
+    reflect_pipeline: std::sync::Arc<std::sync::OnceLock<Option<ReflectPipelines>>>,
+    /// Whether a worker has been sent to make the two above ([`Renderer::make_still_pipelines`]),
+    /// shared as they are, so a renderer rebuilt around them sends no second one.
+    still_worker: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Held so that pipeline can be made when it is first wanted.
     module: wgpu::ShaderModule,
     march_layout: wgpu::PipelineLayout,
@@ -1284,7 +1402,13 @@ struct Pipelines {
     /// whole point of keeping them.
     module_ms: f32,
     pipelines_ms: f32,
+    /// The march's, the normals', the skip grid's fill's and the tile cull's own times
+    /// (`BuildCost`).
+    parts_ms: [f32; 4],
     march: wgpu::ComputePipeline,
+    /// `hit_normals`: the normal of every pixel the march hit, dispatched straight after it. An
+    /// entry point of its own so the driver compiles it beside the march rather than into it.
+    normal: wgpu::ComputePipeline,
     skip: wgpu::ComputePipeline,
     /// `tile_cull`, or `None` where the program does not cull.
     ///
@@ -1306,9 +1430,11 @@ struct Pipelines {
     /// `OnceLock` rather than a `Cell`, because a renderer is handed out behind `&self` and must
     /// stay `Sync`.
     occlude: std::sync::Arc<std::sync::OnceLock<Option<wgpu::ComputePipeline>>>,
-    /// The still's reflected march (item 54), lazy for the reason `occlude` is: it inlines the
-    /// whole field again, and most frames never ask for it.
-    reflect: std::sync::Arc<std::sync::OnceLock<Option<wgpu::ComputePipeline>>>,
+    /// The still's reflected march and its hits' normals (item 54), lazy for the reason `occlude`
+    /// is: each inlines the whole field again, and most frames never ask for them.
+    reflect: std::sync::Arc<std::sync::OnceLock<Option<ReflectPipelines>>>,
+    /// Whether a worker is making the two above; see [`Renderer::make_still_pipelines`].
+    still_worker: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Kept so the still's pipeline can be made later: a module and a layout are cheap to hold
     /// and impossible to recover once dropped.
     module: wgpu::ShaderModule,
@@ -1325,11 +1451,14 @@ impl Pipelines {
         Pipelines {
             module_ms: 0.0,
             pipelines_ms: 0.0,
+            parts_ms: [0.0; 4],
             march: self.march.clone(),
+            normal: self.normal.clone(),
             skip: self.skip.clone(),
             cull: self.cull.clone(),
             occlude: self.occlude.clone(),
             reflect: self.reflect.clone(),
+            still_worker: self.still_worker.clone(),
             module: self.module.clone(),
             march_layout: self.march_layout.clone(),
             #[cfg(feature = "march-stats")]
@@ -1620,37 +1749,72 @@ impl Renderer {
     /// `OnceLock::get_or_init` runs the closure a single time.
     pub(crate) fn occlude_pipeline(&self, camera: &Camera) -> Option<&wgpu::ComputePipeline> {
         camera.occlusion?;
-        self.occlude_pipeline
-            .get_or_init(|| {
-                let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
-                let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-                let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-                let occlude =
-                    self.device
-                        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                            label: Some("occlude"),
-                            layout: Some(&self.march_layout),
-                            module: &self.module,
-                            entry_point: Some("occlude"),
-                            compilation_options: Default::default(),
-                            cache: None,
-                        });
-                let refused = pollster::block_on(validation.pop())
-                    .or_else(|| pollster::block_on(memory.pop()))
-                    .or_else(|| pollster::block_on(internal.pop()));
-                match refused {
-                    Some(error) => {
-                        eprintln!(
-                            "the driver would not compile this part's still occlusion ({}) — the \
-                             viewport will shade it without occlusion or shadow. Driver: {error}",
-                            self.size,
-                        );
-                        None
-                    }
-                    None => Some(occlude),
-                }
-            })
-            .as_ref()
+        self.occlude_pipeline.get_or_init(|| self.still_parts().occlude()).as_ref()
+    }
+
+    /// What making the still's two lazy pipelines needs, owned, so a worker can make them.
+    fn still_parts(&self) -> StillParts {
+        StillParts {
+            device: self.device.clone(),
+            module: self.module.clone(),
+            layout: self.march_layout.clone(),
+            size: self.size,
+        }
+    }
+
+    /// Whether a still frame for `camera` can be recorded without making a pipeline on the
+    /// calling thread: every pipeline it asks for is made, or was refused and will be left out.
+    /// Never waits.
+    pub fn still_pipelines_ready(&self, camera: &Camera) -> bool {
+        (camera.occlusion.is_none() || self.occlude_pipeline.get().is_some())
+            && (camera.reflections.is_none() || self.reflect_pipeline.get().is_some())
+    }
+
+    /// Sends a worker to make the pipelines a still frame for `camera` asks for, and answers its
+    /// handle -- or `None` where they are made already or a worker is on them.
+    ///
+    /// **So the first still does not stop the interface while the driver compiles.** Each is
+    /// nearly as large as the draft's march, carrying the whole field again, and made on the
+    /// first still frame they cost that frame the driver's whole compile: 9.1 s on the owner's
+    /// chrome sweep, which asks for both, after the draft's own 11.7 s had been paid off the
+    /// interface thread. The caller draws the draft until [`Self::still_pipelines_ready`], and the
+    /// handle is for joining before the device goes, as every compile worker is.
+    pub fn make_still_pipelines(&self, camera: &Camera) -> Option<std::thread::JoinHandle<()>> {
+        if self.still_pipelines_ready(camera) || self.still_worker.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return None;
+        }
+        let parts = self.still_parts();
+        let occlude = camera.occlusion.is_some().then(|| self.occlude_pipeline.clone());
+        let reflect = camera.reflections.is_some().then(|| self.reflect_pipeline.clone());
+        let flag = self.still_worker.clone();
+        let spawned = std::thread::Builder::new().name("still pipelines".to_string()).spawn(move || {
+            // **The two at once where both are asked for**: the driver compiles each on the
+            // thread that asks, and neither waits on the other -- on the chrome sweep the still
+            // settled 2.5 s sooner than with the two in turn. Joined here, so the handle the
+            // caller keeps covers both.
+            let beside = reflect.map(|cell| {
+                let parts = parts.clone();
+                std::thread::spawn(move || {
+                    cell.get_or_init(|| parts.reflect());
+                })
+            });
+            if let Some(cell) = occlude {
+                cell.get_or_init(|| parts.occlude());
+            }
+            if let Some(worker) = beside {
+                let _ = worker.join();
+            }
+            // Free to send another for a later still that asks for one this one did not.
+            flag.store(false, std::sync::atomic::Ordering::Release);
+        });
+        match spawned {
+            Ok(worker) => Some(worker),
+            Err(_) => {
+                // No thread to be had: the first still frame makes them, as it always did.
+                self.still_worker.store(false, std::sync::atomic::Ordering::Release);
+                None
+            }
+        }
     }
 
     /// Compiles the still's `occlude` entry cold, from this renderer's source with `surgery`
@@ -1663,6 +1827,12 @@ impl Renderer {
     /// time read off -- which is how `document_cost` lays a partial revolve's minutes at the outline
     /// walk's door (spec the round chamfer spec §4.4). The module is dropped on return.
     pub fn time_occlude_pipeline(&self, surgery: &dyn Fn(&str) -> String) -> (f64, f64) {
+        self.time_entry_pipeline("occlude", surgery)
+    }
+
+    /// The same measurement of any entry point of the module, by name. The still's reflected
+    /// march is made as lazily as `occlude` is, so [`Renderer::new`] has timed neither.
+    pub fn time_entry_pipeline(&self, entry: &str, surgery: &dyn Fn(&str) -> String) -> (f64, f64) {
         let source = surgery(&self.source);
         let ms = |since: std::time::Instant| since.elapsed().as_secs_f64() * 1000.0;
         let making = std::time::Instant::now();
@@ -1672,13 +1842,13 @@ impl Renderer {
         });
         let module_ms = ms(making);
         let compiling = std::time::Instant::now();
-        let _occlude = self
+        let _timed = self
             .device
             .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("occlude (timed)"),
+                label: Some("still entry (timed)"),
                 layout: Some(&self.march_layout),
                 module: &module,
-                entry_point: Some("occlude"),
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
                 cache: None,
             });
@@ -1709,6 +1879,13 @@ impl Renderer {
         pass.set_bind_group(0, groups[0], &[]);
         pass.set_bind_group(1, groups[1], &[]);
         pass.dispatch_workgroups(width.div_ceil(8), rows.div_ceil(8), 1);
+        // The hits' normals, over the same pixels and before anything reads one: the march
+        // leaves each hit's depth and where its normal is read, and this writes the normal over
+        // them (`hit_normals`). The occlusion and the reflected march below both start from it.
+        pass.set_pipeline(&self.normal_pipeline);
+        pass.set_bind_group(0, groups[0], &[]);
+        pass.set_bind_group(1, groups[1], &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), rows.div_ceil(8), 1);
         if let Some(occlude) = self.occlude_pipeline(camera) {
             let (across, down) = occlusion_workgroups(width, rows, measured);
             pass.set_pipeline(occlude);
@@ -1725,47 +1902,25 @@ impl Renderer {
         // pixel of the band, as the primary march was dispatched. Nothing at all when the frame
         // does not ask, which is every draft and every still of a matte part.
         if let Some(reflect) = self.reflect_pipeline(camera) {
-            pass.set_pipeline(reflect);
+            pass.set_pipeline(&reflect.march);
+            pass.set_bind_group(0, groups[0], &[]);
+            pass.set_bind_group(1, groups[1], &[]);
+            pass.dispatch_workgroups(width.div_ceil(8), rows.div_ceil(8), 1);
+            // And the reflected hits' normals, over what that left (`reflect_normals`), as the
+            // primary hits' followed the primary march.
+            pass.set_pipeline(&reflect.normals);
             pass.set_bind_group(0, groups[0], &[]);
             pass.set_bind_group(1, groups[1], &[]);
             pass.dispatch_workgroups(width.div_ceil(8), rows.div_ceil(8), 1);
         }
     }
 
-    /// The reflected march's pipeline, made on the first frame that asks for one -- `None` where
-    /// the frame does not, or where the driver refused it, in which case the frame is drawn
-    /// without reflections and says so once.
-    pub(crate) fn reflect_pipeline(&self, camera: &Camera) -> Option<&wgpu::ComputePipeline> {
+    /// The reflected march's pipelines, made on the first frame that asks for them -- `None`
+    /// where the frame does not, or where the driver refused either, in which case the frame is
+    /// drawn without reflections and says so once.
+    pub(crate) fn reflect_pipeline(&self, camera: &Camera) -> Option<&ReflectPipelines> {
         camera.reflections?;
-        self.reflect_pipeline
-            .get_or_init(|| {
-                let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
-                let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-                let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-                let reflect = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("reflect"),
-                    layout: Some(&self.march_layout),
-                    module: &self.module,
-                    entry_point: Some("reflect_march"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                });
-                let refused = pollster::block_on(validation.pop())
-                    .or_else(|| pollster::block_on(memory.pop()))
-                    .or_else(|| pollster::block_on(internal.pop()));
-                match refused {
-                    Some(error) => {
-                        eprintln!(
-                            "the driver would not compile this part's reflected march ({}) — the \
-                             viewport will shade it without reflections. Driver: {error}",
-                            self.size,
-                        );
-                        None
-                    }
-                    None => Some(reflect),
-                }
-            })
-            .as_ref()
+        self.reflect_pipeline.get_or_init(|| self.still_parts().reflect()).as_ref()
     }
 
     fn pipelines(&self) -> Pipelines {
@@ -1773,13 +1928,16 @@ impl Renderer {
             // Kept, not made: the whole reason a rebuild whose source has not changed is cheap.
             module_ms: 0.0,
             pipelines_ms: 0.0,
+            parts_ms: [0.0; 4],
             march: self.pipeline.clone(),
+            normal: self.normal_pipeline.clone(),
             skip: self.skip_pipeline.clone(),
             cull: self.cull_pipeline.clone(),
             // Shared, so a rebuild that keeps the pipelines keeps a still that was already made
             // rather than paying for it again on the next still frame.
             occlude: self.occlude_pipeline.clone(),
             reflect: self.reflect_pipeline.clone(),
+            still_worker: self.still_worker.clone(),
             module: self.module.clone(),
             march_layout: self.march_layout.clone(),
             #[cfg(feature = "march-stats")]
@@ -2222,13 +2380,39 @@ impl Renderer {
         });
         let module_ms = ms(compiling);
         let shaping = std::time::Instant::now();
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("march"),
-            layout: Some(&pipeline_layout),
-            module: &module,
-            entry_point: Some("march"),
-            compilation_options: Default::default(),
-            cache: None,
+        // **The march, the hits' normals and the two fills are compiled side by side.** The
+        // driver compiles a pipeline on the thread that asks for it and none of these waits on
+        // another, so made in turn their times were simply added: 0.6 s of the skip grid's fill,
+        // which carries the composition once, behind 2.2 s of a march that carried the normals
+        // too, on the owner's sweep document (2026-11-26). An error scope's stack is its thread's,
+        // so each thread but this one pushes its own three and hands back what they caught
+        // (`scoped_pipeline`).
+        let culls = program.cull_base.is_some();
+        let (pipeline, march_ms, (normal, normal_refused, normal_ms), (skip, skip_refused, skip_ms), culled) = std::thread::scope(|threads| {
+            let normals = threads
+                .spawn(|| scoped_pipeline(&device, &pipeline_layout, &module, "hit-normals", "hit_normals"));
+            let fills = threads.spawn(|| {
+                let skip = scoped_pipeline(&device, &skip_pipeline_layout, &module, "skip-build", "skip_build");
+                // **The same layout the skip grid's own fill uses**, because the mask is part of
+                // the same buffer: the cull writes it through `skip_out`, at binding 2.
+                let cull = culls
+                    .then(|| scoped_pipeline(&device, &skip_pipeline_layout, &module, "tile-cull", "tile_cull"));
+                (skip, cull)
+            });
+            let marching = std::time::Instant::now();
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("march"),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some("march"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let march_ms = ms(marching);
+            // A panic there is a panic here: nothing in either is expected to, under its scopes.
+            let normal = normals.join().expect("the normals' compile");
+            let (skip, cull) = fills.join().expect("the fills' compile");
+            (pipeline, march_ms, normal, skip, cull)
         });
         // The counting march: the same two groups, and a third of its own for the two buffers
         // it writes, so nothing the frame's pipeline binds has changed.
@@ -2271,46 +2455,35 @@ impl Renderer {
             };
             (make("march_stats"), make("grid_eval"))
         };
-            let skip = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("skip-build"),
-                layout: Some(&skip_pipeline_layout),
-                module: &module,
-                entry_point: Some("skip_build"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
-            // **The same layout the skip grid's own fill uses**, because the mask is part of the
-            // same buffer: the cull writes it through `skip_out`, at binding 2.
-            let cull = program.cull_base.map(|_| {
-                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("tile-cull"),
-                    layout: Some(&skip_pipeline_layout),
-                    module: &module,
-                    entry_point: Some("tile_cull"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
-            });
+            let (cull, cull_refused, cull_ms) = match culled {
+                Some((cull, refused, took)) => (Some(cull), refused, took),
+                None => (None, None, 0.0),
+            };
             let pipelines_ms = ms(shaping);
             // Innermost first. Each pop takes effect immediately, so the pipelines above are
-            // already out of every scope by the time these resolve.
+            // already out of every scope by the time these resolve. This thread's are the
+            // module's and the march's; the fills' thread answered for its own.
             let refused = pollster::block_on(validation.pop())
                 .or_else(|| pollster::block_on(out_of_memory.pop()))
-                .or_else(|| pollster::block_on(internal.pop()));
-            if let Some(error) = refused {
-                return Err(RenderError::ShaderRefused {
-                    size: program.size,
-                    detail: error.to_string(),
-                });
+                .or_else(|| pollster::block_on(internal.pop()))
+                .map(|error| error.to_string())
+                .or(normal_refused)
+                .or(skip_refused)
+                .or(cull_refused);
+            if let Some(detail) = refused {
+                return Err(RenderError::ShaderRefused { size: program.size, detail });
             }
             Ok(Pipelines {
                 module_ms,
                 pipelines_ms,
+                parts_ms: [march_ms, normal_ms, skip_ms, cull_ms],
                 march: pipeline,
+                normal,
                 skip,
                 cull,
                 occlude: std::sync::Arc::new(std::sync::OnceLock::new()),
                 reflect: std::sync::Arc::new(std::sync::OnceLock::new()),
+                still_worker: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 module,
                 march_layout: pipeline_layout,
                 #[cfg(feature = "march-stats")]
@@ -2353,9 +2526,11 @@ impl Renderer {
             queue,
             size: program.size,
             pipeline: pipelines.march,
+            normal_pipeline: pipelines.normal,
             skip_pipeline: pipelines.skip,
             occlude_pipeline: pipelines.occlude,
             reflect_pipeline: pipelines.reflect,
+            still_worker: pipelines.still_worker,
             module: pipelines.module,
             march_layout: pipelines.march_layout,
             skip_grid,
@@ -2380,6 +2555,7 @@ impl Renderer {
                 buffers_ms,
                 module_ms: pipelines.module_ms,
                 pipelines_ms: pipelines.pipelines_ms,
+                pipeline_parts_ms: pipelines.parts_ms,
                 // Never below nought: the four are taken on one clock and the whole on the
                 // same one, but a subtraction of floats has no obligation to be kind.
                 rest_ms: (ms(began)

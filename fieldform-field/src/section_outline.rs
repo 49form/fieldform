@@ -28,7 +28,9 @@ pub const OUTLINE_CELLS: u32 = 256;
 /// A plane to cut with: a point on it and its normal.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CutPlane {
+    /// A point the plane passes through.
     pub origin: Point3<f64>,
+    /// The way the plane faces. Need not be unit; a normal of no length cuts nothing.
     pub normal: Vector3<f64>,
 }
 

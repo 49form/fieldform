@@ -157,8 +157,8 @@ pub fn run() -> Result<u32, RenderError> {
             // **A still is not a draft** -- the gate the draft-tier split needs and nothing had.
             //
             // The still's occlusion and shadow are a pipeline of their own
-            // (`Renderer::occlude_pipeline`): the draft's march does not mention `occlusion` or
-            // `shadow` so the driver need not compile them, and the still dispatches `occlude` after
+            // (`Renderer::occlude_pipeline`): the draft's march does not mention `open_and_lit`,
+            // so the driver need not compile it, and the still dispatches `occlude` after
             // it. If that dispatch were ever left out of a still, the picture would simply lose its
             // ambient term and its shadow -- which reads as a *lighting* change, not as a broken
             // march, and no existing check would have said a word. So: the occlusion has to move

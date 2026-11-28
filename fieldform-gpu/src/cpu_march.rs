@@ -273,7 +273,13 @@ pub struct Outcome {
     pub unvouched: Vec<(f32, f32, f32, f32)>,
 }
 
-/// `trace_primary`'s loop, line for line, in `f32`. `log` prints every step.
+/// `trace_primary`'s loop, reading for reading, in `f32`. `log` prints every step.
+///
+/// **The same readings in the same order, and not the same shape.** The shader takes the look
+/// past a candidate and the hit's own reading as states of its loop, so that it reads the field at
+/// one place and compiles one copy of the composition; this takes the look where the candidate is
+/// judged, as the shader once did. What the two share is every reading, every number and every
+/// decision, which is what the gate compares.
 pub fn march(arm: &Arm, origin: V3, dir: V3, start: f32, far: f32, epsilon: f32, budget: u32, log: bool) -> Outcome {
     let mut t = start;
     let mut hit = false;
@@ -655,11 +661,97 @@ mod tests {
         );
         assert!(!crate::codegen::PRELUDE.contains("LIST_REACH * span.margin"), "and not to four margins of its own");
         // The confirmed flip keeps the ray's last step: between it and its `continue` nothing
-        // resets where the ray came from.
+        // resets where the ray came from. It is the first of the two in the text, since the look's
+        // judgement stands above the step's in the loop, and it is found as the one a look's
+        // `beyond` leads to rather than by its place.
         let flip = "if HAS_OUTLINES && camera.jitter.z > 0.5 && !exact_reads {";
-        let second = MARCH.match_indices(flip).nth(1).map(|(i, _)| i).expect("the confirmed flip");
-        let body = &MARCH[second..second + MARCH[second..].find("continue;").expect("its continue")];
+        let judged = MARCH.find("if beyond < 0.0 || beyond < d {").expect("the confirmation");
+        let confirmed = judged + MARCH[judged..].find(flip).expect("the confirmed flip");
+        assert_eq!(MARCH.match_indices(flip).next().map(|(i, _)| i), Some(confirmed), "the confirmed flip is the first");
+        let body = &MARCH[confirmed..confirmed + MARCH[confirmed..].find("continue;").expect("its continue")];
         assert!(!body.contains("came_by") && !body.contains("came_from"), "the confirmed flip keeps the ray's step: {body}");
+        // **And the loop reads the field at one place.** The look past a candidate and the hit's
+        // own reading are states of the loop, read by its one reading; a second call of the field
+        // in the march is a second copy of the whole composition in the compiled entry point.
+        let from = MARCH.find("fn march_ray(").expect("the loop");
+        let to = from + MARCH[from..].find("\nfn ").expect("the function after it");
+        let march_ray = &MARCH[from..to];
+        assert_eq!(march_ray.matches("field_here(").count(), 1, "one reading in the loop");
+        assert_eq!(march_ray.matches("scene(").count(), 0, "and none through `scene`");
+        assert_eq!(march_ray.matches("field(").count(), 0, "nor of the field bare");
+        let entry = MARCH.find("fn trace_primary(").expect("the primary ray");
+        let after = entry + MARCH[entry..].find("\n@compute").expect("the entry point after it");
+        assert_eq!(MARCH[entry..after].matches("field(").count(), 0, "the primary ray reads its hit from the march");
+        // **And the hit's normal is another entry point's**, so the march's own carries the
+        // composition once: `hit_normals`, dispatched after it, reads the normal from what the
+        // march left, with the switch and the tile's mask the march read by.
+        assert_eq!(MARCH[entry..after].matches("hit_normal(").count(), 0, "the primary ray leaves its normal to its own dispatch");
+        assert_eq!(MARCH[entry..after].matches("field_normal(").count(), 0, "and never reads the normal pass");
+        let normals = MARCH.find("fn hit_normals(").expect("the normals' entry point");
+        // A brace at the start of a line is the function's own: every brace inside it is indented.
+        let normals_end = normals + MARCH[normals..].find("\n}").expect("it ends");
+        let normals = &MARCH[normals..normals_end];
+        for (line, what) in [
+            ("let t_normal = found.x;", "where the normal is read, as the march left it"),
+            ("let here = found.y;", "what the field read at the hit, as the march left it"),
+            ("exact_reads = found.z > 0.5;", "the outline's switch, as the march left it"),
+            ("load_tile_mask(pixel);", "the tile's mask, as the march loaded it"),
+            ("let normal = hit_normal(p, origin + dir * t_normal, cut, here);", "the one normal a hit has"),
+            ("output[index] = vec4<f32>(normal, t);", "written where every reader looks for it"),
+        ] {
+            assert!(normals.contains(line), "{what}: {line}");
+        }
+        for (line, what) in [
+            ("let raw = field_here(q, !landed);", "the one reading, whole for the hit's own"),
+            ("look = confirm_distance(d, came_from, came_by, epsilon);", "a candidate is looked past by the next reading"),
+            (
+                "output[index] = vec4<f32>(t_normal, marched.here, select(0.0, 1.0, exact_reads), t);",
+                "what the march leaves a hit's normal to be read by",
+            ),
+            (
+                "reflections[index] = vec4<f32>(marched.t_normal, marched.here, select(0.0, 1.0, exact_reads), marched.t);",
+                "what the reflected march leaves a hit's normal to be read by",
+            ),
+            ("owners[index] = marched.owner;", "and a hit's owner is the march's"),
+        ] {
+            assert!(MARCH.contains(line), "{what}: {line}");
+        }
+        // **And a reflected hit's normal is another entry point's too**, for the reason the primary
+        // hit's is: `reflect_normals`, dispatched after the reflected march, which then carries the
+        // composition once.
+        let reflected = MARCH.find("fn reflect_march(").expect("the reflected march");
+        let reflected_end = reflected + MARCH[reflected..].find("\n}").expect("it ends");
+        for call in ["hit_normal(", "field_normal("] {
+            assert_eq!(MARCH[reflected..reflected_end].matches(call).count(), 0, "the reflected march reads no normal: {call}");
+        }
+        let normals = MARCH.find("fn reflect_normals(").expect("the reflected normals' entry point");
+        let normals_end = normals + MARCH[normals..].find("\n}").expect("it ends");
+        let normals = &MARCH[normals..normals_end];
+        for (line, what) in [
+            ("let dir = reflected_direction(camera, pixel, n, -ray.dir);", "the direction, as the march found it"),
+            ("let origin = reflect_origin(camera, p, n);", "the origin, as the march found it"),
+            ("let t_normal = left.x;", "where the normal is read, as the march left it"),
+            ("let here = left.y;", "what the field read at the hit, as the march left it"),
+            ("exact_reads = left.z > 0.5;", "the outline's switch, as the march left it"),
+            ("let normal = hit_normal(q, origin + dir * t_normal, cut, here);", "the one normal a reflected hit has"),
+            ("reflections[index] = vec4<f32>(normal, t);", "written where the lighting pass looks for it"),
+        ] {
+            assert!(normals.contains(line), "{what}: {line}");
+        }
+        assert!(!normals.contains("load_tile_mask("), "and no tile's mask, since the reflected march loads none");
+        // **And the still's occlusion and shadow read the scene at one place between them**: one
+        // loop whose first turns are the occlusion's samples and the rest the shadow's steps. As
+        // two functions they were two copies of the whole composition in `occlude`.
+        let from = MARCH.find("fn open_and_lit(").expect("the still's one loop");
+        let to = from + MARCH[from..].find("\n}").expect("it ends");
+        assert_eq!(MARCH[from..to].matches("scene(").count(), 1, "one reading for the occlusion and the shadow");
+        let entry = MARCH.find("fn occlude(").expect("the still's entry point");
+        let end = entry + MARCH[entry..].find("\n}").expect("it ends");
+        let occlude = &MARCH[entry..end];
+        assert_eq!(occlude.matches("open_and_lit(").count(), 1, "read once a pixel");
+        for call in ["scene(", "field_here(", "field(", "field_normal("] {
+            assert_eq!(occlude.matches(call).count(), 0, "the entry point reads the field nowhere else: {call}");
+        }
     }
 
     /// **A still's ray settles onto a face its outline reads as its bake does, as a draft's

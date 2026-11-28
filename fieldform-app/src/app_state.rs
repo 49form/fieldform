@@ -285,9 +285,12 @@ pub(crate) struct CurveState {
     pub(crate) edit_before: Option<(CurveId, Vec<Point3<f64>>)>,
     /// The same, for the weights: which points, and what they pulled with before the drag.
     pub(crate) weight_edit_before: Option<(CurveId, Vec<usize>, Vec<f64>)>,
-    /// Curves in the document, tessellated once for drawing. Rebuilt on import, not per
-    /// frame — a 0.05 mm polyline of a long spline is thousands of points.
+    /// Curves in the document, tessellated once for drawing. Rebuilt when a curve changes, not
+    /// per frame.
     pub(crate) display: Vec<(CurveId, Vec<Point3<f32>>)>,
+    /// Each curve as it was when its drawing was last walked, and that drawing: what lets a
+    /// change to one curve walk one curve.
+    pub(crate) display_walked: std::collections::HashMap<CurveId, (fieldform_scene::Curve, Vec<Point3<f32>>)>,
     /// Moves every time [`Self::rebuild_curve_display`] runs, which is every time a curve
     /// changes; what the profile rows are cached against. Not the document's `revision`, which
     /// moves on every edit of anything and would re-walk the loops on each frame of a slider

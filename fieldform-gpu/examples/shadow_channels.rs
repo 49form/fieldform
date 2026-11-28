@@ -3,10 +3,11 @@
 //! A still's occlusion and shadow, each written out as a picture of its own, from a document.
 //!
 //! The lighting pass multiplies three things a person sees as one: the material under the
-//! lights, how open the surface is (`occlusion` in `march.wgsl`), and how much of the key light
-//! reaches it (`shadow`). When a shaded still looks wrong near a join, this says which of the
-//! three it is: `<stem>-shaded.png` is the still, `<stem>-open.png` the occlusion alone and
-//! `<stem>-shadow.png` the shadow alone, grey from black (closed, or shadowed) to white.
+//! lights, how open the surface is, and how much of the key light reaches it (the two readings
+//! of `open_and_lit` in `march.wgsl`). When a shaded still looks wrong near a join, this says
+//! which of the three it is: `<stem>-shaded.png` is the still, `<stem>-open.png` the occlusion
+//! alone and `<stem>-shadow.png` the shadow alone, grey from black (closed, or shadowed) to
+//! white.
 //!
 //! `cargo run --release -p fieldform-gpu --example shadow_channels -- <doc.fform> <stem> [<node>...]`
 //! draws the part's bodies (or only the nodes named, in hex). `VIEW=x,y,z` is the direction from

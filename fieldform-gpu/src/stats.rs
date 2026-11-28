@@ -21,12 +21,16 @@ pub(crate) const EXITS: [&str; 4] = [
 /// One captured frame: for every pixel, how many passes of the primary march's loop its ray
 /// made and why it stopped.
 pub struct MarchCapture {
+    /// The frame's width, in pixels.
     pub width: u32,
+    /// Its height, in pixels. Each list below holds one entry a pixel, row by row.
     pub height: u32,
     /// The step budget the frame was traced with — 512 for a field that reports true distance,
     /// more where a divided field bought itself steps (`traced/mod.rs`, `STEP_BUDGET`).
     pub cap: u32,
+    /// How many passes of the march's loop each pixel's ray made.
     pub steps: Vec<u32>,
+    /// Why each pixel's ray stopped: which of the shader's four reasons, by its number.
     pub exits: Vec<u32>,
     /// Calls of a pattern's sub-field along each ray's counted readings.
     pub calls: Vec<u32>,

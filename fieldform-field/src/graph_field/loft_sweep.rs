@@ -63,6 +63,10 @@ pub struct LoftParts {
     pub sections: Vec<Vec<Point3<f64>>>,
     /// The centerline's polyline in world millimetres, named or derived.
     pub spine: Vec<Point3<f64>>,
+    /// Which of the centerline's points are its curve's own corners, in step with `spine`: the
+    /// loft reads its sections from a cubic through the others ([`crate::Spine::is_corner`]). A
+    /// derived centerline is a cubic and has none.
+    pub spine_corners: Vec<bool>,
     /// The first section's own `+u` axis, a unit vector in world space, which seeds the frame;
     /// `+X` where that section has no plane.
     pub seed: Vector3<f64>,
@@ -231,25 +235,29 @@ pub fn loft_parts(
         }),
         _ => None,
     };
-    let (path, derived) = match spine {
+    let (path, spine_corners, derived) = match spine {
         Some(id) => {
             let curve = document.curves.get(&id).ok_or(CompileError::MissingCurve(id))?;
-            (crate::Spine::of_curve(curve, tolerance_mm).points().to_vec(), false)
+            let walk = crate::Spine::of_curve(curve, tolerance_mm);
+            let corners = (0..walk.points().len()).map(|i| walk.is_corner(i)).collect();
+            (walk.points().to_vec(), corners, false)
         }
-        // **Sampled finely enough that its own facets are not what the solid shows**: a cubic
-        // at 128 segments turns under a degree per joint for any loft a person draws.
-        None => (
-            crate::derived_centerline(&walked, 128)
-                .ok_or(CompileError::BadLoft(crate::LoftError::SpineHasNoLength))?,
-            true,
-        ),
+        // A cubic at 128 segments turns under a degree a joint for any loft a person draws, and
+        // the loft reads its sections from the cubic through those joints besides, so its facets
+        // are not what the solid shows.
+        None => {
+            let path = crate::derived_centerline(&walked, 128)
+                .ok_or(CompileError::BadLoft(crate::LoftError::SpineHasNoLength))?;
+            let corners = vec![false; path.len()];
+            (path, corners, true)
+        }
     };
     let seed = walked
         .first()
         .and_then(|first| crate::plane_of(first))
         .map(|(_, normal)| rotation_from_z(normal) * Vector3::x())
         .unwrap_or_else(Vector3::x);
-    let parts = LoftParts { sections: walked, spine: path, seed, derived, wall };
+    let parts = LoftParts { sections: walked, spine: path, spine_corners, seed, derived, wall };
     if let Ok(mut kept) = WALKED.lock() {
         kept.insert(0, (key, parts.clone()));
         kept.truncate(8);
@@ -374,7 +382,7 @@ pub(crate) fn build_loft(
     let built = std::sync::Arc::new(
         crate::Lofted::walled(
             &parts.sections,
-            crate::Spine::new(parts.spine.clone()),
+            crate::Spine::with_corners(parts.spine.clone(), parts.spine_corners.clone()),
             parts.seed,
             match smooth {
                 fieldform_scene::LoftSmooth::G0 => crate::Smooth::Linear,

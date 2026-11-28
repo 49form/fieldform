@@ -4,6 +4,18 @@
 
 use crate::*;
 
+/// The most a drawn curve turns at a joint of its polyline, in degrees.
+///
+/// The overlay was walked to 0.05 mm of the curve, which says where the line is and nothing of
+/// its corners: on a 50 mm arc that is a joint every 4.5 mm turning five degrees. Reported
+/// 2026-11-27 as "the curves also look tessellated". A degree is what a profile is walked at
+/// for its solid, so the line drawn and the solid built on it turn alike.
+const CURVE_DISPLAY_TURN_DEGREES: f64 = 1.0;
+
+/// Where walking a drawn curve to that angle stops, in millimetres from the curve: a curve with
+/// a real corner never meets the angle there, and this is what ends the halving.
+const CURVE_DISPLAY_FLOOR_MM: f64 = 1e-3;
+
 impl App {
     /// What the camera is looking at, for the clip planes and the marcher's reach.
     ///
@@ -182,8 +194,9 @@ impl App {
 
     /// Re-tessellates every curve for drawing.
     ///
-    /// 0.05 mm is far finer than a screen pixel at any sane framing, so the drawn curve is
-    /// smooth rather than faceted, and this runs on import rather than per frame.
+    /// **Walked by angle, not by distance from the curve** ([`CURVE_DISPLAY_TURN_DEGREES`]): a
+    /// curve within 0.05 mm of its polyline is "far finer than a screen pixel" and still turns
+    /// five degrees a joint on a 50 mm arc, which zoomed to a profile reads as a polyline.
     pub(crate) fn rebuild_curve_display(&mut self) {
         let started = std::time::Instant::now();
         // Every path that changes a curve comes through here, which is what makes this the
@@ -191,19 +204,33 @@ impl App {
         self.curve_ui.revision = self.curve_ui.revision.wrapping_add(1);
         // And the overlay's readings, for the same reason: a sweep's extent is its curve's.
         self.document_moved();
+        // **A curve is walked again only when it has changed.** Walking to an angle is several
+        // walks to a distance, and this runs on every frame of a drag: one curve dragged is one
+        // curve walked, the rest taken as they were.
+        let mut walked = std::mem::take(&mut self.curve_ui.display_walked);
+        walked.retain(|id, _| self.doc.curves.contains_key(id));
         self.curve_ui.display = self
             .doc
             .curves
             .values()
             .map(|c| {
-                let points = c
-                    .tessellate(0.05)
-                    .into_iter()
-                    .map(|p| Point3::new(p.x as f32, p.y as f32, p.z as f32))
-                    .collect();
+                let kept = walked.get(&c.id).filter(|(as_walked, _)| as_walked == c);
+                let points = match kept {
+                    Some((_, points)) => points.clone(),
+                    None => {
+                        let points: Vec<Point3<f32>> = c
+                            .tessellate_to_angle(CURVE_DISPLAY_TURN_DEGREES, CURVE_DISPLAY_FLOOR_MM)
+                            .into_iter()
+                            .map(|p| Point3::new(p.x as f32, p.y as f32, p.z as f32))
+                            .collect();
+                        walked.insert(c.id, (c.clone(), points.clone()));
+                        points
+                    }
+                };
                 (c.id, points)
             })
             .collect();
+        self.curve_ui.display_walked = walked;
         // HashMap order is arbitrary; sort so the curve list in the UI does not reshuffle
         // between frames.
         self.curve_ui.display.sort_by_key(|(id, _)| id.raw());

@@ -66,7 +66,9 @@ pub enum FootPlace {
 /// The nearest point on a patch to a query.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Foot {
+    /// The foot's parameter along `u`, in `[0, 1]`.
     pub u: f64,
+    /// The foot's parameter along `v`, in `[0, 1]`.
     pub v: f64,
     /// The patch's position and derivatives at the foot, analytic.
     pub at: PatchPoint,
@@ -77,6 +79,7 @@ pub struct Foot {
     /// 10¹⁰ wherever the search finished; lower where it stopped at its budget or at its depth
     /// limit with a piece it could not prove, by as much as it could not rule out.
     pub lower: f64,
+    /// Whether the foot is inside the patch, on an edge or on a corner.
     pub place: FootPlace,
 }
 
@@ -599,12 +602,14 @@ pub fn behind(s: f64, thickness: f64) -> f64 {
 /// which is what the offset of an edge is.
 #[derive(Clone, Debug)]
 pub struct CentredSheet {
+    /// The patch the sheet is centred on.
     pub patch: Patch,
     /// The whole thickness, in millimetres.
     pub thickness: f64,
 }
 
 impl CentredSheet {
+    /// A sheet of `thickness` about `patch`. A thickness below nought is taken as nought.
     pub fn new(patch: Patch, thickness: f64) -> Self {
         Self { patch, thickness: thickness.max(0.0) }
     }
@@ -690,12 +695,14 @@ impl ScalarField for CentredSheet {
 /// and the clearance never read long.
 #[derive(Clone, Debug)]
 pub struct OneSidedSheet {
+    /// The patch that is the sheet's front face.
     pub patch: Patch,
     /// The whole thickness, in millimetres, behind the side the patch's normal `S_u × S_v` faces.
     pub thickness: f64,
 }
 
 impl OneSidedSheet {
+    /// A sheet of `thickness` behind `patch`. A thickness below nought is taken as nought.
     pub fn new(patch: Patch, thickness: f64) -> Self {
         Self { patch, thickness: thickness.max(0.0) }
     }

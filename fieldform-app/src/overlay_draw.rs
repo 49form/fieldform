@@ -92,19 +92,34 @@ pub(crate) fn draw_curves(
         } else {
             egui::Stroke::new(1.5_f32, CURVE_COLOR)
         };
-        // Segments are drawn independently so a point behind the camera breaks the line
-        // instead of projecting to a wild coordinate and streaking across the viewport.
+        // **One line a run, not a segment a joint.** Drawn piece by piece each joint is two
+        // butted ends, which shows as a notch on the outside of every turn however fine the
+        // walk. A point behind the camera still breaks the line, instead of projecting to a wild
+        // coordinate and streaking across the viewport: the run ends there and the next begins
+        // at the next point in front.
+        let mut run: Vec<egui::Pos2> = Vec::with_capacity(points.len());
         let mut previous: Option<egui::Pos2> = None;
         for p in points {
             let current = camera.project_to_screen(aspect, rect, *p);
-            if let (Some(a), Some(b)) = (previous, current) {
-                if dashed {
+            if dashed {
+                if let (Some(a), Some(b)) = (previous, current) {
                     dashed_line(painter, a, b, stroke);
-                } else {
-                    painter.line_segment([a, b], stroke);
+                }
+            } else {
+                match current {
+                    Some(at) => run.push(at),
+                    None => {
+                        if run.len() > 1 {
+                            painter.add(egui::Shape::line(std::mem::take(&mut run), stroke));
+                        }
+                        run.clear();
+                    }
                 }
             }
             previous = current;
+        }
+        if run.len() > 1 {
+            painter.add(egui::Shape::line(run, stroke));
         }
     }
 }

@@ -349,10 +349,13 @@ fn skip_build(@builtin(global_invocation_id) gid: vec3<u32>) {
 // `field`, told which copies of a pattern the cell `p` is in has ruled out. Every reading the
 // march takes goes through here, and none of them leaves `mask_off` set behind it: the mask
 // belongs to one point, and the next caller of `field` may be asking about another.
-fn field_here(p: vec3<f32>) -> f32 {
+//
+// `masked` is false for the one reading that is not on the way to a surface but of the hit
+// itself (`march_ray`'s landing), which is read whole.
+fn field_here(p: vec3<f32>, masked: bool) -> f32 {
     mask_off = 0u;
     ops_off = 0u;
-    if skip_grid[5] != 0u && skip_grid[6] != 0u {
+    if masked && skip_grid[5] != 0u && skip_grid[6] != 0u {
         let n = skip_f(3u);
         let g = (p - vec3<f32>(skip_f(0u), skip_f(1u), skip_f(2u))) / skip_f(4u);
         if all(g >= vec3<f32>(0.0)) && all(g < vec3<f32>(n)) {
@@ -754,13 +757,27 @@ fn section_normal(p: vec3<f32>) -> vec3<f32> {
 // that marches — the primary ray, the occlusion samples, the shadow — asks this, so the cut
 // face occludes and shadows like the solid face it stands in for.
 fn scene(p: vec3<f32>) -> f32 {
-    return max(field_here(p), section_distance(p));
+    return max(field_here(p, true), section_distance(p));
 }
 
-// How open the surface is at `p`: five samples stepping out along the normal, each asking how
-// much nearer the field is than the step itself. On an unobstructed face the field reads
-// exactly the step and nothing accumulates; in a crease it reads less, by more the closer the
-// other wall is.
+// How many samples the occlusion takes along the normal, and how many steps the shadow may take
+// toward the light. Named because the one loop below counts both.
+const OCCLUSION_SAMPLES: u32 = 5u;
+const SHADOW_STEPS: u32 = 48u;
+
+// **The still's two readings about a hit, taken by one loop**: how open the surface is at `p`,
+// and how much of the key light reaches it. `x` is the first and `y` the second.
+//
+// One loop because the driver writes the whole composition out at every place the field is read,
+// and as two functions -- `occlusion` and `shadow`, each with a loop of its own -- these were two
+// places: `occlude` carried the composition twice. The first `OCCLUSION_SAMPLES` turns are the
+// occlusion's samples and the rest the shadow's steps; each turn reads `scene` once, at its own
+// half's place, and does with the reading what its own half always did. Neither half reads
+// anything of the other's, so the numbers are the ones the two loops gave.
+//
+// **How open**: five samples stepping out along the normal, each asking how much nearer the field
+// is than the step itself. On an unobstructed face the field reads exactly the step and nothing
+// accumulates; in a crease it reads less, by more the closer the other wall is.
 //
 // The classic estimate, and an estimate is all it is — but a cheap one, five field
 // evaluations against the hundred or so the primary march spent, and the thing that makes a
@@ -768,46 +785,42 @@ fn scene(p: vec3<f32>) -> f32 {
 // `seam` is what a reading along this pixel's normal falls short by at a fillet -- `1/cos(θ/2)`
 // of the seam's angle, one on a plain face -- which the march left beside the pixel from the
 // blend's own normal. See `seam_scale` in the prelude: without it every fillet is a trench.
-fn occlusion(p: vec3<f32>, n: vec3<f32>, radius: f32, seam: f32) -> f32 {
-    // A divided field reads short everywhere, and this function reads short as "material is
+//
+// **How lit**: a march toward the light keeping the smallest ratio of clearance to distance
+// travelled, which is the width of the penumbra a cone of that angle would see. Its correctness
+// rests on the same never-overestimate contract the primary march does — a field that read long
+// here would let light through solid material.
+//
+// It starts a little off the surface along the normal. On the surface the field reads zero and
+// every ratio would be zero, shadowing everything by itself.
+fn open_and_lit(
+    p: vec3<f32>,
+    n: vec3<f32>,
+    radius: f32,
+    seam: f32,
+    light: vec3<f32>,
+    reach: f32,
+    softness: f32,
+) -> vec2<f32> {
+    // A divided field reads short everywhere, and the occlusion reads short as "material is
     // close" -- so without putting the divisor back a driven morph occludes itself to black.
     // See `Camera::value_scale`.
-    let scale = max(camera.occlusion.w, 1.0) * seam;
+    let scale = max(camera.occlusion.w, 1.0);
+    let open_scale = scale * seam;
     var occluded = 0.0;
     var falloff = 1.0;
-    for (var i = 1u; i <= 5u; i = i + 1u) {
-        let h = radius * f32(i) / 5.0;
-        let d = scene(p + n * h) * scale;
-        occluded = occluded + (h - d) * falloff;
-        falloff = falloff * 0.7;
-    }
-    // **Deliberately saturating, and kept that way by the owner on 2026-09-14.** The falloff
-    // weights sum to 1.29 radii rather than one, so with a gain of 1.5 this reaches nought at
-    // 52% of full occlusion and stays there -- a crevice past that contour is absolutely black
-    // with a hard edge along it, which is what a ring of overlapping spheres shows.
-    //
-    // Dividing by what full occlusion would actually read removes the hard edge and cannot
-    // saturate, and was tried: `rounded_fold_look` renders both. It reads far too weak
-    // everywhere else, which is the half of the trade that matters more -- the strength this
-    // has comes from exactly the part of the curve that gets clipped. Weigh the two before
-    // changing it again; the saturation is the price of the contrast, not an oversight.
-    return clamp(1.0 - 1.5 * occluded / radius, 0.0, 1.0);
-}
-
-// How much of the key light reaches `p`: a march toward the light keeping the smallest ratio
-// of clearance to distance travelled, which is the width of the penumbra a cone of that
-// angle would see. Its correctness rests on the same never-overestimate contract the
-// primary march does — a field that read long here would let light through solid material.
-//
-// Starts a little off the surface along the normal. On the surface the field reads zero and
-// every ratio would be zero, shadowing everything by itself.
-fn shadow(p: vec3<f32>, n: vec3<f32>, light: vec3<f32>, reach: f32, softness: f32) -> f32 {
-    let scale = max(camera.occlusion.w, 1.0);
     let start = p + n * (reach * 0.004);
     var lit = 1.0;
     var t = reach * 0.004;
-    for (var i = 0u; i < 48u; i = i + 1u) {
-        let d = scene(start + light * t);
+    for (var i = 0u; i < OCCLUSION_SAMPLES + SHADOW_STEPS; i = i + 1u) {
+        let sampling = i < OCCLUSION_SAMPLES;
+        let h = radius * f32(i + 1u) / f32(OCCLUSION_SAMPLES);
+        let d = scene(select(start + light * t, p + n * h, sampling));
+        if sampling {
+            occluded = occluded + (h - d * open_scale) * falloff;
+            falloff = falloff * 0.7;
+            continue;
+        }
         // **The ratio is scaled and the step is not.** How lit a point is depends on how far
         // away the material is, which is what the scale restores; how far it is safe to travel
         // depends on the value being a lower bound, which the scale would break -- a step taken
@@ -818,7 +831,18 @@ fn shadow(p: vec3<f32>, n: vec3<f32>, light: vec3<f32>, reach: f32, softness: f3
         }
         t = t + clamp(d, reach * 0.002, reach * 0.08);
     }
-    return clamp(lit, 0.0, 1.0);
+    // **The occlusion is deliberately saturating, and kept that way by the owner on 2026-09-14.**
+    // The falloff weights sum to 1.29 radii rather than one, so with a gain of 1.5 this reaches
+    // nought at 52% of full occlusion and stays there -- a crevice past that contour is
+    // absolutely black with a hard edge along it, which is what a ring of overlapping spheres
+    // shows.
+    //
+    // Dividing by what full occlusion would actually read removes the hard edge and cannot
+    // saturate, and was tried: `rounded_fold_look` renders both. It reads far too weak
+    // everywhere else, which is the half of the trade that matters more -- the strength this
+    // has comes from exactly the part of the curve that gets clipped. Weigh the two before
+    // changing it again; the saturation is the price of the contrast, not an oversight.
+    return vec2<f32>(clamp(1.0 - 1.5 * occluded / radius, 0.0, 1.0), clamp(lit, 0.0, 1.0));
 }
 
 // The normal of a hit at `p`, read where the march last stood outside (`at`) -- unless the
@@ -839,12 +863,16 @@ fn hit_normal(p: vec3<f32>, at: vec3<f32>, cut: f32, here: f32) -> vec3<f32> {
 // What a march along one ray found: whether it reached a surface, how far along the ray that
 // was, and where the hit's normal is read (`Settle` moves the hit onto the surface but reads
 // the normal where the march last stood outside); and whether the budget ran out short of
-// `far` -- a ray that is neither a hit nor a miss, which a reflected march counts.
+// `far` -- a ray that is neither a hit nor a miss, which a reflected march counts. And for a hit,
+// what the field read at it and which body that reading was: the loop's own last reading, so
+// whoever marched does not read the field again to learn them.
 struct Marched {
     hit: bool,
     exhausted: bool,
     t: f32,
     t_normal: f32,
+    here: f32,
+    owner: u32,
 }
 
 // **The one march loop**, for the primary ray and for a reflected one (backlog item 54; the
@@ -887,111 +915,103 @@ fn march_ray(origin: vec3<f32>, dir: vec3<f32>, start: f32, far: f32, epsilon: f
     var settle = Settle(0.0, 0.0, 0.0, 0.0, 1.0, false, false, 0u);
     var base = 0.0;
     var t_normal = -1.0;
-    for (var step = 0u; step < budget; step = step + 1u) {
-        if t > far && !(SETTLES && settling) {
-            break;
-        }
-        // **A long step is vouched before anything hops from where it landed.** The hop below
-        // used to run first and, finding the landing cell clear, carry the ray on with `reach`
-        // zeroed -- so the step's own tail, the 0.4 d past where a plain step would have stood,
-        // was never checked by anything. The grid vouches the hop; it does not vouch the step. On
-        // an unmasked fold that was nearly harmless, because a reading is only ever taken in a
-        // cell the grid could not clear, so `d` is at most about two half-diagonals and the tail
-        // under one. A masked fold has no such bound: a cell is uncleared because of a body the
-        // tile ruled out, the kept reading is the distance to something far away, and the tail
-        // swallowed a whole shell -- 256 mm read where the true distance was 12, a step of 359,
-        // the landing 98 mm past the wall in a clear hollow, a hop, and a miss (§1.7c, with the
-        // replica that found it).
-        //
-        // So: the landing cell's clearance is a ball about this point known to be empty, and if
-        // that ball meets the one the step left from, the step is vouched by the grid's own bound
-        // standing in for a reading -- Keinert's test exactly, with a lower bound where the
-        // reading would be. Then the hop may go. If the balls do not meet, nothing hops: the
-        // reading is taken here and the withdrawal below decides, as it always did when the cell
-        // was not clear. One grid read, taken only after a long step.
-        var may_hop = !(SETTLES && settling);
-        if reach > 0.0 {
-            let known = cell_clearance(origin + dir * t, epsilon);
-            may_hop = (known + before) * STEP_SAFETY >= reach;
-        }
-        if may_hop {
-            // The grid first: across the cells it knows to be empty there is nothing to read.
-            let hopped = skip_ahead(origin, dir, t, far, epsilon);
-            if hopped > t {
-                // A hop is vouched for by the grid, and the ball left behind says nothing here.
-                reach = 0.0;
-                came_by = 0.0;
-            }
-            t = hopped;
-            if t > far {
-                break;
-            }
-        }
-        let d = scene(origin + dir * t);
-        if SETTLES && settling {
-            settle = settle_take(settle, t - base, d);
-            let next = settle_next_at(settle, epsilon);
-            if next < 0.0 {
+    // **Every reading the ray takes is the one reading below, whatever it is for**: a step, a
+    // settling step, the look past a candidate, and the hit's own reading, which the caller wants
+    // for its owner and its cut. Each place the field is read is a copy of the whole composition
+    // in the compiled entry point, and the look and the hit's reading were two more of them
+    // beside the step's: cut out, they took the owner's sweep document's compile from 6.5 s to
+    // 3.5 (`document_cost`, 2026-11-26). So they are states of the loop, as settling already was:
+    // `looking` reads `look` past the candidate that read `candidate`, and `landed` reads the hit
+    // itself, whole and for whoever called. Neither is a step of the march, so neither counts
+    // against the budget, hops, or stops at the far plane, and the readings and their order are
+    // the ones the loop always took.
+    var looking = false;
+    var candidate = 0.0;
+    var look = 0.0;
+    var landed = false;
+    var here = 0.0;
+    var owned = 0xffffffffu;
+    var step = 0u;
+    // A turn of the loop is one reading: a step, or a look or a landing, of which there is at
+    // most one look a step and one landing a ray.
+    for (var turn = 0u; turn < 2u * budget + 2u; turn = turn + 1u) {
+        if !looking && !landed {
+            if step >= budget {
+                // The budget is spent. Short of a surface that is a ray that found nothing; while
+                // settling it is a hit at what is known, whose own reading this turn takes.
+                if !(SETTLES && settling) {
+                    break;
+                }
                 t_normal = base + settle.lo;
                 t = base + settle_depth(settle, epsilon);
                 hit = true;
-                break;
+                landed = true;
+            } else {
+                step = step + 1u;
+                if t > far && !(SETTLES && settling) {
+                    break;
+                }
+                // **A long step is vouched before anything hops from where it landed.** The hop below
+                // used to run first and, finding the landing cell clear, carry the ray on with `reach`
+                // zeroed -- so the step's own tail, the 0.4 d past where a plain step would have stood,
+                // was never checked by anything. The grid vouches the hop; it does not vouch the step. On
+                // an unmasked fold that was nearly harmless, because a reading is only ever taken in a
+                // cell the grid could not clear, so `d` is at most about two half-diagonals and the tail
+                // under one. A masked fold has no such bound: a cell is uncleared because of a body the
+                // tile ruled out, the kept reading is the distance to something far away, and the tail
+                // swallowed a whole shell -- 256 mm read where the true distance was 12, a step of 359,
+                // the landing 98 mm past the wall in a clear hollow, a hop, and a miss (§1.7c, with the
+                // replica that found it).
+                //
+                // So: the landing cell's clearance is a ball about this point known to be empty, and if
+                // that ball meets the one the step left from, the step is vouched by the grid's own bound
+                // standing in for a reading -- Keinert's test exactly, with a lower bound where the
+                // reading would be. Then the hop may go. If the balls do not meet, nothing hops: the
+                // reading is taken here and the withdrawal below decides, as it always did when the cell
+                // was not clear. One grid read, taken only after a long step.
+                var may_hop = !(SETTLES && settling);
+                if reach > 0.0 {
+                    let known = cell_clearance(origin + dir * t, epsilon);
+                    may_hop = (known + before) * STEP_SAFETY >= reach;
+                }
+                if may_hop {
+                    // The grid first: across the cells it knows to be empty there is nothing to read.
+                    let hopped = skip_ahead(origin, dir, t, far, epsilon);
+                    if hopped > t {
+                        // A hop is vouched for by the grid, and the ball left behind says nothing here.
+                        reach = 0.0;
+                        came_by = 0.0;
+                    }
+                    t = hopped;
+                    if t > far {
+                        break;
+                    }
+                }
             }
-            t = base + next;
-            continue;
         }
-        if reach > 0.0 && (d < epsilon || (abs(d) + before) * STEP_SAFETY < reach) {
-            // The long step is not vouched for. Back to where the plain one would have put
-            // the ray, which is inside the old ball and so is known to be clear.
-            let plain = max(before * STEP_SAFETY, epsilon);
-            t = t - reach + plain;
-            reach = 0.0;
-            rest = RELAX_REST;
-            came_from = before;
-            came_by = plain;
-            continue;
+        // **The one reading.** Where the ray stands, or the look past it; told what the grid has
+        // ruled out there, unless it is the hit's own reading, which is read whole as it was when
+        // it was a call of `field` beside the march.
+        var at = t;
+        if looking {
+            at = t + look;
         }
-        if d < 0.0 && refused_at >= 0.0 {
-            // **The ray has gone through what it refused.** A candidate is refused when the
-            // value comes back up behind it, and the ray steps past; a negative reading
-            // straight after says there was material after all -- a corner clipped inside the
-            // look-ahead's length. The candidate was within a threshold of that surface and
-            // this point is not, so the hit is taken there.
-            //
-            // **Unless the still finishes on the outline and this ray has not yet** (`exact_reads`,
-            // as at the confirmation below). A knife's bake is fat enough that a ray grazing its
-            // tip reads small, comes back up, and reads negative a few thresholds on: a hit on the
-            // bake, one margin proud, in a dotted line along an edge every neighbour finishes
-            // exactly -- the owner's specks outside the silhouette. So the ray goes back to where
-            // it refused and marches on from there reading the outline, which finds the knife or
-            // finds nothing.
-            if HAS_OUTLINES && camera.jitter.z > 0.5 && !exact_reads {
-                exact_reads = true;
-                t = refused_at;
-                refused_at = -1.0;
-                reach = 0.0;
-                rest = RELAX_REST;
-                came_by = 0.0;
-                continue;
-            }
-            t = refused_at;
-            hit = true;
+        let q = origin + dir * at;
+        let raw = field_here(q, !landed);
+        if landed {
+            // Read straight after the call that set it. A section's cut face still belongs to the
+            // body it cut, which is what makes a highlighted body stay highlighted through a
+            // section, so the reading is the field's and not the scene's.
+            here = raw;
+            owned = owner;
             break;
         }
-        if d >= epsilon {
-            // Clear of whatever it was: the refusal stood.
-            refused_at = -1.0;
-        }
-        if d < epsilon {
-            // Confirmed rather than trusted. Negative ahead means the ray went through a
-            // boundary, which is what a hit is. Still falling means the field is a loose bound
-            // closing on a surface the ray has not reached -- accepted too, because that is
-            // what this stopped at before confirmation existed, and refusing it would turn a
-            // baked or lattice surface into a hole. Only a value that dips and comes back up
-            // is rejected, and nothing that is actually a surface does that.
-            let look = confirm_distance(d, came_from, came_by, epsilon);
-            let ahead = origin + dir * (t + look);
-            let beyond = max(field_here(ahead), section_distance(ahead));
+        let seen = max(raw, section_distance(q));
+        if looking {
+            // The candidate that read `candidate` at `t`, and what the look past it read.
+            looking = false;
+            let d = candidate;
+            let beyond = seen;
             if beyond < 0.0 || beyond < d {
                 // **Onto the outline, not its bake** (`exact_reads`): the first confirmed
                 // candidate of a still's ray is where the bake has done its work, and the march
@@ -1029,7 +1049,8 @@ fn march_ray(origin: vec3<f32>, dir: vec3<f32>, start: f32, far: f32, epsilon: f
                     t = t + settle_depth(settle, epsilon);
                 }
                 hit = true;
-                break;
+                landed = true;
+                continue;
             }
             // Past the whole window, or the next reading is the same small number and the
             // march stands still. Four thresholds and not the look-ahead's length: what was
@@ -1039,6 +1060,76 @@ fn march_ray(origin: vec3<f32>, dir: vec3<f32>, start: f32, far: f32, epsilon: f
             came_by = CONFIRM * epsilon;
             t = t + came_by;
             reach = 0.0;
+            continue;
+        }
+        let d = seen;
+        if SETTLES && settling {
+            settle = settle_take(settle, t - base, d);
+            let next = settle_next_at(settle, epsilon);
+            if next < 0.0 {
+                t_normal = base + settle.lo;
+                t = base + settle_depth(settle, epsilon);
+                hit = true;
+                landed = true;
+                continue;
+            }
+            t = base + next;
+            continue;
+        }
+        if reach > 0.0 && (d < epsilon || (abs(d) + before) * STEP_SAFETY < reach) {
+            // The long step is not vouched for. Back to where the plain one would have put
+            // the ray, which is inside the old ball and so is known to be clear.
+            let plain = max(before * STEP_SAFETY, epsilon);
+            t = t - reach + plain;
+            reach = 0.0;
+            rest = RELAX_REST;
+            came_from = before;
+            came_by = plain;
+            continue;
+        }
+        if d < 0.0 && refused_at >= 0.0 {
+            // **The ray has gone through what it refused.** A candidate is refused when the
+            // value comes back up behind it, and the ray steps past; a negative reading
+            // straight after says there was material after all -- a corner clipped inside the
+            // look-ahead's length. The candidate was within a threshold of that surface and
+            // this point is not, so the hit is taken there.
+            //
+            // **Unless the still finishes on the outline and this ray has not yet** (`exact_reads`,
+            // as at the confirmation above). A knife's bake is fat enough that a ray grazing its
+            // tip reads small, comes back up, and reads negative a few thresholds on: a hit on the
+            // bake, one margin proud, in a dotted line along an edge every neighbour finishes
+            // exactly -- the owner's specks outside the silhouette. So the ray goes back to where
+            // it refused and marches on from there reading the outline, which finds the knife or
+            // finds nothing.
+            if HAS_OUTLINES && camera.jitter.z > 0.5 && !exact_reads {
+                exact_reads = true;
+                t = refused_at;
+                refused_at = -1.0;
+                reach = 0.0;
+                rest = RELAX_REST;
+                came_by = 0.0;
+                continue;
+            }
+            t = refused_at;
+            hit = true;
+            landed = true;
+            continue;
+        }
+        if d >= epsilon {
+            // Clear of whatever it was: the refusal stood.
+            refused_at = -1.0;
+        }
+        if d < epsilon {
+            // Confirmed rather than trusted. Negative ahead means the ray went through a
+            // boundary, which is what a hit is. Still falling means the field is a loose bound
+            // closing on a surface the ray has not reached -- accepted too, because that is
+            // what this stopped at before confirmation existed, and refusing it would turn a
+            // baked or lattice surface into a hole. Only a value that dips and comes back up
+            // is rejected, and nothing that is actually a surface does that. Looked at by the
+            // loop's next reading, and judged above when it comes back.
+            look = confirm_distance(d, came_from, came_by, epsilon);
+            candidate = d;
+            looking = true;
             continue;
         }
         came_from = d;
@@ -1055,15 +1146,10 @@ fn march_ray(origin: vec3<f32>, dir: vec3<f32>, start: f32, far: f32, epsilon: f
         }
     }
 
-    if SETTLES && settling && !hit {
-        t_normal = base + settle.lo;
-        t = base + settle_depth(settle, epsilon);
-        hit = true;
-    }
     if t_normal < 0.0 {
         t_normal = t;
     }
-    return Marched(hit, !hit && t <= far, t, t_normal);
+    return Marched(hit, !hit && t <= far, t, t_normal, here, owned);
 }
 
 // What the primary ray found, for whichever entry point asked.
@@ -1080,6 +1166,11 @@ fn march_ray(origin: vec3<f32>, dir: vec3<f32>, start: f32, far: f32, epsilon: f
 // this body is the thing that has been broken twice by being "simplified" into one path, and it
 // would be broken again by being duplicated into two.
 //
+// **Since 2026-11-26 the march reads the field at one place.** The look past a candidate and
+// the hit's own reading are states of `march_ray`'s loop, read by its one reading, and the hit's
+// normal is `hit_normals`'s, an entry point of its own, so this one carries the composition
+// once where it carried it four times.
+//
 // **Since loop spec P5 there is one entry point here, and the still's extras are `occlude`'s.**
 // They went to a dispatch of their own so they could be marched for one pixel in four, which a
 // lane of this march cannot do for itself without the other three lanes waiting on it; one in four
@@ -1092,14 +1183,12 @@ struct Primary {
     // Whether it reached a surface. A miss has already written the buffers that say so.
     hit: bool,
     index: u32,
-    p: vec3<f32>,
-    normal: vec3<f32>,
 }
 
 /// The pixel this thread owns, marched. Writes `output` and `owners`; leaves `extras` to the
 /// caller.
 fn trace_primary(gid: vec3<u32>) -> Primary {
-    let nothing = Primary(false, false, 0u, vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0));
+    let nothing = Primary(false, false, 0u);
     let width = camera.frame.x;
     let height = camera.frame.y;
     // The dispatch covers this band's rows only; `gid.y` counts from the band's first row.
@@ -1141,7 +1230,7 @@ fn trace_primary(gid: vec3<u32>) -> Primary {
             output[index] = vec4<f32>(0.0, 0.0, 0.0, -1.0);
             owners[index] = 0xffffffffu;
             tile_live = false;
-            return Primary(true, false, index, vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0));
+            return Primary(true, false, index);
         }
         t = max(-b - sqrt(disc), 0.0);
     }
@@ -1156,29 +1245,25 @@ fn trace_primary(gid: vec3<u32>) -> Primary {
         output[index] = vec4<f32>(0.0, 0.0, 0.0, -1.0);
         owners[index] = 0xffffffffu;
         tile_live = false;
-        return Primary(true, false, index, vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0));
+        return Primary(true, false, index);
     }
 
-    // The ray's own origin, not the eye. They are the same point only under perspective; under
-    // orthographic each ray starts somewhere different, and taking the eye here sampled the
-    // normal up to half a frame away from the surface that was actually hit — the trace was
-    // right and the shading was read off somewhere else.
-    let p = origin + dir * t;
-    // Whichever operand defined the value here owns the normal, exactly as a boolean's does.
-    // On the cut face that is the plane, and taking the body's normal there would shade the
-    // cap as though it were curved — the giveaway that a section was drawn rather than traced.
-    let cut = section_distance(p);
-    let here = field(p);
-    // Read straight after the call that set it, and before anything calls `field` again and
-    // overwrites it. A section's cut face still belongs to the body it cut, which is what makes
-    // a highlighted body stay highlighted through a section.
-    owners[index] = owner;
-    // Read where the march last stood outside, which for every hit `settle` did not move is the
-    // hit itself; see `Settle` for why not on the surface.
-    let normal = hit_normal(p, origin + dir * t_normal, cut, here);
-    output[index] = vec4<f32>(normal, t);
+    // Which body the hit is, as the march's own last reading had it (`Marched`), so the
+    // composition is not written into this entry point once more to learn it. A section's cut
+    // face still belongs to the body it cut, which is what makes a highlighted body stay
+    // highlighted through a section.
+    owners[index] = marched.owner;
+    // **The hit's normal is `hit_normals`'s to read, in a dispatch of its own after this one**,
+    // and what it needs of the march is left where the normal will go: where the march last
+    // stood outside, which is where the normal is read (for every hit `settle` did not move, the
+    // hit itself; see `Settle` for why not on the surface); what the field read at the hit, which
+    // says whether a section's cut face owns the normal; and whether this ray finished on the
+    // outline, so the normal is read with what this entry point read it with. The depth stays
+    // the last of the four, as every reader of this buffer expects: a miss is negative there,
+    // and nothing else of a miss is read.
+    output[index] = vec4<f32>(t_normal, marched.here, select(0.0, 1.0, exact_reads), t);
     tile_live = false;
-    return Primary(true, true, index, p, normal);
+    return Primary(true, true, index);
 }
 
 // **The primary march, for both tiers.** No occlusion and no shadow, by the display rules — so this
@@ -1195,12 +1280,81 @@ fn march(@builtin(global_invocation_id) gid: vec3<u32>) {
     if !found.live {
         return;
     }
-    // Open and lit until `occlude` measures the pixel -- and, where this frame will measure it,
-    // the seam scale its normal left for `occlude` to read first (`seam_scale` in the prelude).
-    // The lighting pass clamps what it reads to one, so a still the driver would not measure
-    // reads as open rather than brighter than open.
+    // Open and lit until `occlude` measures the pixel. A hit's seam scale is its normal's to
+    // leave, and `hit_normals` writes it over this (`seam_scale` in the prelude); what is written
+    // here is what a pixel that missed has always been left with. The lighting pass clamps what
+    // it reads to one, so a still the driver would not measure reads as open rather than
+    // brighter than open.
     let seam = select(1.0, seam_scale, camera.key_light.w >= 0.5);
     extras[found.index] = pack2x16float(vec2<f32>(seam, 1.0));
+}
+
+// **The hit's normal, in a dispatch of its own straight after `march`**, over the same band.
+//
+// The normal pass is the composition written out once more, with each leaf's gradient beside its
+// value, and it was the half of `march`'s entry point the loop never ran: one reading a hit,
+// after the march. In one entry point with the loop it was compiled with the loop -- 1.2 s of
+// the owner's sweep document's 2.3, and 35 s of a lattice chair's 46 (`document_cost`,
+// 2026-11-26). An entry point of its own is a pipeline of its own, and the driver compiles
+// pipelines side by side on the threads that ask for them, so the wait for a first picture is
+// the longer of the two rather than their sum.
+//
+// **It reads what the march read it with.** The point and the place the normal is read are found
+// again from the pixel's own ray and the two distances `trace_primary` left, by the arithmetic it
+// found them by, as `occlude` finds its point; the field's reading at the hit and whether the ray
+// finished on the outline come with them; and the tile's mask is loaded for the pixel as the
+// march loaded it, since the normal must fold the bodies the march folded. So the normal is read
+// at the place, and with the state, it always was.
+//
+// **Not always to the last bit.** The driver compiles this entry point's arithmetic apart from
+// `march`'s and may round it another way, and a normal that is the direction of a short
+// difference shows it: in one of `gpu_matches_cpu`'s 166 scenes -- a cone and its reflection in a
+// turned plane, 3.4 m from the eye -- one of the two kept every bit and the other's normals
+// turned by a median 0.02 degrees, inside the 0.13 the scene's stood from the field's gradient
+// before and after. Every depth and owner there is the same bits, and no other scene's report
+// moved (2026-11-27).
+//
+// The seam scale is written here because the normal is what leaves it (`seam_scale`), over the
+// `march` entry's own word for the pixel.
+@compute @workgroup_size(8, 8, 1)
+fn hit_normals(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let width = camera.frame.x;
+    let height = camera.frame.y;
+    // The dispatch covers this band's rows only, as `march`'s does.
+    let row = gid.y + camera.band.x;
+    if gid.x >= width || gid.y >= camera.band.y || row >= height {
+        return;
+    }
+    let pixel = vec2<u32>(gid.x, row);
+    let index = row * width + gid.x;
+    let found = output[index];
+    if found.w < 0.0 {
+        return;
+    }
+    let t = found.w;
+    let t_normal = found.x;
+    let here = found.y;
+    exact_reads = found.z > 0.5;
+    load_tile_mask(pixel);
+    let ray = primary_ray(camera, pixel);
+    let origin = ray.origin;
+    let dir = ray.dir;
+    // The ray's own origin, not the eye. They are the same point only under perspective; under
+    // orthographic each ray starts somewhere different, and taking the eye here sampled the
+    // normal up to half a frame away from the surface that was actually hit — the trace was
+    // right and the shading was read off somewhere else.
+    let p = origin + dir * t;
+    // Whichever operand defined the value here owns the normal, exactly as a boolean's does.
+    // On the cut face that is the plane, and taking the body's normal there would shade the
+    // cap as though it were curved — the giveaway that a section was drawn rather than traced.
+    let cut = section_distance(p);
+    // Read where the march last stood outside, which for every hit `settle` did not move is the
+    // hit itself; see `Settle` for why not on the surface.
+    let normal = hit_normal(p, origin + dir * t_normal, cut, here);
+    tile_live = false;
+    output[index] = vec4<f32>(normal, t);
+    let seam = select(1.0, seam_scale, camera.key_light.w >= 0.5);
+    extras[index] = pack2x16float(vec2<f32>(seam, 1.0));
 }
 
 // **The still tier's reflected march** (backlog item 54; the shading notes, section 15.4): from
@@ -1260,11 +1414,61 @@ fn reflect_march(@builtin(global_invocation_id) gid: vec3<u32>) {
         reflections[index] = vec4<f32>(0.0, 0.0, 0.0, select(-1.0, -2.0, marched.exhausted));
         return;
     }
-    let q = origin + dir * marched.t;
+    // **The reflected hit's normal is `reflect_normals`'s to read, in a dispatch of its own after
+    // this one**, as the primary hit's is `hit_normals`'s. What it needs of this march is left
+    // where the normal will go, in the order `trace_primary` leaves it: where the march last
+    // stood outside, what the field read at the hit, whether the ray finished on the outline,
+    // and the depth last, which is what every reader of this buffer tests first.
+    reflections[index] = vec4<f32>(marched.t_normal, marched.here, select(0.0, 1.0, exact_reads), marched.t);
+}
+
+// **A reflected hit's normal, in a dispatch of its own straight after `reflect_march`.**
+//
+// For the reason `hit_normals` is one. The normal pass is the composition written out once more,
+// and in one entry point with the march's loop the driver compiled the two together, in a time
+// that grows faster than the text: the owner's sweep document's reflections took 2.3 s to
+// compile as one entry point and take 0.97 as two side by side, and a lattice chair's 55 s and
+// 15 (`document_cost`, 2026-11-27). An entry point of its own is a pipeline of its own, compiled
+// beside the reflected march on a thread of its own.
+//
+// The reflected ray is found again from the primary hit as `reflect_march` found it -- the same
+// pixel, the same normal read from `output`, the same two functions of the camera -- and the hit
+// along it from the two distances the march left. The outline's switch comes with them. No
+// tile's mask is loaded, because the reflected march ran with none: a reflected ray goes
+// anywhere.
+@compute @workgroup_size(8, 8, 1)
+fn reflect_normals(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if camera.reflect.w < 0.5 {
+        return;
+    }
+    let width = camera.frame.x;
+    let height = camera.frame.y;
+    let row = gid.y + camera.band.x;
+    if gid.x >= width || gid.y >= camera.band.y || row >= height {
+        return;
+    }
+    let pixel = vec2<u32>(gid.x, row);
+    let index = row * width + gid.x;
+    let left = reflections[index];
+    // A reflected ray that missed or ran out of steps, or a pixel whose primary ray hit nothing:
+    // there is no normal to read, and the word says which already.
+    if left.w < 0.0 {
+        return;
+    }
+    let found = output[index];
+    let ray = primary_ray(camera, pixel);
+    let p = ray.origin + ray.dir * found.w;
+    let n = normalize(found.xyz);
+    let dir = reflected_direction(camera, pixel, n, -ray.dir);
+    let origin = reflect_origin(camera, p, n);
+    let t = left.w;
+    let t_normal = left.x;
+    let here = left.y;
+    exact_reads = left.z > 0.5;
+    let q = origin + dir * t;
     let cut = section_distance(q);
-    let here = field(q);
-    let normal = hit_normal(q, origin + dir * marched.t_normal, cut, here);
-    reflections[index] = vec4<f32>(normal, marched.t);
+    let normal = hit_normal(q, origin + dir * t_normal, cut, here);
+    reflections[index] = vec4<f32>(normal, t);
 }
 
 // **The still tier's occlusion and shadow, at the pixels `occlusion_pixels` names** — every one as
@@ -1275,11 +1479,11 @@ fn reflect_march(@builtin(global_invocation_id) gid: vec3<u32>) {
 // be had inside one dispatch: the lanes of a wave run in step, and three idle while the fourth
 // marched its shadow would wait the whole march for it. Dispatched over the measured pixels alone,
 // every lane that runs has work. It also leaves the still's primary march to `march`, a pipeline
-// already compiled, and what is compiled here is the composition twice -- the occlusion's sample
-// and the shadow's step -- where the still's own entry point used to carry the primary march's six
-// copies besides. That half holds at every pixel too: the still's pipeline compiles in a fraction
-// of the draft's, and a lattice's still, whose primary rays diverge, no longer holds the occlusion
-// waiting on them.
+// already compiled, and what is compiled here is the composition once -- the occlusion's samples
+// and the shadow's steps are turns of one loop, `open_and_lit` -- where the still's own entry
+// point used to carry the primary march's six copies besides. That half holds at every pixel
+// too: a lattice's still, whose primary rays diverge, no longer holds the occlusion waiting on
+// them.
 //
 // After `march`, in the same pass, so it reads the depth and the normal this band has just written.
 // The point is found from them by the arithmetic `trace_primary` found it by: the same ray, the
@@ -1371,9 +1575,16 @@ fn occlude(
     let p = ray.origin + ray.dir * found.w;
     // What the march left for this pixel: the seam scale, before it is overwritten below.
     let seam = max(unpack2x16float(extras[index]).x, 1.0);
-    let open = occlusion(p, found.xyz, camera.occlusion.x, seam);
-    let lit = shadow(p, found.xyz, camera.key_light.xyz, camera.occlusion.y, camera.occlusion.z);
-    extras[index] = pack2x16float(vec2<f32>(open, lit));
+    let read = open_and_lit(
+        p,
+        found.xyz,
+        camera.occlusion.x,
+        seam,
+        camera.key_light.xyz,
+        camera.occlusion.y,
+        camera.occlusion.z,
+    );
+    extras[index] = pack2x16float(read);
 }
 
 // How far apart, in either half, the measured readings about a pixel may be for the lighting pass

@@ -6,10 +6,10 @@
 //!
 //! A loft interpolates *boundaries*, vertex to vertex, the way a NURBS loft does. Every section
 //! is resampled to one vertex count with its corners matched to the other sections' corners
-//! ([`correspond`]), and the section at a station between two listed ones is the polygon whose
+//! ([`correspond`]), and the section at a station between two listed ones is the one whose
 //! vertex `j` lies between their vertex `j`s — straight between them at G0, on a Hermite rail
-//! through every listed position at G1. The field is the signed distance to that polygon, read
-//! in the frame of the query's own station.
+//! through every listed position at G1. The field is the signed distance to the curve through
+//! those vertices, read in the frame of the query's own station.
 //!
 //! **Why not mix the two sections' distance values**, which is what this leaf did first:
 //! mixing two distance fields does not carry a shape from one to the other, it shrinks it where
@@ -20,6 +20,37 @@
 //! the section is a real section the whole way, and its distance is exact in the plane, so what
 //! the field is divided by is the sweep's own bound rather than one that doubled the viewport's
 //! steps — measured in `fieldform-gpu/examples/loft_cost.rs` before the change and again after.
+//!
+//! # Read as a curve, not as the polygon of its vertices
+//!
+//! The vertices are what travels; the section they stand for is the curve through them. Read as
+//! the polygon, the wall between two neighbouring vertices' paths is flat and turns a corner at
+//! each one -- five and a half degrees on a circle resampled to sixty-four, a strip some 4 mm
+//! wide the length of a 100 mm loft, and the first thing anyone lofting a drawn curve sees. So
+//! each side of the polygon is read as a cubic that leaves and arrives along the curve's own
+//! direction at its two vertices ([`joint_slopes`]), and a corner is left only where a section
+//! was drawn with one ([`Loop::corners`], carried beside each vertex). Measured round a circle
+//! of 40 lofted to one of 20 by `examples/loft_facets.rs`: the wall's facing stepped 5.5 degrees
+//! at each of sixty-four vertices and steps at none; it stood 0.047 mm off the cone and stands
+//! 0.0004; it faced 2.7 degrees off and faces 0.004.
+//!
+//! **What it does not smooth is a corner the correspondence makes.** Where one section has a
+//! corner, or a straight meeting an arc, and the next has none at that vertex, the section
+//! between them has a real corner there that fades along the loft; among the strips it did not
+//! show, and now it is the one edge left. That is the matching of the sections and not their
+//! reading -- and where two sections have as many corners as each other they are matched corner
+//! to corner whatever a third has ([`by_kind`]), so that such an edge is one a section was
+//! drawn with and runs to the corner it was drawn to meet.
+//!
+//! [`Lofted::section_distance`] has how the reading is made, and what the other ways of making
+//! it that were tried cost a frame.
+//!
+//! **And along the path the section is read from the cubic through the centerline's walk**, as a
+//! sweep's is (`crate::swept::leg_bulge`): read from the walk's legs the wall is flat along each
+//! and turns a corner at every joint, a band across the loft on a bend. A ring lofted to itself
+//! round a quarter turn of 40 cut ten degrees a joint stood 0.15 mm off its torus at the middle
+//! of each leg and stands 0.0005. The centerline's own corners stay corners, and one built from
+//! bare points is all corners, as it was.
 //!
 //! # The centerline
 //!
@@ -51,12 +82,15 @@ use nalgebra::{Point2, Point3, Vector2, Vector3};
 /// The most vertices a section is resampled to, and so the most segments one reading of a
 /// loft walks whatever the sections were drawn with.
 ///
-/// **A number the field depends on, so it is one number, and it was chosen by measurement.**
-/// The surface between two sections is the polygon through the resampled vertices, and a
-/// circle resampled to `N` sits inside its arc by `r(1 − cos(π/N))`: at sixty-four, 0.05 mm on
-/// a 40 mm radius and 0.11 mm on a 90 mm one — under the quarter millimetre the viewport draws
-/// at, and far under what the sections' own tessellation at a degree of turn was costing: three
-/// hundred and sixty points, walked two or four times a step. The cost is linear in the count;
+/// **A number the field depends on, so it is one number, and it was chosen by measurement**,
+/// when a section was read as the polygon of its vertices: a circle resampled to `N` sits
+/// inside its arc by `r(1 − cos(π/N))`, at sixty-four 0.05 mm on a 40 mm radius and 0.11 mm on
+/// a 90 mm one — under the quarter millimetre the viewport draws at, and far under what the
+/// sections' own tessellation at a degree of turn was costing: three hundred and sixty points,
+/// walked two or four times a step. **Read as the curve through them, sixty-four vertices are
+/// more than a round section needs** -- thirty-two put the same wall within 0.0003 mm of its
+/// cone (`examples/loft_facets.rs`) -- and the count has not been lowered, which would move
+/// every loft's vertices; it is the next thing to take if a loft's frame has to cost less. The cost is linear in the count;
 /// on the owner's three-section loft (`fieldform-gpu/examples/document_cost.rs`, draft frame at
 /// 720², still at 1600×900): 96 → 39.1 / 74.5 ms, **64 → 27.9 / 56.9 ms**, 48 → 23.1 / 47.7 ms.
 /// Sixty-four is where the shape is still the drawn shape to the eye and the frame is a third
@@ -161,6 +195,11 @@ struct Station {
     /// station's — vertex `j` here runs to vertex `j` there — in the plane square to the spine
     /// at `at`, relative to the spine point, counter-clockwise.
     vertices: Vec<Point2<f64>>,
+    /// Which of the vertices the section's own curve turns a corner at, in step with
+    /// `vertices`: the ones the correspondence kept exactly ([`Loop::corners`]), and both ends
+    /// of an open chain. The curve the section is read as bends smoothly through every other
+    /// vertex and breaks at these.
+    corners: Vec<bool>,
     /// Each vertex's rail slope here, per millimetre of arc: central over the neighbouring
     /// stations, one-sided at the ends. Empty for a linear loft, which has no rails.
     slopes: Vec<Vector2<f64>>,
@@ -201,6 +240,9 @@ pub struct Lofted {
     /// How far along toward folding through itself the loft is: the spine's tightest curvature
     /// times the furthest the interpolated section reaches, which is refused at one.
     bend: f64,
+    /// The most any section's curve stands off the polygon of its vertices, anywhere along the
+    /// loft, in millimetres: see [`Lofted::curve_reach`]. Nought for sections read as chains.
+    curve_reach: f64,
     /// How the rims are cut where the side meets the first and the last section. Hard unless
     /// [`Lofted::with_rims`] says otherwise; kept apart from the build, which is shared by every
     /// reader of the same sections and does not depend on it.
@@ -469,24 +511,49 @@ impl Loop {
     }
 }
 
+/// A section resampled: its vertices, and which of them its own curve turns a corner at -- the
+/// ones kept exactly, where the curve the section is read as breaks rather than bends.
+#[derive(Clone, Debug)]
+struct Resampled {
+    points: Vec<Point2<f64>>,
+    corners: Vec<bool>,
+}
+
+impl Resampled {
+    /// The same section with its vertex `turn` first.
+    fn turned(mut self, turn: usize) -> Self {
+        let turn = turn % self.points.len().max(1);
+        self.points.rotate_left(turn);
+        self.corners.rotate_left(turn);
+        self
+    }
+}
+
 /// Every section resampled to one vertex count, vertex `j` of each in correspondence with
 /// vertex `j` of the others — the whole of what makes this a loft rather than a morph.
 ///
-/// **Corners to corners when the counts agree, arc length otherwise**, which is the rule a
-/// NURBS loft follows: where every section has the same number of corners, corner `j` of each
-/// is matched to corner `j` of the next — the cyclic shift chosen so the matched corners move
-/// least in frame coordinates, so nothing twists that was not drawn twisted — and the run between
-/// two corners is sampled at the same shares of its own length and turn in every section
-/// ([`Loop::spaced`]), so corners land on corners and straight runs stay straight. Where the counts
-/// differ, or no section has a corner, every section keeps its own corners exactly and spreads
-/// the rest of the budget round its perimeter by the same measure, with its start chosen to move
-/// least against the section before it; corner `j` then runs to whatever lies at the same share of
-/// the way round, which is what lofting a square into a circle means. "Corner" here is
-/// [`Loop::corners`]' word, which takes in the ends of long straight runs.
+/// **Corners to corners between the sections that have as many, arc length otherwise**, which
+/// is the rule a NURBS loft follows. Where every section has the same number of corners,
+/// corner `j` of each is matched to corner `j` of the next — the cyclic shift chosen so the
+/// matched corners move least in frame coordinates, so nothing twists that was not drawn
+/// twisted — and the run between two corners is sampled at the same shares of its own length
+/// and turn in every section ([`Loop::spaced`]), so corners land on corners and straight runs
+/// stay straight. A section with no like -- the only one with its number of corners, or with
+/// none -- keeps its own corners exactly and spreads the rest of the budget round its perimeter
+/// by the same measure, with its start chosen to move least against the section before it; a
+/// corner then runs to whatever lies at the same share of the way round, which is what lofting
+/// a square into a circle means. "Corner" here is [`Loop::corners`]' word, which takes in the
+/// ends of long straight runs.
+///
+/// **And where only some of the sections have as many, those are matched to each other**
+/// ([`by_kind`], 2026-11-27). It was all or nothing: of three profiles, two with three corners
+/// and one round, all three were matched by arc, and the two with corners did not send theirs
+/// to each other -- the owner's first loft of drawn profiles, each of whose three edges ran
+/// from a corner to a smooth place one to three vertices from the corner it was drawn to meet.
 ///
 /// Frame coordinates throughout: the frame is rotation-minimising, so "the same place" at two
 /// stations is the place a person would point at.
-fn correspond(sections: &[Vec<Point2<f64>>]) -> Vec<Vec<Point2<f64>>> {
+fn correspond(sections: &[Vec<Point2<f64>>]) -> Vec<Resampled> {
     let loops: Vec<Loop> = sections.iter().map(|s| Loop::new(s)).collect();
     let corners: Vec<Vec<usize>> = loops.iter().map(Loop::corners).collect();
     let most = corners.iter().map(Vec::len).max().unwrap_or(0);
@@ -496,39 +563,79 @@ fn correspond(sections: &[Vec<Point2<f64>>]) -> Vec<Vec<Point2<f64>>> {
     let samples = LOFT_SAMPLES.min(drawn).max(2 * most).max(4);
     let c = corners[0].len();
     if c > 0 && corners.iter().all(|k| k.len() == c) {
-        by_corners(&loops, &corners, samples)
+        let all: Vec<usize> = (0..loops.len()).collect();
+        by_corners(&loops, &corners, &all, Vertices::AsTheyTurn(samples))
     } else {
-        by_arc(&loops, &corners, samples)
+        by_kind(&loops, &corners, samples)
     }
 }
 
-/// [`correspond`] where every section has `c` corners: matched in order, shifted to move least.
-fn by_corners(loops: &[Loop], corners: &[Vec<usize>], samples: usize) -> Vec<Vec<Point2<f64>>> {
-    let c = corners[0].len();
-    // Which of each section's corners is corner 0, chained from the section before.
-    let mut shifts = vec![0usize; loops.len()];
-    for k in 1..loops.len() {
-        let previous = |j: usize| loops[k - 1].points[corners[k - 1][(j + shifts[k - 1]) % c]];
+/// How many vertices sections matched corner to corner are given.
+#[derive(Clone, Copy)]
+enum Vertices {
+    /// What each run between two corners needs for how much it turns, and no more than this
+    /// many in all ([`run_counts`]): every section is matched, and the count is theirs to set.
+    AsTheyTurn(usize),
+    /// This many exactly, shared among the runs by their length and turn ([`run_shares`]): what
+    /// sections matched beside others that are not must have, to have as many as they.
+    Exactly(usize),
+}
+
+/// The sections `members` of `loops`, which have as many corners as each other, matched corner
+/// to corner in the order given, each shifted to move least against the one before it.
+fn by_corners(loops: &[Loop], corners: &[Vec<usize>], members: &[usize], vertices: Vertices) -> Vec<Resampled> {
+    let c = corners[members[0]].len();
+    // Which of each section's corners is corner 0, chained from the member before.
+    let mut shifts = vec![0usize; members.len()];
+    for i in 1..members.len() {
+        let (k, before) = (members[i], members[i - 1]);
+        let previous = |j: usize| loops[before].points[corners[before][(j + shifts[i - 1]) % c]];
         let cost = |s: usize| -> f64 {
             (0..c).map(|j| (loops[k].points[corners[k][(j + s) % c]] - previous(j)).norm_squared()).sum()
         };
-        shifts[k] = (0..c).min_by(|a, b| cost(*a).total_cmp(&cost(*b))).unwrap_or(0);
+        shifts[i] = (0..c).min_by(|a, b| cost(*a).total_cmp(&cost(*b))).unwrap_or(0);
     }
-    let run_length = |k: usize, j: usize| -> f64 {
-        let (from, to) = (corners[k][(j + shifts[k]) % c], corners[k][(j + 1 + shifts[k]) % c]);
-        let (a, b) = (loops[k].arc[from], loops[k].arc[to]);
-        (b - a).rem_euclid(loops[k].perimeter().max(1e-12)).max(if c == 1 { loops[k].perimeter() } else { 0.0 })
+    // Run `j` of member `i`, as the two vertices of its own section it runs between.
+    let ends = |i: usize, j: usize| {
+        let own = &corners[members[i]];
+        (own[(j + shifts[i]) % c], own[(j + 1 + shifts[i]) % c])
     };
-    let counts = run_counts(loops, corners, &shifts, &run_length, samples);
-    (0..loops.len())
-        .map(|k| {
-            let mut out = Vec::with_capacity(counts.iter().sum());
+    let run_length = |i: usize, j: usize| -> f64 {
+        let l = &loops[members[i]];
+        let (from, to) = ends(i, j);
+        (l.arc[to] - l.arc[from]).rem_euclid(l.perimeter().max(1e-12)).max(if c == 1 { l.perimeter() } else { 0.0 })
+    };
+    // The turn inside a run: the absolute turn at every vertex strictly between its two corners.
+    let run_turn = |i: usize, j: usize| -> f64 {
+        let l = &loops[members[i]];
+        let n = l.points.len();
+        let (from, to) = ends(i, j);
+        let mut at = (from + 1) % n;
+        let (mut total, mut guard) = (0.0, 0);
+        while at != to && guard < n {
+            total += l.turns[at];
+            at = (at + 1) % n;
+            guard += 1;
+        }
+        total
+    };
+    let counts = match vertices {
+        Vertices::AsTheyTurn(ceiling) => run_counts(members.len(), c, &run_length, &run_turn, ceiling),
+        Vertices::Exactly(total) => run_shares(members.len(), c, &run_length, &run_turn, total),
+    };
+    (0..members.len())
+        .map(|i| {
+            let l = &loops[members[i]];
+            let total: usize = counts.iter().sum();
+            let (mut points, mut marks) = (Vec::with_capacity(total), Vec::with_capacity(total));
             for j in 0..c {
-                let from = loops[k].arc[corners[k][(j + shifts[k]) % c]];
-                let shares: Vec<f64> = (0..counts[j]).map(|i| i as f64 / counts[j] as f64).collect();
-                out.extend(loops[k].spaced(from, run_length(k, j), &shares).into_iter().map(|s| loops[k].at(s)));
+                let from = l.arc[ends(i, j).0];
+                let shares: Vec<f64> = (0..counts[j]).map(|s| s as f64 / counts[j] as f64).collect();
+                points.extend(l.spaced(from, run_length(i, j), &shares).into_iter().map(|s| l.at(s)));
+                // Each run starts on its corner; the rest of it is the curve between two.
+                marks.extend((0..counts[j]).map(|s| s == 0));
             }
-            out
+            Resampled { points, corners: marks }
         })
         .collect()
 }
@@ -537,45 +644,27 @@ fn by_corners(loops: &[Loop], corners: &[Vec<usize>], samples: usize) -> Vec<Vec
 /// [`LOFT_SAMPLES`] vertices round a 40 mm circle give, `40·(1 − cos(π/64))` = 0.048 mm.
 const LOFT_SAG_MM: f64 = 0.05;
 
-/// How many vertices each run between two corners gets: **by how much it turns, not by how
-/// long it is.** A run that is straight in every section needs only its corner -- the polygon
-/// through the matched corners is the drawn shape exactly, so two squares are four vertices --
-/// and a curved one needs enough that its chords sit within [`LOFT_SAG_MM`] of it: an arc of turn
-/// `θ` and length `L` has radius `L/θ`, and `N` chords sag `(L/θ)(1 − cos(θ/2N)) ≈ θL/(8N²)`, so
-/// `N = ⌈√(θL / 8·sag)⌉`, the most any section asks. A full circle of 40 mm radius asks 63, the
-/// figure [`LOFT_SAMPLES`] was measured at; a loft that asks more than the ceiling `samples` is
-/// scaled down to it, every run keeping at least its corner, and one under four is made up on
-/// its longest run so the polygon can be walked.
+/// How many vertices each run between two corners gets, of `sections` matched corner to corner
+/// with `c` corners each: **by how much it turns, not by how long it is.** A run that is straight
+/// in every section needs only its corner -- the polygon through the matched corners is the drawn
+/// shape exactly, so two squares are four vertices -- and a curved one needs enough that its
+/// chords sit within [`LOFT_SAG_MM`] of it: an arc of turn `θ` and length `L` has radius `L/θ`,
+/// and `N` chords sag `(L/θ)(1 − cos(θ/2N)) ≈ θL/(8N²)`, so `N = ⌈√(θL / 8·sag)⌉`, the most any
+/// section asks. A full circle of 40 mm radius asks 63, the figure [`LOFT_SAMPLES`] was measured
+/// at; a loft that asks more than the ceiling `samples` is scaled down to it, every run keeping
+/// at least its corner, and one under four is made up on its longest run so the polygon can be
+/// walked.
 fn run_counts(
-    loops: &[Loop],
-    corners: &[Vec<usize>],
-    shifts: &[usize],
+    sections: usize,
+    c: usize,
     run_length: &dyn Fn(usize, usize) -> f64,
+    run_turn: &dyn Fn(usize, usize) -> f64,
     samples: usize,
 ) -> Vec<usize> {
-    let c = corners[0].len();
-    // The turn inside run `j` of section `k`: the absolute turn at every vertex strictly between
-    // its two corners.
-    let turn = |k: usize, j: usize| -> f64 {
-        let l = &loops[k];
-        let n = l.points.len();
-        let (from, to) = (corners[k][(j + shifts[k]) % c], corners[k][(j + 1 + shifts[k]) % c]);
-        let mut i = (from + 1) % n;
-        let mut total = 0.0;
-        let mut guard = 0;
-        while i != to && guard < n {
-            let before = l.points[i] - l.points[(i + n - 1) % n];
-            let after = l.points[(i + 1) % n] - l.points[i];
-            total += (before.x * after.y - before.y * after.x).atan2(before.dot(&after)).abs();
-            i = (i + 1) % n;
-            guard += 1;
-        }
-        total
-    };
     let mut counts: Vec<usize> = (0..c)
         .map(|j| {
-            (0..loops.len())
-                .map(|k| (turn(k, j) * run_length(k, j) / (8.0 * LOFT_SAG_MM)).sqrt().ceil() as usize)
+            (0..sections)
+                .map(|k| (run_turn(k, j) * run_length(k, j) / (8.0 * LOFT_SAG_MM)).sqrt().ceil() as usize)
                 .max()
                 .unwrap_or(0)
                 .max(1)
@@ -600,7 +689,7 @@ fn run_counts(
     while counts.iter().sum::<usize>() < 4 {
         let longest = (0..c)
             .max_by(|a, b| {
-                let len = |j: usize| (0..loops.len()).map(|k| run_length(k, j)).fold(0.0, f64::max);
+                let len = |j: usize| (0..sections).map(|k| run_length(k, j)).fold(0.0, f64::max);
                 len(*a).total_cmp(&len(*b))
             })
             .unwrap_or(0);
@@ -609,61 +698,147 @@ fn run_counts(
     counts
 }
 
-/// [`correspond`] where the corner counts differ: each section keeps its own corners and
-/// spreads the rest by [`Loop::spaced`], starting where it moves least against the section before.
-fn by_arc(loops: &[Loop], corners: &[Vec<usize>], samples: usize) -> Vec<Vec<Point2<f64>>> {
-    // A section's vertices from a start `s0` millimetres round: its corners where they are, and
-    // the rest at even shares of the perimeter from the start, all in arc order from it.
-    let sampled = |k: usize, s0: f64| -> Vec<Point2<f64>> {
-        let total = loops[k].perimeter().max(1e-12);
-        let even = samples - corners[k].len();
-        let shares: Vec<f64> = (0..even).map(|i| (i as f64 + 0.5) / even as f64).collect();
-        let mut at: Vec<f64> = corners[k]
-            .iter()
-            .map(|&i| (loops[k].arc[i] - s0).rem_euclid(total))
-            .chain(loops[k].spaced(s0, total, &shares).into_iter().map(|s| s - s0))
-            .collect();
-        at.sort_by(|a, b| a.total_cmp(b));
-        at.into_iter().map(|s| loops[k].at(s0 + s)).collect()
-    };
-    let mut out: Vec<Vec<Point2<f64>>> = Vec::with_capacity(loops.len());
-    for k in 0..loops.len() {
-        let start = if k == 0 {
-            // Where the first section crosses its own +u axis, or the nearest vertex to it: a
-            // start that depends on the frame and not on where the curve happened to begin.
-            let n = loops[0].points.len();
-            let best = (0..n)
-                .max_by(|a, b| {
-                    let dir = |i: usize| {
-                        let d = loops[0].points[i].coords;
-                        d.x / d.norm().max(1e-12)
-                    };
-                    dir(*a).total_cmp(&dir(*b))
+/// How many vertices each run between two matched corners gets when the sections are to have
+/// `total` between them: its corner, and of the rest a share by the measure a section matched
+/// by arc is spread by -- its length and its turn, half each ([`Loop::spaced`]) -- taken where
+/// that is largest among the sections. So a section matched to its like has its vertices about
+/// where a section beside it that has no like has them, as near as whole vertices allow, and
+/// the two meet vertex for vertex without one crowding where the other is sparse.
+fn run_shares(
+    sections: usize,
+    c: usize,
+    run_length: &dyn Fn(usize, usize) -> f64,
+    run_turn: &dyn Fn(usize, usize) -> f64,
+    total: usize,
+) -> Vec<usize> {
+    let measures: Vec<Vec<f64>> = (0..sections)
+        .map(|k| {
+            let lengths: Vec<f64> = (0..c).map(|j| run_length(k, j)).collect();
+            let turns: Vec<f64> = (0..c).map(|j| run_turn(k, j)).collect();
+            let (length, turn) = (lengths.iter().sum::<f64>().max(1e-12), turns.iter().sum::<f64>());
+            (0..c)
+                .map(|j| {
+                    let by_length = lengths[j] / length;
+                    if turn > SOME_TURN { 0.5 * by_length + 0.5 * turns[j] / turn } else { by_length }
                 })
-                .unwrap_or(0);
-            loops[0].arc[best]
-        } else {
-            // The start that moves the vertices least from the section before, out of twice as
-            // many candidates as vertices.
-            let total = loops[k].perimeter();
-            let candidates = 2 * samples;
-            (0..candidates)
-                .map(|n| total * n as f64 / candidates as f64)
-                .min_by(|a, b| {
-                    let cost = |s0: f64| -> f64 {
-                        sampled(k, s0)
-                            .iter()
-                            .zip(&out[k - 1])
-                            .map(|(p, q)| (p - q).norm_squared())
-                            .sum()
-                    };
-                    cost(*a).total_cmp(&cost(*b))
-                })
-                .unwrap_or(0.0)
-        };
-        out.push(sampled(k, start));
+                .collect()
+        })
+        .collect();
+    let weights: Vec<f64> = (0..c).map(|j| measures.iter().map(|m| m[j]).fold(0.0, f64::max)).collect();
+    let whole = weights.iter().sum::<f64>().max(1e-12);
+    let spare = total.saturating_sub(c) as f64;
+    let wanted: Vec<f64> = weights.iter().map(|w| spare * w / whole).collect();
+    let mut counts: Vec<usize> = wanted.iter().map(|w| 1 + w.floor() as usize).collect();
+    // What rounding down left over, to the runs it cost most.
+    let mut left = total.saturating_sub(counts.iter().sum());
+    while left > 0 {
+        let short = |j: usize| wanted[j] - (counts[j] - 1) as f64;
+        let j = (0..c).max_by(|a, b| short(*a).total_cmp(&short(*b))).unwrap_or(0);
+        counts[j] += 1;
+        left -= 1;
     }
-    out
+    counts
+}
+
+/// A section's vertices from a start `s0` millimetres round: its corners where they are, and
+/// the rest at even shares of the perimeter from the start by [`Loop::spaced`]'s measure, all in
+/// arc order from it.
+fn sampled_by_arc(l: &Loop, corners: &[usize], samples: usize, s0: f64) -> Resampled {
+    let total = l.perimeter().max(1e-12);
+    let even = samples - corners.len();
+    let shares: Vec<f64> = (0..even).map(|i| (i as f64 + 0.5) / even as f64).collect();
+    let mut at: Vec<(f64, bool)> = corners
+        .iter()
+        .map(|&i| ((l.arc[i] - s0).rem_euclid(total), true))
+        .chain(l.spaced(s0, total, &shares).into_iter().map(|s| (s - s0, false)))
+        .collect();
+    at.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Resampled {
+        points: at.iter().map(|(s, _)| l.at(s0 + s)).collect(),
+        corners: at.iter().map(|(_, corner)| *corner).collect(),
+    }
+}
+
+/// Where the first section of a loft starts when it is matched by arc: where it crosses its own
+/// `+u` axis, or the nearest vertex to it -- a start that depends on the frame and not on where
+/// the curve happened to begin.
+fn first_start(l: &Loop) -> f64 {
+    let n = l.points.len();
+    let best = (0..n)
+        .max_by(|a, b| {
+            let dir = |i: usize| {
+                let d = l.points[i].coords;
+                d.x / d.norm().max(1e-12)
+            };
+            dir(*a).total_cmp(&dir(*b))
+        })
+        .unwrap_or(0);
+    l.arc[best]
+}
+
+/// The start that moves a section's vertices least from the section `before` it, out of twice
+/// as many candidates as vertices.
+fn nearest_start(l: &Loop, corners: &[usize], samples: usize, before: &Resampled) -> f64 {
+    let total = l.perimeter();
+    let candidates = 2 * samples;
+    (0..candidates)
+        .map(|n| total * n as f64 / candidates as f64)
+        .min_by(|a, b| {
+            let cost = |s0: f64| -> f64 {
+                sampled_by_arc(l, corners, samples, s0)
+                    .points
+                    .iter()
+                    .zip(&before.points)
+                    .map(|(p, q)| (p - q).norm_squared())
+                    .sum()
+            };
+            cost(*a).total_cmp(&cost(*b))
+        })
+        .unwrap_or(0.0)
+}
+
+/// How many vertices on `section` is to be turned for its vertices to move least from those of
+/// the section `before` it.
+fn least_turn(section: &Resampled, before: &Resampled) -> usize {
+    let n = section.points.len();
+    let cost = |turn: usize| -> f64 {
+        (0..n).map(|j| (section.points[(j + turn) % n] - before.points[j % before.points.len()]).norm_squared()).sum()
+    };
+    (0..n).min_by(|a, b| cost(*a).total_cmp(&cost(*b))).unwrap_or(0)
+}
+
+/// [`correspond`] where the sections do not all have as many corners: **those that have as many
+/// as each other are matched corner to corner, and each of the rest by arc**, with all of them
+/// given the same number of vertices and each laid to move least against the section before it.
+///
+/// Sections are taken in the order they are listed. One that has a like later in the list is
+/// laid with every such like at once, corner to corner ([`by_corners`]), and the set of them
+/// turned as one against the section before the first, so that their corners stay on the same
+/// vertices in all of them whatever stands between; one that has none keeps its own corners and
+/// spreads the rest by [`Loop::spaced`], starting where it moves least against the section before.
+fn by_kind(loops: &[Loop], corners: &[Vec<usize>], samples: usize) -> Vec<Resampled> {
+    let mut laid: Vec<Option<Resampled>> = loops.iter().map(|_| None).collect();
+    for k in 0..loops.len() {
+        if laid[k].is_some() {
+            continue;
+        }
+        let before = k.checked_sub(1).and_then(|b| laid[b].clone());
+        let like: Vec<usize> = (k..loops.len()).filter(|m| corners[*m].len() == corners[k].len()).collect();
+        if !corners[k].is_empty() && like.len() > 1 {
+            let matched = by_corners(loops, corners, &like, Vertices::Exactly(samples));
+            let turn = before.as_ref().map_or(0, |b| least_turn(&matched[0], b));
+            for (m, section) in like.iter().zip(matched) {
+                laid[*m] = Some(section.turned(turn));
+            }
+        } else {
+            let start = match &before {
+                None => first_start(&loops[k]),
+                Some(b) => nearest_start(&loops[k], &corners[k], samples, b),
+            };
+            laid[k] = Some(sampled_by_arc(&loops[k], &corners[k], samples, start));
+        }
+    }
+    laid.into_iter().flatten().collect()
 }
 
 /// An open polyline, read by arc length from its first point.
@@ -760,7 +935,7 @@ impl Strand {
 /// same shares of its own length in every chain; otherwise each keeps its own corners and spreads
 /// the rest evenly along itself. An open chain has a first point, so there is no start to search
 /// for, only a direction.
-fn correspond_open(sections: &[Vec<Point2<f64>>]) -> Vec<Vec<Point2<f64>>> {
+fn correspond_open(sections: &[Vec<Point2<f64>>]) -> Vec<Resampled> {
     let mut strands: Vec<Strand> = Vec::with_capacity(sections.len());
     for s in sections {
         let strand = Strand::new(s);
@@ -810,15 +985,19 @@ fn correspond_open(sections: &[Vec<Point2<f64>>]) -> Vec<Vec<Point2<f64>>> {
         }
         return (0..strands.len())
             .map(|k| {
-                let mut out = Vec::with_capacity(counts.iter().sum::<usize>() + 1);
+                let total = counts.iter().sum::<usize>() + 1;
+                let (mut points, mut marks) = (Vec::with_capacity(total), Vec::with_capacity(total));
                 for j in 0..=c {
                     let (from, to) = (strands[k].arc[all[k][j]], strands[k].arc[all[k][j + 1]]);
                     for i in 0..counts[j] {
-                        out.push(strands[k].at(from + (to - from) * i as f64 / counts[j] as f64));
+                        points.push(strands[k].at(from + (to - from) * i as f64 / counts[j] as f64));
+                        // Each run starts on a corner, or on the chain's own first point.
+                        marks.push(i == 0);
                     }
                 }
-                out.push(*strands[k].points.last().expect("two points"));
-                out
+                points.push(*strands[k].points.last().expect("two points"));
+                marks.push(true);
+                Resampled { points, corners: marks }
             })
             .collect();
     }
@@ -828,18 +1007,273 @@ fn correspond_open(sections: &[Vec<Point2<f64>>]) -> Vec<Vec<Point2<f64>>> {
         .map(|(strand, kept)| {
             let total = strand.length();
             let even = samples - 2 - kept.len();
-            let mut at: Vec<f64> = kept
+            let mut at: Vec<(f64, bool)> = kept
                 .iter()
-                .map(|&i| strand.arc[i])
-                .chain((0..even).map(|i| total * (i as f64 + 1.0) / (even as f64 + 1.0)))
+                .map(|&i| (strand.arc[i], true))
+                .chain((0..even).map(|i| (total * (i as f64 + 1.0) / (even as f64 + 1.0), false)))
                 .collect();
-            at.sort_by(|a, b| a.total_cmp(b));
-            std::iter::once(strand.points[0])
-                .chain(at.into_iter().map(|s| strand.at(s)))
-                .chain(std::iter::once(*strand.points.last().expect("two points")))
-                .collect()
+            at.sort_by(|a, b| a.0.total_cmp(&b.0));
+            Resampled {
+                points: std::iter::once(strand.points[0])
+                    .chain(at.iter().map(|(s, _)| strand.at(*s)))
+                    .chain(std::iter::once(*strand.points.last().expect("two points")))
+                    .collect(),
+                corners: std::iter::once(true)
+                    .chain(at.iter().map(|(_, corner)| *corner))
+                    .chain(std::iter::once(true))
+                    .collect(),
+            }
         })
         .collect()
+}
+
+/// The most a piece of a section's curve may slope off its own chord at either end.
+///
+/// A vertex the curve bends smoothly through turns under [`CORNER_DEGREES`] where its section
+/// was drawn, so the slopes there are a few hundredths; between two sections the vertices
+/// travel, and nothing says what the polygon they make turns. Held to this a piece is always a
+/// graph over its chord that leans less than its own length, which is what its reading and its
+/// reach are worked out for.
+const SLOPE_LIMIT: f64 = 0.5;
+
+/// The slopes of a section's curve at a vertex it bends smoothly through, off the chord that
+/// arrives there and off the one that leaves: `(arrive, leave)`, each the tangent of the angle
+/// the curve makes with that chord, positive to the chord's left.
+///
+/// The curve's direction at the vertex is that of the parabola through it and its two
+/// neighbours, each chord weighted by the other's length squared: `|after|² before + |before|²
+/// after`. For even chords that is the bisector, and for uneven ones it leans as a circle
+/// through the three points does, which is the reading that is right for a curve sampled
+/// unevenly. Where a straight meets an arc it would bend the straight, which is why the end of
+/// a long straight run is kept as a corner ([`Loop::corners`]) and never comes here. Written
+/// without a square root: the slope off `before` is `before × after` over `|after|² + before ·
+/// after`, and off `after` the same cross over `|before|² + before · after` with its sign
+/// turned. The shader's `loft_joint_slopes`.
+fn joint_slopes(before: Vector2<f64>, after: Vector2<f64>) -> (f64, f64) {
+    (arriving_slope(before, after), leaving_slope(before, after))
+}
+
+/// [`joint_slopes`]' first: the curve's slope off `before` where it arrives at the vertex
+/// between the two chords. The shader's `loft_arriving_slope`.
+fn arriving_slope(before: Vector2<f64>, after: Vector2<f64>) -> f64 {
+    let cross = before.x * after.y - before.y * after.x;
+    (cross / (after.norm_squared() + before.dot(&after)).max(1e-300)).clamp(-SLOPE_LIMIT, SLOPE_LIMIT)
+}
+
+/// [`joint_slopes`]' second: the curve's slope off `after` where it leaves the vertex between
+/// the two chords. The shader's `loft_leaving_slope`.
+fn leaving_slope(before: Vector2<f64>, after: Vector2<f64>) -> f64 {
+    let cross = before.x * after.y - before.y * after.x;
+    -(cross / (before.norm_squared() + before.dot(&after)).max(1e-300)).clamp(-SLOPE_LIMIT, SLOPE_LIMIT)
+}
+
+/// The slopes a piece is read with at its two ends, given the ones the curve would leave its
+/// first vertex and arrive at its second on were both smooth. A corner has no neighbour to
+/// share a direction with, so the piece takes there the slope that makes it a parabola from its
+/// other end -- equal and opposite -- and lies along its chord where both its ends are corners,
+/// which is what keeps a straight side straight.
+fn piece_slopes(leave: f64, arrive: f64, from_corner: bool, to_corner: bool) -> (f64, f64) {
+    match (from_corner, to_corner) {
+        (false, false) => (leave, arrive),
+        (true, false) => (-arrive, arrive),
+        (false, true) => (leave, -leave),
+        (true, true) => (0.0, 0.0),
+    }
+}
+
+/// How far a piece's curve stands off its chord a share `s` along it, in chord lengths and to
+/// the chord's left: the cubic `m1 h10(s) + m2 h11(s)` that leaves on slope `m1` and arrives on
+/// `m2`, nought at both ends.
+fn piece_height(m1: f64, m2: f64, s: f64) -> f64 {
+    s * (1.0 - s) * (m1 - (m1 + m2) * s)
+}
+
+/// The slope of [`piece_height`] there.
+fn piece_slope(m1: f64, m2: f64, s: f64) -> f64 {
+    (1.0 - 2.0 * s) * (m1 - (m1 + m2) * s) - s * (1.0 - s) * (m1 + m2)
+}
+
+/// The most a piece whose chord is `len2` long, squared, stands off that chord, squared:
+/// `4/27` is the most either of the cubic's two terms reaches.
+fn piece_reach2(len2: f64, m1: f64, m2: f64) -> f64 {
+    let most = 4.0 / 27.0 * (m1.abs() + m2.abs());
+    most * most * len2
+}
+
+/// Where a point lands on one piece of a section's curve.
+#[derive(Clone, Copy)]
+struct Foot {
+    /// The distance from the point to the place, squared, in millimetres.
+    d2: f64,
+    /// The place, as a share of the way along the piece's chord.
+    s: f64,
+    /// The point from the place, along the chord and to its left, in chord lengths.
+    dx: f64,
+    dy: f64,
+    /// The piece's two slopes, for the curve's direction at the place.
+    m1: f64,
+    m2: f64,
+    /// Whether the place is a corner of the section, which has no one direction to be left of.
+    at_corner: bool,
+    /// The most the piece stands off its chord, squared ([`piece_reach2`]).
+    reach2: f64,
+}
+
+impl Foot {
+    /// Whether the point is to the left of the curve's own direction at the place: inside,
+    /// since a section runs counter-clockwise.
+    fn left(&self) -> bool {
+        self.dy - piece_slope(self.m1, self.m2, self.s) * self.dx > 0.0
+    }
+}
+
+/// The nearest place on a piece to a point that is `along` its chord and `left` of it, in chord
+/// lengths, the chord's own foot a share `s0` along it and the chord `len2` long, squared --
+/// between the chord `before` it and the chord `after` it, which give it its slopes. The
+/// shader's `loft_piece_foot`, line for line.
+///
+/// **One Newton step from the chord's own foot, and the nearer of the two.** In the chord's
+/// coordinates the piece is the graph of a cubic, so the squared distance to it along the chord
+/// has a first and a second derivative in closed form, and from the foot of the perpendicular
+/// to the chord -- which is the curve's own foot wherever the point is on the curve -- one step
+/// lands within the square of how far off that was. Held to the piece's two ends, so a point
+/// past either is read against the vertex there, where the next piece takes over at the same
+/// distance; and where the second derivative gives out, on the far side of the piece's centre of
+/// curvature, the step goes the whole way to the end it points at. Whichever of the two places
+/// is nearer is kept, so a step that went astray is never worse than the chord's foot, and
+/// every reading is the distance to a point of the curve -- continuous, and the least of them
+/// over a section's pieces never less than the distance to the section.
+#[allow(clippy::too_many_arguments)]
+fn piece_foot(
+    along: f64,
+    left: f64,
+    s0: f64,
+    len2: f64,
+    before: Vector2<f64>,
+    ab: Vector2<f64>,
+    after: Vector2<f64>,
+    from_corner: bool,
+    to_corner: bool,
+) -> Foot {
+    let (m1, m2) = piece_slopes(leaving_slope(before, ab), arriving_slope(ab, after), from_corner, to_corner);
+    let sum = m1 + m2;
+    let lean = m1 - sum * s0;
+    let (dx0, dy0) = (along - s0, left - s0 * (1.0 - s0) * lean);
+    let slope = (1.0 - 2.0 * s0) * lean - s0 * (1.0 - s0) * sum;
+    let bend = 6.0 * sum * s0 - 4.0 * m1 - 2.0 * m2;
+    let s1 = (s0 + (dx0 + dy0 * slope) / (1.0 + slope * slope - dy0 * bend).max(1e-6)).clamp(0.0, 1.0);
+    let (dx1, dy1) = (along - s1, left - piece_height(m1, m2, s1));
+    let (r0, r1) = (dx0 * dx0 + dy0 * dy0, dx1 * dx1 + dy1 * dy1);
+    let (s, dx, dy, r) = if r1 <= r0 { (s1, dx1, dy1, r1) } else { (s0, dx0, dy0, r0) };
+    Foot {
+        d2: r * len2,
+        s,
+        dx,
+        dy,
+        m1,
+        m2,
+        at_corner: (s <= 0.0 && from_corner) || (s >= 1.0 && to_corner),
+        reach2: piece_reach2(len2, m1, m2),
+    }
+}
+
+/// The distance from `q` to the chord from `a` to `b`, squared. The shader's
+/// `loft_chord_distance2`.
+fn chord_distance2(q: Point2<f64>, a: Point2<f64>, b: Point2<f64>) -> f64 {
+    let ab = b - a;
+    let len2 = ab.norm_squared();
+    let s = if len2 > 0.0 { ((q - a).dot(&ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
+    (q - (a + ab * s)).norm_squared()
+}
+
+/// [`piece_foot`] for the piece between the second and third of four vertices in a row, each
+/// with whether the section's curve turns a corner at it. The shader's `loft_window_foot`.
+fn window_foot(q: Point2<f64>, four: &[(Point2<f64>, bool)]) -> Foot {
+    let (a, b) = (four[1].0, four[2].0);
+    let ab = b - a;
+    let len2 = ab.norm_squared();
+    let w = q - a;
+    if len2 <= 1e-20 {
+        // Two vertices in one place: a piece with no chord is a point, with no direction.
+        return Foot { d2: w.norm_squared(), s: 0.0, dx: 0.0, dy: 0.0, m1: 0.0, m2: 0.0, at_corner: true, reach2: 0.0 };
+    }
+    let along = w.dot(&ab) / len2;
+    let left = (ab.x * w.y - ab.y * w.x) / len2;
+    piece_foot(along, left, along.clamp(0.0, 1.0), len2, a - four[0].0, ab, four[3].0 - b, four[1].1, four[2].1)
+}
+
+/// Vertex `j` of the section at `t` through span `i` of `stations`: on the straight run between
+/// its two listed positions, or on the Hermite rail through them with the slopes the stations
+/// hold.
+fn rail_vertex(stations: &[Station], smooth: Smooth, i: usize, t: f64, j: usize) -> Point2<f64> {
+    let (a, b) = (stations[i].vertices[j], stations[i + 1].vertices[j]);
+    match smooth {
+        Smooth::Linear => a + (b - a) * t,
+        Smooth::Hermite => {
+            let h = stations[i + 1].at - stations[i].at;
+            let (m0, m1) = (stations[i].slopes[j], stations[i + 1].slopes[j]);
+            let (t2, t3) = (t * t, t * t * t);
+            let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+            let h10 = t3 - 2.0 * t2 + t;
+            let h01 = -2.0 * t3 + 3.0 * t2;
+            let h11 = t3 - t2;
+            Point2::from(a.coords * h00 + m0 * (h10 * h) + b.coords * h01 + m1 * (h11 * h))
+        }
+    }
+}
+
+/// The section at `t` through span `i`, as its curve stands off its vertices' polygon: the most
+/// any piece does, in millimetres, and each piece's curve off its chord a third and two thirds
+/// of the way along it, as vectors in the section's plane.
+fn curve_off_the_chords(stations: &[Station], smooth: Smooth, i: usize, t: f64) -> (f64, Vec<Vector2<f64>>) {
+    let n = stations[i].vertices.len();
+    let corner = |j: usize| stations[i].corners[j] || stations[i + 1].corners[j];
+    let at: Vec<Point2<f64>> = (0..n).map(|j| rail_vertex(stations, smooth, i, t, j)).collect();
+    let mut most = 0.0f64;
+    let mut off = Vec::with_capacity(2 * n);
+    for j in 0..n {
+        let (before, a, b, next) = (at[(j + n - 1) % n], at[j], at[(j + 1) % n], at[(j + 2) % n]);
+        let ab = b - a;
+        let leave = joint_slopes(a - before, ab).1;
+        let arrive = joint_slopes(ab, next - b).0;
+        let (m1, m2) = piece_slopes(leave, arrive, corner(j), corner((j + 1) % n));
+        most = most.max(piece_reach2(ab.norm_squared(), m1, m2).sqrt());
+        let across = Vector2::new(-ab.y, ab.x);
+        off.push(across * piece_height(m1, m2, 1.0 / 3.0));
+        off.push(across * piece_height(m1, m2, 2.0 / 3.0));
+    }
+    (most, off)
+}
+
+/// What reading a loft's sections as curves adds to its two bounds: how far the curve stands
+/// outside the polygon of its vertices at most, in millimetres, and how fast that standing-off
+/// moves along the path at most, in millimetres a millimetre of arc.
+///
+/// **Sampled, nine sections a span, and the one part of the loft's bound that is.** A piece's
+/// reach is in closed form at any one section ([`piece_reach2`]); what is sampled is where
+/// between two listed sections it is largest, and how fast it changes there, which for sections
+/// that keep their shape is nothing and for a square lofted into a circle is a twentieth of a
+/// millimetre over the whole span.
+fn curves_off_their_polygons(stations: &[Station], smooth: Smooth) -> (f64, f64) {
+    let (mut most, mut fastest) = (0.0f64, 0.0f64);
+    for i in 0..stations.len().saturating_sub(1) {
+        let h = stations[i + 1].at - stations[i].at;
+        for step in 0..=8 {
+            most = most.max(curve_off_the_chords(stations, smooth, i, step as f64 / 8.0).0);
+        }
+        if h > 0.0 {
+            let d = 1.0 / 64.0;
+            for step in 0..8 {
+                let t = (step as f64 + 0.5) / 8.0;
+                let before = curve_off_the_chords(stations, smooth, i, t - d).1;
+                let after = curve_off_the_chords(stations, smooth, i, t + d).1;
+                for (a, b) in before.iter().zip(&after) {
+                    fastest = fastest.max((b - a).norm() / (2.0 * d * h));
+                }
+            }
+        }
+    }
+    (most, fastest)
 }
 
 impl Lofted {
@@ -925,9 +1359,10 @@ impl Lofted {
             .iter()
             .zip(resampled)
             .enumerate()
-            .map(|(k, (at, vertices))| Station {
+            .map(|(k, (at, section))| Station {
                 at: *at,
-                vertices,
+                vertices: section.points,
+                corners: section.corners,
                 slopes: Vec::new(),
                 band: wall.and_then(|(bands, _)| bands.get(k).copied()).unwrap_or((0.0, 0.0)),
             })
@@ -978,6 +1413,23 @@ impl Lofted {
                 }
             }
         }
+        // **A section is read as the curve through its vertices, which stands outside their
+        // polygon** by up to a twentieth of a millimetre where it is round, and moves along the
+        // path as the vertices do and a little of its own besides. The tube and the rate both
+        // take it, so the extent, the fold test and the divisor are the curve's. An open chain
+        // is read from its chords still.
+        // **And the path it is read from is the cubic through the centerline's walk**, which
+        // stands off the legs every bound here is taken against ([`crate::swept::walk_bulge`]):
+        // nought for a centerline built from points, whose every joint is a corner.
+        hull += crate::swept::walk_bulge(&spine, frame.tangents());
+        let mut curve_reach = 0.0;
+        if !open {
+            let (off, moving) = curves_off_their_polygons(&stations, smooth);
+            // A quarter over what was sampled, since the reading leans on it between samples.
+            curve_reach = 1.25 * off;
+            hull += curve_reach;
+            along += moving;
+        }
         let overshoot = (hull - reach).max(0.0);
         // **A band reaches past its curve, and moves along the path at a rate of its own.** Round
         // a loop only the outward offset puts material further out; along an open chain either
@@ -1026,6 +1478,7 @@ impl Lofted {
             tilts,
             overshoot,
             bend: product,
+            curve_reach,
             rims: crate::graph_field::Rim::default(),
             wall: wall.map(|(_, kind)| kind),
         })
@@ -1128,6 +1581,33 @@ impl Lofted {
         &self.stations[k].vertices
     }
 
+    /// The most any section's curve stands off the polygon of its vertices, anywhere along the
+    /// loft, in millimetres -- what a reading takes off a chord's distance to say how near the
+    /// curve on it can be, and what the shader is handed for the same ([`Lofted::section_distance`]).
+    /// Nought where every side is straight.
+    pub fn curve_reach(&self) -> f64 {
+        self.curve_reach
+    }
+
+    /// Which of section `k`'s vertices its own curve turns a corner at, in the vertices' order.
+    pub fn section_corners(&self, k: usize) -> &[bool] {
+        &self.stations[k].corners
+    }
+
+    /// Section `k` as the shader is handed it: each vertex in `x` and `y`, and in `z` one where
+    /// the section's curve turns a corner there and nought where it bends through -- so that
+    /// the shader breaks the curve where the field does. One packing for every caller that
+    /// uploads a loft, as a wall's `packed` is.
+    pub fn section_packed(&self, k: usize) -> Vec<Point3<f64>> {
+        let station = &self.stations[k];
+        station
+            .vertices
+            .iter()
+            .zip(&station.corners)
+            .map(|(q, corner)| Point3::new(q.x, q.y, if *corner { 1.0 } else { 0.0 }))
+            .collect()
+    }
+
     /// Each vertex's rail slope at section `k`, per millimetre of arc, in the vertices' order
     /// -- what the shader is handed beside the section at G1, so a vertex on a rail is two
     /// points and two slopes read rather than four points and two stations computed. Empty
@@ -1136,10 +1616,31 @@ impl Lofted {
         &self.stations[k].slopes
     }
 
-    /// The rotation-minimising normal at each sample of the spine, in order — what the shader
-    /// is handed as the frame, computed on the very polyline it is handed as the spine.
+    /// The rotation-minimising normal at each sample of the spine, in order, computed on the
+    /// very polyline the shader is handed as the spine.
     pub fn frame_normals(&self) -> &[Vector3<f64>] {
         self.frame.normals()
+    }
+
+    /// The frame as the shader is handed it, laid out as a sweep's is
+    /// (`crate::graph_field::sweep_frame`) so that the one landing reads both: the normal at
+    /// each sample; three entries a sweep's lean, twist and flush landing fill, of which a loft
+    /// sends only what its walk's cubic stands off a leg at most; a plane a sample, which only
+    /// a flush sweep reads; and one entry a leg saying which of its two joints are the
+    /// centerline's own corners, where the cubic the sections are read from leaves along the
+    /// leg itself.
+    pub fn frame_packed(&self) -> Vec<Point3<f64>> {
+        let n = self.spine.points().len();
+        let mark = |i: usize| if self.spine.is_corner(i) { 1.0 } else { 0.0 };
+        let bulge = crate::swept::walk_bulge(&self.spine, self.frame.tangents());
+        self.frame
+            .normals()
+            .iter()
+            .map(|normal| Point3::from(*normal))
+            .chain([Point3::new(0.0, -1.0, 1e30), Point3::new(0.0, 0.0, bulge), Point3::new(1.0, 1e30, 1e30)])
+            .chain(std::iter::repeat_n(Point3::origin(), n))
+            .chain((0..n).map(|i| Point3::new(mark(i), mark((i + 1).min(n - 1)), 0.0)))
+            .collect()
     }
 
     /// The least area the section has between two listed ones, as a share of the smaller of
@@ -1210,46 +1711,108 @@ impl Lofted {
     /// Vertex `j` of the section at `t` through span `i`: on the straight run between its two
     /// listed positions, or on the Hermite rail through them with the slopes the stations hold.
     fn vertex(&self, i: usize, t: f64, j: usize) -> Point2<f64> {
-        let (a, b) = (self.stations[i].vertices[j], self.stations[i + 1].vertices[j]);
-        match self.smooth {
-            Smooth::Linear => a + (b - a) * t,
-            Smooth::Hermite => {
-                let h = self.stations[i + 1].at - self.stations[i].at;
-                let (m0, m1) = (self.stations[i].slopes[j], self.stations[i + 1].slopes[j]);
-                let (t2, t3) = (t * t, t * t * t);
-                let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
-                let h10 = t3 - 2.0 * t2 + t;
-                let h01 = -2.0 * t3 + 3.0 * t2;
-                let h11 = t3 - t2;
-                Point2::from(a.coords * h00 + m0 * (h10 * h) + b.coords * h01 + m1 * (h11 * h))
-            }
-        }
+        rail_vertex(&self.stations, self.smooth, i, t, j)
     }
 
-    /// The signed distance from `q` to the section at `t` through span `i` — `Profile`'s own
-    /// walk, the magnitude the nearest segment and the sign crossing parity by the same
-    /// half-open rule, over vertices made on the way rather than stored. The shader's
-    /// `loft_section_distance` is this, line for line.
+    /// The signed distance from `q` to the section at `t` through span `i`, **read as the curve
+    /// through its vertices and not as their polygon**: each side of the polygon a cubic that
+    /// leaves and arrives along the curve's own direction at its two vertices ([`joint_slopes`],
+    /// [`piece_foot`]). The shader's `loft_section_distance` is this, line for line.
+    ///
+    /// **The walk is the polygon's own, and the curve is read after it.** Over vertices made on
+    /// the way rather than stored, the walk takes each chord's distance and the crossing parity,
+    /// as it always did, and keeps which chord was nearest and the second least distance. Then
+    /// the six vertices about that chord are made again, and its piece and the one either side
+    /// of it read as curves. Other ways were built and timed first, four of them here and all
+    /// of them in `fieldform-gpu/examples/loft_cost.rs`: every piece read as a curve cost a
+    /// frame half as much again; reading only the pieces that could be the nearest cost as
+    /// much, since on a graphics card a branch one point of a group takes is paid for by all of
+    /// them; a walk that carried the six vertices with it, to save making them twice, cost a
+    /// third more; and one that carried seven numbers, to know the nearest chord beyond the
+    /// three exactly, a fifth more. What the walk carries is what costs, so it carries three
+    /// numbers.
+    ///
+    /// **What the three cannot answer for is bounded where the walk can say what it is.** A
+    /// piece further round is no nearer than its chord less the most any curve of this loft
+    /// stands off its polygon ([`Lofted::curve_reach`]). Where the second least chord is none of
+    /// the three -- it is nearer than both chords beside the nearest -- it is the nearest chord
+    /// outside them, and the reading is the lesser of the three pieces' own distance and that
+    /// bound: the curve's beside the surface, the bound where two parts of a section are equally
+    /// near, short by twice that reach at most and never over. **Where the second least is one
+    /// of the three there is nothing to bound by, and the reading is the three pieces' own.**
+    /// That is over, by twice the reach at most, only where a far part of the section is as near
+    /// as the nearest chord *and* the chord beside it, all three to within that reach: spots a
+    /// tenth of a millimetre across on the lines where two parts of a section are equally near.
+    ///
+    /// **Where no side of any section is curved the polygon is the curve**, the reach is nought,
+    /// and the reading is the walk's alone.
+    ///
+    /// **The sign is the polygon's crossing parity wherever the two agree, and the curve's own
+    /// side where they may not.** The curve and the polygon part only in the slivers between a
+    /// chord and its piece, and a point in one is no further from the curve than the piece
+    /// stands off its chord; so past the furthest the pieces read do, parity -- `Profile`'s own
+    /// half-open rule, which no rounding of a foot can turn -- is the curve's answer too. Nearer
+    /// than that, the point is inside where it is to the left of the curve's direction at its
+    /// foot, a section running counter-clockwise; and at a corner, which has no one direction,
+    /// parity again, since nothing that lands on a corner is in a sliver.
     fn section_distance(&self, i: usize, t: f64, q: Point2<f64>) -> f64 {
         let n = self.stations[i].vertices.len();
-        let mut nearest = f64::INFINITY;
-        let mut inside = false;
+        // Chord `j` runs from vertex `j - 1` to vertex `j`; distances are squared.
+        let (mut least, mut second, mut nearest) = (f64::INFINITY, f64::INFINITY, 0usize);
+        let mut crossed = false;
         let mut a = self.vertex(i, t, n - 1);
         for j in 0..n {
             let b = self.vertex(i, t, j);
-            let ab = b - a;
-            let len2 = ab.norm_squared();
-            let s = if len2 > 0.0 { ((q - a).dot(&ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
-            nearest = nearest.min((q - (a + ab * s)).norm());
+            let d2 = chord_distance2(q, a, b);
+            if d2 < least {
+                second = least;
+                least = d2;
+                nearest = j;
+            } else {
+                second = second.min(d2);
+            }
             if (a.y > q.y) != (b.y > q.y) {
                 let x = a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x);
                 if q.x < x {
-                    inside = !inside;
+                    crossed = !crossed;
                 }
             }
             a = b;
         }
-        if inside { -nearest } else { nearest }
+        if self.curve_reach <= 0.0 {
+            return if crossed { -least.sqrt() } else { least.sqrt() };
+        }
+        // The six vertices about the nearest chord, which runs from the third to the fourth,
+        // each with whether the curve turns a corner there; and its piece and the one either
+        // side of it, as curves.
+        let marked = |j: usize| {
+            let j = j % n;
+            (self.vertex(i, t, j), self.stations[i].corners[j] || self.stations[i + 1].corners[j])
+        };
+        let about = [
+            marked(nearest + 2 * n - 3),
+            marked(nearest + 2 * n - 2),
+            marked(nearest + n - 1),
+            marked(nearest),
+            marked(nearest + 1),
+            marked(nearest + 2),
+        ];
+        let mut foot = window_foot(q, &about[1..5]);
+        let mut reach2 = foot.reach2;
+        for beside in [&about[0..4], &about[2..6]] {
+            let other = window_foot(q, beside);
+            reach2 = reach2.max(other.reach2);
+            if other.d2 < foot.d2 {
+                foot = other;
+            }
+        }
+        // The second least chord, where it is none of those three: nearer than both chords
+        // beside the nearest, by more than their own rounding.
+        let beside2 = chord_distance2(q, about[1].0, about[2].0).min(chord_distance2(q, about[3].0, about[4].0));
+        let beyond = if second < beside2 * (1.0 - 1e-4) { (second.sqrt() - self.curve_reach).max(0.0) } else { f64::INFINITY };
+        let d = foot.d2.sqrt().min(beyond);
+        let inside = if foot.d2 > reach2 || foot.at_corner { crossed } else { foot.left() };
+        if inside { -d } else { d }
     }
 
     /// The distance from `q` to a centred band of half-width `r` along the open chain at `t`
@@ -1289,7 +1852,9 @@ impl ScalarField for Lofted {
         };
         // **Read in the section that contains the point**, as a sweep held square under a law is
         // (`land_square_on`): the plane through it among the frame's own, found in closed form on
-        // the leg the nearest place is on or the one beside it. The first landing slid along the
+        // the leg the nearest place is on or the one beside it, and read from the cubic through
+        // the centerline's walk rather than from the leg -- or the wall is flat along each leg
+        // and turns a corner at each joint, which on a bend is a band across the loft a joint. The first landing slid along the
         // nearest place's tangent and read about a place beside the path on a bend, and a section
         // that changes along the path -- which a loft's does by definition -- stepped where two
         // nearest places met at a joint: 0.271 mm at worst on a section lofted to a third its size.
@@ -1344,6 +1909,11 @@ impl ScalarField for Lofted {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sections' vertices as the correspondence leaves them, without the corner marks.
+    fn resampled(sections: &[Vec<Point2<f64>>]) -> Vec<Vec<Point2<f64>>> {
+        correspond(sections).into_iter().map(|section| section.points).collect()
+    }
     use crate::{Cone, Depth, Extrusion, Profile};
     use std::f64::consts::TAU;
 
@@ -1385,7 +1955,7 @@ mod tests {
             }
             out
         };
-        let squares = correspond(&[side(20.0), side(8.0)]);
+        let squares = resampled(&[side(20.0), side(8.0)]);
         assert_eq!(squares[0].len(), 4, "{:?}", squares[0]);
         assert_eq!(squares[1].len(), 4);
 
@@ -1399,7 +1969,7 @@ mod tests {
             out.push(Point2::new(0.0, 0.0));
             out
         };
-        let ds = correspond(&[d(20.0), d(20.0)]);
+        let ds = resampled(&[d(20.0), d(20.0)]);
         let wanted = ((std::f64::consts::PI * 20.0 * std::f64::consts::PI) / (8.0 * LOFT_SAG_MM)).sqrt().ceil() as usize;
         assert_eq!(wanted, 23);
         // The arc's vertices, the straight side's one corner, and the D's other corner.
@@ -1453,7 +2023,7 @@ mod tests {
     #[test]
     fn a_rounded_corner_survives_however_long_the_sides_beside_it_are() {
         let (big, small) = (rounded(152.6, 108.2, 3.0), rounded(150.3, 105.8, 3.0));
-        let out = correspond(&[big.clone(), small.clone()]);
+        let out = resampled(&[big.clone(), small.clone()]);
         assert_eq!(out[0].len(), out[1].len());
         assert!(out[0].len() <= 32, "four sides and four fillets are not sixty-four vertices: {}", out[0].len());
         for (drawn, kept) in [(&big, &out[0]), (&small, &out[1])] {
@@ -1478,7 +2048,7 @@ mod tests {
                 Point2::new(100.0 * a.cos(), 100.0 * a.sin())
             })
             .collect();
-        let out = correspond(&[outline.clone(), ring.clone()]);
+        let out = resampled(&[outline.clone(), ring.clone()]);
         assert_eq!(out[0].len(), out[1].len());
         let worst = furthest_from(&outline, &out[0]);
         assert!(worst <= 0.1, "the outline sits {worst} mm off what was drawn");
@@ -1517,7 +2087,7 @@ mod tests {
             out
         };
         let a = leaf(300.0, 2.0);
-        let out = correspond(&[a.clone(), leaf(290.0, 2.0)]);
+        let out = resampled(&[a.clone(), leaf(290.0, 2.0)]);
         let worst = furthest_from(&a, &out[0]);
         assert!(worst <= 0.15, "the outline sits {worst} mm off what was drawn");
     }
@@ -2220,5 +2790,249 @@ mod tests {
         let over = crate::overstatement(&lofted, &points, &crate::probe_directions(), 0.02, 1.5);
         assert!(over < 1e-6, "an open thin loft never claims room it lacks: {over}");
     }
-}
 
+    /// The field's gradient at `p`, by central differences a ten-thousandth of a millimetre apart.
+    fn facing(field: &Lofted, p: Point3<f64>) -> Vector3<f64> {
+        let h = 1e-4;
+        let d = |v: Vector3<f64>| field.distance(p + v) - field.distance(p - v);
+        Vector3::new(d(Vector3::x() * h), d(Vector3::y() * h), d(Vector3::z() * h)).normalize()
+    }
+
+    /// **A loft between round sections is one curved wall, not a strip a vertex.** Round a
+    /// circle of 40 lofted to one of 20, on rays a tenth of a degree apart at three heights: the
+    /// wall stands on the cone, faces as the cone does, and its facing turns between two
+    /// neighbouring rays by what a round wall turns and no more. Read as the polygon of its
+    /// sixty-four vertices it stood 0.047 mm inside the cone, faced 2.7 degrees off it, and
+    /// turned five and a half degrees at every vertex -- which fails all three.
+    #[test]
+    fn a_round_lofts_wall_is_one_curved_surface_and_not_a_strip_a_vertex() {
+        let lofted = Lofted::new(
+            &[circle(40.0, 0.0, 720), circle(20.0, 100.0, 720)],
+            straight(100.0),
+            Vector3::x(),
+            Smooth::Linear,
+        )
+        .expect("two circles loft");
+        assert!(lofted.curve_reach() > 0.03, "a round section's curve stands off its polygon: {}", lofted.curve_reach());
+        let rays = 3600;
+        let (mut off, mut turned, mut step) = (0.0f64, 0.0f64, 0.0f64);
+        for z in [12.0, 50.0, 88.0] {
+            let mut before: Option<Vector3<f64>> = None;
+            for k in 0..=rays {
+                let a = TAU * k as f64 / rays as f64;
+                let dir = Vector3::new(a.cos(), a.sin(), 0.0);
+                let (mut inside, mut outside) = (0.0, 80.0);
+                for _ in 0..60 {
+                    let mid = 0.5 * (inside + outside);
+                    if lofted.distance(Point3::new(0.0, 0.0, z) + dir * mid) > 0.0 {
+                        outside = mid;
+                    } else {
+                        inside = mid;
+                    }
+                }
+                let r = 0.5 * (inside + outside);
+                off = off.max((r - (40.0 - 0.2 * z)).abs());
+                let n = facing(&lofted, Point3::new(0.0, 0.0, z) + dir * r);
+                let exact = Vector3::new(a.cos(), a.sin(), 0.2).normalize();
+                turned = turned.max(n.dot(&exact).clamp(-1.0, 1.0).acos().to_degrees());
+                if let Some(b) = before {
+                    step = step.max(n.dot(&b).clamp(-1.0, 1.0).acos().to_degrees());
+                }
+                before = Some(n);
+            }
+        }
+        assert!(off < 0.002, "the wall stands {off} mm off the cone");
+        assert!(turned < 0.05, "the wall faces {turned} degrees off the cone's");
+        assert!(step < 0.3, "between two rays a tenth of a degree apart the wall's facing turns {step} degrees");
+    }
+
+    /// A stadium in the plane `z = at`: two straight sides `2 * half` long, `2 * r` apart, closed
+    /// by two half circles.
+    fn stadium(half: f64, r: f64, at: f64) -> Vec<Point3<f64>> {
+        let mut out = Vec::new();
+        for (side, (cx, turn)) in [(half, -90.0), (-half, 90.0)].into_iter().enumerate() {
+            let _ = side;
+            for step in 0..=180 {
+                let a = (turn + step as f64).to_radians();
+                out.push(Point3::new(cx + r * a.cos(), r * a.sin(), at));
+            }
+        }
+        out
+    }
+
+    /// **A straight side stays straight, an arc is read as an arc, and no reading is over.** A
+    /// stadium lofted to itself is the solid a capsule of the plane makes along the path, whose
+    /// distance is known in closed form: the distance to its middle line less its radius. Over a
+    /// grid of points near and far, inside and out, clear of the two caps: the loft reads the
+    /// same side of the surface, never more than the capsule does, and within a few millimetres
+    /// of the surface the same distance to a thousandth. Far from it the reading may be short by
+    /// twice what a curve stands off its polygon, which is the bound it takes for the parts of
+    /// the section it did not read as curves.
+    #[test]
+    fn a_stadium_lofted_to_itself_reads_its_capsule_and_never_over() {
+        let (half, r) = (30.0, 20.0);
+        let lofted = Lofted::new(
+            &[stadium(half, r, 0.0), stadium(half, r, 200.0)],
+            straight(200.0),
+            Vector3::x(),
+            Smooth::Linear,
+        )
+        .expect("two stadiums loft");
+        assert!((lofted.stretch() - 1.0).abs() < 1e-12, "nothing changes along the path: {}", lofted.stretch());
+        let reach = lofted.curve_reach();
+        assert!(reach > 0.0 && reach < 0.1, "the half circles' curves stand a little off their chords: {reach}");
+        let capsule = |x: f64, y: f64| {
+            let along = x.clamp(-half, half);
+            ((x - along).powi(2) + y * y).sqrt() - r
+        };
+        let (mut over, mut short, mut near) = (0.0f64, 0.0f64, 0.0f64);
+        for i in 0..161 {
+            for j in 0..121 {
+                // Off every line of symmetry, so no point is exactly as near two parts as one.
+                let (x, y) = (-80.317 + i as f64 * 1.0037, -60.211 + j as f64 * 1.0041);
+                let want = capsule(x, y);
+                let got = lofted.distance(Point3::new(x, y, 100.0));
+                if want.abs() > 1e-3 {
+                    assert_eq!(got < 0.0, want < 0.0, "at ({x}, {y}) the loft reads {got} and the capsule {want}");
+                }
+                over = over.max(got.abs() - want.abs());
+                short = short.max(want.abs() - got.abs());
+                if want.abs() < 5.0 {
+                    near = near.max((got - want).abs());
+                }
+            }
+        }
+        assert!(over < 1e-3, "the loft reads {over} mm more than there is");
+        assert!(short < 2.0 * reach + 1e-3, "and {short} mm less at most, against twice the reach {reach}");
+        assert!(near < 1e-3, "within five millimetres of the surface it is {near} mm off the capsule");
+        // The straight sides, exactly: a point beside one reads its distance to the line.
+        for x in [-25.0, -3.3, 14.2, 29.0] {
+            let got = lofted.distance(Point3::new(x, r + 1.25, 100.0));
+            assert!((got - 1.25).abs() < 1e-9, "beside the straight side at {x} the loft reads {got}");
+        }
+    }
+
+    /// **What the shader is handed is the vertices and their corners, one packing.** A square's
+    /// four vertices are all corners; a circle's are none; and a stadium's are the four where a
+    /// straight side meets a half circle.
+    #[test]
+    fn a_section_is_packed_with_the_corners_its_curve_turns() {
+        let marks = |sections: &[Vec<Point3<f64>>]| -> Vec<usize> {
+            let lofted = Lofted::new(sections, straight(100.0), Vector3::x(), Smooth::Linear).expect("lofts");
+            (0..2)
+                .map(|k| {
+                    let packed = lofted.section_packed(k);
+                    assert_eq!(packed.len(), lofted.section_points(k).len());
+                    assert!(packed.iter().all(|p| p.z == 0.0 || p.z == 1.0), "a mark is one or nought");
+                    packed.iter().filter(|p| p.z == 1.0).count()
+                })
+                .collect()
+        };
+        assert_eq!(marks(&[square(20.0, 0.0), square(10.0, 100.0)]), [4, 4]);
+        assert_eq!(marks(&[circle(20.0, 0.0, 720), circle(10.0, 100.0, 720)]), [0, 0]);
+        assert_eq!(marks(&[stadium(30.0, 20.0, 0.0), stadium(15.0, 10.0, 100.0)]), [4, 4]);
+    }
+    /// **Along a bend a loft is read from the cubic through its centerline's walk, not from the
+    /// walk's legs.** A ring of 10 lofted to itself round a quarter turn of 40 is a quarter of a
+    /// torus, whose outer wall in the bend's own plane stands 50 from the bend's centre. On a
+    /// walk of nine legs, ten degrees a joint: read from the cubic the wall is there to half a
+    /// thousandth of a millimetre all the way round; read from the legs, which is what a
+    /// centerline whose every joint is a corner gives, it dips 0.15 mm at the middle of each
+    /// leg -- a band across the loft a joint.
+    #[test]
+    fn round_a_bend_a_loft_is_read_from_its_centerlines_cubic_and_not_its_legs() {
+        let walk: Vec<Point3<f64>> =
+            (0..=9).map(|k| (f64::from(k) * 10.0).to_radians()).map(|a| Point3::new(40.0 * a.cos(), 40.0 * a.sin(), 0.0)).collect();
+        let ring = |centre: Point3<f64>, out: Vector3<f64>| -> Vec<Point3<f64>> {
+            (0..720)
+                .map(|i| TAU * i as f64 / 720.0)
+                .map(|a| centre + out * (10.0 * a.cos()) + Vector3::z() * (10.0 * a.sin()))
+                .collect()
+        };
+        // Each ring drawn square to the walk's own first and last leg, so that neither is read
+        // as its projection: the walk leaves along a leg, five degrees off the bend it was cut from.
+        let across = |from: Point3<f64>, to: Point3<f64>| {
+            let along = (to - from).normalize();
+            Vector3::new(along.y, -along.x, 0.0)
+        };
+        let sections = [ring(walk[0], across(walk[0], walk[1])), ring(walk[9], across(walk[8], walk[9]))];
+        let furthest_off = |spine: Spine| -> f64 {
+            let lofted = Lofted::new(&sections, spine, Vector3::z(), Smooth::Linear).expect("a ring lofts to itself round a bend");
+            let mut off = 0.0f64;
+            for step in 0..=100 {
+                let a = (10.0 + 0.7 * f64::from(step)).to_radians();
+                let dir = Vector3::new(a.cos(), a.sin(), 0.0);
+                let (mut inside, mut outside) = (45.0, 55.0);
+                for _ in 0..50 {
+                    let mid = 0.5 * (inside + outside);
+                    if lofted.distance(Point3::origin() + dir * mid) > 0.0 {
+                        outside = mid;
+                    } else {
+                        inside = mid;
+                    }
+                }
+                off = off.max((0.5 * (inside + outside) - 50.0).abs());
+            }
+            off
+        };
+        let from_the_cubic = furthest_off(Spine::with_corners(walk.clone(), vec![false; walk.len()]));
+        let from_the_legs = furthest_off(Spine::new(walk));
+        assert!(from_the_cubic < 0.005, "read from the cubic the wall stands {from_the_cubic} mm off the torus");
+        assert!(from_the_legs > 0.1, "and from the legs {from_the_legs} mm, which is what this holds the cubic against");
+    }
+    /// A rectangle of half-sides `hx` and `hy` in the plane `z = at`, as its four corners.
+    fn rectangle(hx: f64, hy: f64, at: f64) -> Vec<Point3<f64>> {
+        vec![Point3::new(-hx, -hy, at), Point3::new(hx, -hy, at), Point3::new(hx, hy, at), Point3::new(-hx, hy, at)]
+    }
+
+    /// **Sections that have as many corners as each other are matched corner to corner,
+    /// whatever the rest have.** A long rectangle, a square and a circle: the first two have
+    /// four corners each and the third none, so not every section has as many, and all three
+    /// used to be matched by arc -- which put the rectangle's corners where its perimeter is cut
+    /// three eighths and a half of the way round and the square's where its own is cut a quarter
+    /// and a half, on different vertices. Now the rectangle's and the square's corners are the
+    /// same four vertices, and the circle has as many vertices as they and no corner.
+    #[test]
+    fn corners_run_to_corners_between_the_sections_that_have_as_many() {
+        let flat = |points: Vec<Point3<f64>>| -> Vec<Point2<f64>> { points.iter().map(|p| Point2::new(p.x, p.y)).collect() };
+        let (long, square, round) = (flat(rectangle(30.0, 10.0, 0.0)), flat(rectangle(20.0, 20.0, 0.0)), flat(circle(15.0, 0.0, 720)));
+        let out = correspond(&[long.clone(), square.clone(), round]);
+        assert!(out.iter().all(|s| s.points.len() == LOFT_SAMPLES), "every section has as many vertices");
+        let marked = |k: usize| -> Vec<usize> { (0..out[k].corners.len()).filter(|j| out[k].corners[*j]).collect() };
+        assert_eq!(marked(0).len(), 4, "the rectangle keeps its four corners");
+        assert_eq!(marked(0), marked(1), "and the square's are the same four vertices");
+        assert!(marked(2).is_empty(), "the circle has none");
+        // Each marked vertex is a drawn corner of its own section, and corner runs to the corner
+        // on its own side: the same signs in both.
+        for j in marked(0) {
+            let (a, b) = (out[0].points[j], out[1].points[j]);
+            assert!(long.iter().any(|c| (c - a).norm() < 1e-9), "vertex {j} of the rectangle is {a:?}");
+            assert!(square.iter().any(|c| (c - b).norm() < 1e-9), "vertex {j} of the square is {b:?}");
+            assert!(a.x * b.x > 0.0 && a.y * b.y > 0.0, "and they are the corners on one side: {a:?} and {b:?}");
+        }
+    }
+
+    /// **An edge runs from a corner to the corner it was drawn to meet, past a round section
+    /// further along.** The same three sections lofted straight: half way from the rectangle to
+    /// the square, the middle of the line joining a corner of one to the corner of the other on
+    /// its side is on the solid's edge. Matched by arc it was not -- the rectangle's corner ran to
+    /// a place part way along the square's side, and the square's own corner came from part way
+    /// along the rectangle's.
+    #[test]
+    fn an_edge_runs_from_a_corner_to_the_corner_it_was_drawn_to_meet() {
+        let lofted = Lofted::new(
+            &[rectangle(30.0, 10.0, 0.0), rectangle(20.0, 20.0, 100.0), circle(15.0, 200.0, 720)],
+            straight(200.0),
+            Vector3::x(),
+            Smooth::Linear,
+        )
+        .expect("a rectangle, a square and a circle loft");
+        for (sx, sy) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+            let edge = Point3::new(sx * 25.0, sy * 15.0, 50.0);
+            assert!(lofted.distance(edge).abs() < 1e-6, "the edge's middle reads {}", lofted.distance(edge));
+            let out = Vector3::new(sx, sy, 0.0).normalize();
+            assert!(lofted.distance(edge + out * 0.5) > 0.0, "and just outside it is outside");
+            assert!(lofted.distance(edge - out * 0.5) < 0.0, "and just inside it is inside");
+        }
+    }
+}

@@ -10,6 +10,36 @@
 //! one function, which is the pattern that crashed it on the mitred wall sweep. The compile
 //! time says which: a budget costs frames, an inlining costs the compile and the frames both.
 //!
+//! **And what reading a section as a curve costs**, 2026-11-27. A loft's section was read as
+//! the polygon of its resampled vertices, which is a strip a vertex down the loft; it is read
+//! as the curve through them (`Lofted::section_distance`). Seven ways of making that reading
+//! were built and timed here, the last of them as built, each against a build of the tree
+//! before it, turn about, the least of two or three rounds, as the change in a frame; the
+//! polygon's own frames were 30 to 33 ms for two sections at G0, 41 for two at G1, 33 for four
+//! at G0, 48 for four at G1 and 18 for two squares:
+//!
+//! | the reading | two, G0 | two, G1 | four, G0 | four, G1 | two squares, G0 |
+//! |---|---|---|---|---|---|
+//! | every piece of the section a curve | +61 % | +45 % | +75 % | +59 % | +15 % |
+//! | only the pieces that could be the nearest | +45 % | +32 % | +60 % | +46 % | +13 % |
+//! | the same, after a first look at eight vertices | +70 % | +53 % | +87 % | +70 % | +12 % |
+//! | a plain walk carrying six vertices and the least four chords, three pieces after | +39 % | +29 % | +50 % | +44 % | +20 % |
+//! | the polygon's own walk and one index, the six vertices made again, three pieces after | +8 % | +8 % | +19 % | +20 % | +10 % |
+//! | the same carrying seven numbers, the two sections' bindings read once | +27 % | +9 % | +21 % | +5 % | +2 % |
+//! | the same carrying three numbers, **as built** | +9 % | -4 % | +3 % | -7 % | +3 % |
+//! | and the path read from the cubic through the centerline's walk, built the same day | +10 % | -4 % | +17 % | -8 % | +3 % |
+//!
+//! What they say: on a graphics card a branch one point of a group takes is paid for by all of
+//! them, so reading fewer pieces saved little and the first look cost more than it saved; and
+//! what the walk carries from one vertex to the next is what costs, vertices and numbers alike,
+//! so the walk carries three numbers and the vertices about the nearest chord are made twice.
+//! Reading the two sections' bindings once a reading, rather than at every vertex made after
+//! the walk, is what brought a smooth loft under its own polygon. A loft whose sides are all
+//! straight takes none of it: its curves stand nought off their polygons, and it is read as the
+//! polygon. The last row is the sweep's cubic given to the loft's path, a few multiplications a
+//! reading in every landing; why it costs four sections at G0 a seventh and the other three
+//! lofts a hundredth or two was not found.
+//!
 //! Run with: `cargo run -p fieldform-gpu --example loft_cost`
 
 use fieldform_gpu::{generate, Camera, Renderer};
@@ -68,7 +98,7 @@ fn main() {
                         )
                     }
                     Some(Node::Loft { .. }) => (
-                        loft_of(&doc, &graph, node).frame_normals().iter().map(|n| Point3::from(*n)).collect(),
+                        loft_of(&doc, &graph, node).frame_packed(),
                         None,
                     ),
                     _ => unreachable!("a frame belongs to a sweep or a loft"),
@@ -103,9 +133,9 @@ fn main() {
                     None,
                 ),
                 fieldform_gpu::CurveUse::LoftSection(node, k) => {
-                    let section = loft_of(&doc, &graph, node).section_points(k).to_vec();
+                    let section = loft_of(&doc, &graph, node).section_packed(k);
                     points += section.len();
-                    (section.iter().map(|q| Point3::new(q.x, q.y, 0.0)).collect(), None)
+                    (section, None)
                 }
                 ref other => unreachable!("nothing here binds {other:?}"),
             })

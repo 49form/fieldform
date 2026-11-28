@@ -91,7 +91,7 @@
         );
         let body = program.field_function();
         assert!(body.contains("wall_revolve_distance(0u, 1u, 2u, "), "{body}");
-        assert!(body.contains("wall_revolve_normal_bake(0u, 1u, 2u, "), "{body}");
+        assert!(body.contains("wall_revolve_value_normal_bake(0u, 1u, 2u, "), "{body}");
         // A frame's six, the wall's four, and whether its band crosses the axis: it does not.
         assert_eq!(program.params.len(), 11);
         assert_eq!(slots_read(&program), 11, "the two passes must count the same slots");

@@ -623,19 +623,53 @@ fn cuboid_edge_distance(p: vec3<f32>, centre: vec3<f32>, size: vec3<f32>, edge: 
 // to keep agreeing with the first.
 fn cuboid_edge_normal(p: vec3<f32>, centre: vec3<f32>, size: vec3<f32>, edge: vec2<f32>) -> vec3<f32> {
     let h = 1e-3;
-    let n = vec3<f32>(
-        cuboid_edge_distance(p + vec3<f32>(h, 0.0, 0.0), centre, size, edge)
-            - cuboid_edge_distance(p - vec3<f32>(h, 0.0, 0.0), centre, size, edge),
-        cuboid_edge_distance(p + vec3<f32>(0.0, h, 0.0), centre, size, edge)
-            - cuboid_edge_distance(p - vec3<f32>(0.0, h, 0.0), centre, size, edge),
-        cuboid_edge_distance(p + vec3<f32>(0.0, 0.0, h), centre, size, edge)
-            - cuboid_edge_distance(p - vec3<f32>(0.0, 0.0, h), centre, size, edge),
-    );
+    // **Differenced in one loop and not six calls**, as `revolve_wedge_rim_normal` is and
+    // for its reason: six calls written out are six copies of the reading inlined here.
+    // The same six readings, taken in the same order and summed the same way.
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    for (var k = 0u; k < 6u; k = k + 1u) {
+        let axis = k / 2u;
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        step[axis] = h * weight;
+        n[axis] += weight * cuboid_edge_distance(p + step, centre, size, edge);
+    }
     let l = length(n);
     if l < 1e-12 {
         return cuboid_normal(p, centre, size);
     }
     return n / l;
+}
+
+// `cuboid_edge_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn cuboid_edge_value_normal(p: vec3<f32>, centre: vec3<f32>, size: vec3<f32>, edge: vec2<f32>) -> vec4<f32> {
+    let h = 1e-3;
+    // **Differenced in one loop and not six calls**, as `revolve_wedge_rim_normal` is and
+    // for its reason: six calls written out are six copies of the reading inlined here.
+    // The same six readings, taken in the same order and summed the same way.
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    var value = 0.0;
+    for (var k = 0u; k < 7u; k = k + 1u) {
+        let axis = min(k / 2u, 2u);
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        if k < 6u {
+            step[axis] = h * weight;
+        }
+        let reading = cuboid_edge_distance(p + step, centre, size, edge);
+        if k < 6u {
+            n[axis] += weight * reading;
+        } else {
+            value = reading;
+        }
+    }
+    let l = length(n);
+    if l < 1e-12 {
+        return vec4<f32>(cuboid_normal(p, centre, size), value);
+    }
+    return vec4<f32>(n / l, value);
 }
 
 // A box whose faces are not square to one another, by its three full edge vectors. The same
@@ -989,19 +1023,59 @@ fn cylinder_edge_normal(
     edge: vec2<f32>,
 ) -> vec3<f32> {
     let h = 1e-3;
-    let n = vec3<f32>(
-        cylinder_edge_distance(p + vec3<f32>(h, 0.0, 0.0), base, top, radius, edge)
-            - cylinder_edge_distance(p - vec3<f32>(h, 0.0, 0.0), base, top, radius, edge),
-        cylinder_edge_distance(p + vec3<f32>(0.0, h, 0.0), base, top, radius, edge)
-            - cylinder_edge_distance(p - vec3<f32>(0.0, h, 0.0), base, top, radius, edge),
-        cylinder_edge_distance(p + vec3<f32>(0.0, 0.0, h), base, top, radius, edge)
-            - cylinder_edge_distance(p - vec3<f32>(0.0, 0.0, h), base, top, radius, edge),
-    );
+    // **Differenced in one loop and not six calls**, as `revolve_wedge_rim_normal` is and
+    // for its reason: six calls written out are six copies of the reading inlined here.
+    // The same six readings, taken in the same order and summed the same way.
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    for (var k = 0u; k < 6u; k = k + 1u) {
+        let axis = k / 2u;
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        step[axis] = h * weight;
+        n[axis] += weight * cylinder_edge_distance(p + step, base, top, radius, edge);
+    }
     let l = length(n);
     if l < 1e-12 {
         return cylinder_normal(p, base, top, radius);
     }
     return n / l;
+}
+
+// `cylinder_edge_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn cylinder_edge_value_normal(
+    p: vec3<f32>,
+    base: vec3<f32>,
+    top: vec3<f32>,
+    radius: f32,
+    edge: vec2<f32>,
+) -> vec4<f32> {
+    let h = 1e-3;
+    // **Differenced in one loop and not six calls**, as `revolve_wedge_rim_normal` is and
+    // for its reason: six calls written out are six copies of the reading inlined here.
+    // The same six readings, taken in the same order and summed the same way.
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    var value = 0.0;
+    for (var k = 0u; k < 7u; k = k + 1u) {
+        let axis = min(k / 2u, 2u);
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        if k < 6u {
+            step[axis] = h * weight;
+        }
+        let reading = cylinder_edge_distance(p + step, base, top, radius, edge);
+        if k < 6u {
+            n[axis] += weight * reading;
+        } else {
+            value = reading;
+        }
+    }
+    let l = length(n);
+    if l < 1e-12 {
+        return vec4<f32>(cylinder_normal(p, base, top, radius), value);
+    }
+    return vec4<f32>(n / l, value);
 }
 
 // **A cone's edges cut back** -- `EdgedCone` in `primitive.rs`, term for term. Its meridian
@@ -1156,19 +1230,60 @@ fn cone_edge_normal(
     edge: vec2<f32>,
 ) -> vec3<f32> {
     let h = 1e-3;
-    let n = vec3<f32>(
-        cone_edge_distance(p + vec3<f32>(h, 0.0, 0.0), base, top, r_base, r_top, edge)
-            - cone_edge_distance(p - vec3<f32>(h, 0.0, 0.0), base, top, r_base, r_top, edge),
-        cone_edge_distance(p + vec3<f32>(0.0, h, 0.0), base, top, r_base, r_top, edge)
-            - cone_edge_distance(p - vec3<f32>(0.0, h, 0.0), base, top, r_base, r_top, edge),
-        cone_edge_distance(p + vec3<f32>(0.0, 0.0, h), base, top, r_base, r_top, edge)
-            - cone_edge_distance(p - vec3<f32>(0.0, 0.0, h), base, top, r_base, r_top, edge),
-    );
+    // **Differenced in one loop and not six calls**, as `revolve_wedge_rim_normal` is and
+    // for its reason: six calls written out are six copies of the reading inlined here.
+    // The same six readings, taken in the same order and summed the same way.
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    for (var k = 0u; k < 6u; k = k + 1u) {
+        let axis = k / 2u;
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        step[axis] = h * weight;
+        n[axis] += weight * cone_edge_distance(p + step, base, top, r_base, r_top, edge);
+    }
     let l = length(n);
     if (l < 1e-12) {
         return cone_normal(p, base, top, r_base, r_top);
     }
     return n / l;
+}
+
+// `cone_edge_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn cone_edge_value_normal(
+    p: vec3<f32>,
+    base: vec3<f32>,
+    top: vec3<f32>,
+    r_base: f32,
+    r_top: f32,
+    edge: vec2<f32>,
+) -> vec4<f32> {
+    let h = 1e-3;
+    // **Differenced in one loop and not six calls**, as `revolve_wedge_rim_normal` is and
+    // for its reason: six calls written out are six copies of the reading inlined here.
+    // The same six readings, taken in the same order and summed the same way.
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    var value = 0.0;
+    for (var k = 0u; k < 7u; k = k + 1u) {
+        let axis = min(k / 2u, 2u);
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        if k < 6u {
+            step[axis] = h * weight;
+        }
+        let reading = cone_edge_distance(p + step, base, top, r_base, r_top, edge);
+        if k < 6u {
+            n[axis] += weight * reading;
+        } else {
+            value = reading;
+        }
+    }
+    let l = length(n);
+    if (l < 1e-12) {
+        return vec4<f32>(cone_normal(p, base, top, r_base, r_top), value);
+    }
+    return vec4<f32>(n / l, value);
 }
 
 fn cone_distance(p: vec3<f32>, base: vec3<f32>, top: vec3<f32>, r_base: f32, r_top: f32) -> f32 {
@@ -2282,19 +2397,56 @@ fn coil_normal(
     square: f32, hand: f32,
 ) -> vec3<f32> {
     let h = 2e-3;
-    let g = vec3<f32>(
-        coil_distance(p + vec3<f32>(h, 0.0, 0.0), diameter, size_a, size_b, size_kind, wire, square, hand)
-            - coil_distance(p - vec3<f32>(h, 0.0, 0.0), diameter, size_a, size_b, size_kind, wire, square, hand),
-        coil_distance(p + vec3<f32>(0.0, h, 0.0), diameter, size_a, size_b, size_kind, wire, square, hand)
-            - coil_distance(p - vec3<f32>(0.0, h, 0.0), diameter, size_a, size_b, size_kind, wire, square, hand),
-        coil_distance(p + vec3<f32>(0.0, 0.0, h), diameter, size_a, size_b, size_kind, wire, square, hand)
-            - coil_distance(p - vec3<f32>(0.0, 0.0, h), diameter, size_a, size_b, size_kind, wire, square, hand),
-    );
+    // **Differenced in one loop and not six calls**, as `revolve_wedge_rim_normal` is and
+    // for its reason: six calls written out are six copies of the reading inlined here.
+    // The same six readings, taken in the same order and summed the same way.
+    var g = vec3<f32>(0.0, 0.0, 0.0);
+    for (var k = 0u; k < 6u; k = k + 1u) {
+        let axis = k / 2u;
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        step[axis] = h * weight;
+        g[axis] += weight * coil_distance(p + step, diameter, size_a, size_b, size_kind, wire, square, hand);
+    }
     let len = length(g);
     if (len < 1e-12) {
         return vec3<f32>(0.0, 0.0, 1.0);
     }
     return g / len;
+}
+
+// `coil_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn coil_value_normal(
+    p: vec3<f32>, diameter: f32, size_a: f32, size_b: f32, size_kind: f32, wire: f32,
+    square: f32, hand: f32,
+) -> vec4<f32> {
+    let h = 2e-3;
+    // **Differenced in one loop and not six calls**, as `revolve_wedge_rim_normal` is and
+    // for its reason: six calls written out are six copies of the reading inlined here.
+    // The same six readings, taken in the same order and summed the same way.
+    var g = vec3<f32>(0.0, 0.0, 0.0);
+    var value = 0.0;
+    for (var k = 0u; k < 7u; k = k + 1u) {
+        let axis = min(k / 2u, 2u);
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        if k < 6u {
+            step[axis] = h * weight;
+        }
+        let reading = coil_distance(p + step, diameter, size_a, size_b, size_kind, wire, square, hand);
+        if k < 6u {
+            g[axis] += weight * reading;
+        } else {
+            value = reading;
+        }
+    }
+    let len = length(g);
+    if (len < 1e-12) {
+        return vec4<f32>(vec3<f32>(0.0, 0.0, 1.0), value);
+    }
+    return vec4<f32>(g / len, value);
 }
 
 // The basic metric profile's radius at `z` and its distance, one period from the crest's start
@@ -2363,19 +2515,55 @@ fn thread_normal(
     p: vec3<f32>, major: f32, pitch: f32, len: f32, clearance: f32, hand: f32,
 ) -> vec3<f32> {
     let h = 2e-3;
-    let g = vec3<f32>(
-        thread_distance(p + vec3<f32>(h, 0.0, 0.0), major, pitch, len, clearance, hand)
-            - thread_distance(p - vec3<f32>(h, 0.0, 0.0), major, pitch, len, clearance, hand),
-        thread_distance(p + vec3<f32>(0.0, h, 0.0), major, pitch, len, clearance, hand)
-            - thread_distance(p - vec3<f32>(0.0, h, 0.0), major, pitch, len, clearance, hand),
-        thread_distance(p + vec3<f32>(0.0, 0.0, h), major, pitch, len, clearance, hand)
-            - thread_distance(p - vec3<f32>(0.0, 0.0, h), major, pitch, len, clearance, hand),
-    );
+    // **Differenced in one loop and not six calls**, as `revolve_wedge_rim_normal` is and
+    // for its reason: six calls written out are six copies of the reading inlined here.
+    // The same six readings, taken in the same order and summed the same way.
+    var g = vec3<f32>(0.0, 0.0, 0.0);
+    for (var k = 0u; k < 6u; k = k + 1u) {
+        let axis = k / 2u;
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        step[axis] = h * weight;
+        g[axis] += weight * thread_distance(p + step, major, pitch, len, clearance, hand);
+    }
     let l = length(g);
     if (l < 1e-12) {
         return vec3<f32>(0.0, 0.0, 1.0);
     }
     return g / l;
+}
+
+// `thread_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn thread_value_normal(
+    p: vec3<f32>, major: f32, pitch: f32, len: f32, clearance: f32, hand: f32,
+) -> vec4<f32> {
+    let h = 2e-3;
+    // **Differenced in one loop and not six calls**, as `revolve_wedge_rim_normal` is and
+    // for its reason: six calls written out are six copies of the reading inlined here.
+    // The same six readings, taken in the same order and summed the same way.
+    var g = vec3<f32>(0.0, 0.0, 0.0);
+    var value = 0.0;
+    for (var k = 0u; k < 7u; k = k + 1u) {
+        let axis = min(k / 2u, 2u);
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        if k < 6u {
+            step[axis] = h * weight;
+        }
+        let reading = thread_distance(p + step, major, pitch, len, clearance, hand);
+        if k < 6u {
+            g[axis] += weight * reading;
+        } else {
+            value = reading;
+        }
+    }
+    let l = length(g);
+    if (l < 1e-12) {
+        return vec4<f32>(vec3<f32>(0.0, 0.0, 1.0), value);
+    }
+    return vec4<f32>(g / l, value);
 }
 
 // ---- A drilled hole, matching `hole.rs` and `hole_node.rs` in fieldform-field.
@@ -2496,22 +2684,56 @@ fn hole_normal(
     depth: f32, tip_angle: f32, t_major: f32, t_pitch: f32, t_depth: f32, t_clear: f32,
 ) -> vec3<f32> {
     let h = 2e-3;
-    let x = vec3<f32>(h, 0.0, 0.0);
-    let y = vec3<f32>(0.0, h, 0.0);
-    let zz = vec3<f32>(0.0, 0.0, h);
-    let g = vec3<f32>(
-        hole_distance(p + x, a, b, kind, diameter, aux1, aux2, depth, tip_angle, t_major, t_pitch, t_depth, t_clear)
-            - hole_distance(p - x, a, b, kind, diameter, aux1, aux2, depth, tip_angle, t_major, t_pitch, t_depth, t_clear),
-        hole_distance(p + y, a, b, kind, diameter, aux1, aux2, depth, tip_angle, t_major, t_pitch, t_depth, t_clear)
-            - hole_distance(p - y, a, b, kind, diameter, aux1, aux2, depth, tip_angle, t_major, t_pitch, t_depth, t_clear),
-        hole_distance(p + zz, a, b, kind, diameter, aux1, aux2, depth, tip_angle, t_major, t_pitch, t_depth, t_clear)
-            - hole_distance(p - zz, a, b, kind, diameter, aux1, aux2, depth, tip_angle, t_major, t_pitch, t_depth, t_clear),
-    );
+    // **Differenced in one loop and not six calls**, as `revolve_wedge_rim_normal` is and
+    // for its reason: six calls written out are six copies of the reading inlined here.
+    // The same six readings, taken in the same order and summed the same way.
+    var g = vec3<f32>(0.0, 0.0, 0.0);
+    for (var k = 0u; k < 6u; k = k + 1u) {
+        let axis = k / 2u;
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        step[axis] = h * weight;
+        g[axis] += weight * hole_distance(p + step, a, b, kind, diameter, aux1, aux2, depth, tip_angle, t_major, t_pitch, t_depth, t_clear);
+    }
     let len = length(g);
     if (len < 1e-12) {
         return vec3<f32>(0.0, 0.0, 1.0);
     }
     return g / len;
+}
+
+// `hole_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn hole_value_normal(
+    p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, kind: f32, diameter: f32, aux1: f32, aux2: f32,
+    depth: f32, tip_angle: f32, t_major: f32, t_pitch: f32, t_depth: f32, t_clear: f32,
+) -> vec4<f32> {
+    let h = 2e-3;
+    // **Differenced in one loop and not six calls**, as `revolve_wedge_rim_normal` is and
+    // for its reason: six calls written out are six copies of the reading inlined here.
+    // The same six readings, taken in the same order and summed the same way.
+    var g = vec3<f32>(0.0, 0.0, 0.0);
+    var value = 0.0;
+    for (var k = 0u; k < 7u; k = k + 1u) {
+        let axis = min(k / 2u, 2u);
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        if k < 6u {
+            step[axis] = h * weight;
+        }
+        let reading = hole_distance(p + step, a, b, kind, diameter, aux1, aux2, depth, tip_angle, t_major, t_pitch, t_depth, t_clear);
+        if k < 6u {
+            g[axis] += weight * reading;
+        } else {
+            value = reading;
+        }
+    }
+    let len = length(g);
+    if (len < 1e-12) {
+        return vec4<f32>(vec3<f32>(0.0, 0.0, 1.0), value);
+    }
+    return vec4<f32>(g / len, value);
 }
 
 fn capsule_distance(
@@ -3213,6 +3435,20 @@ fn extrude_sharp_normal(
     return extrude_sharp_rim_normal(index, miters, p, dir, depth, euler, NO_RIM);
 }
 
+// `extrude_sharp_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn extrude_sharp_value_normal(
+    index: u32,
+    miters: u32,
+    p: vec3<f32>,
+    dir: vec3<f32>,
+    depth: ExtrudeDepth,
+    euler: vec3<f32>,
+) -> vec4<f32> {
+    return extrude_sharp_rim_value_normal(index, miters, p, dir, depth, euler, NO_RIM);
+}
+
 fn extrude_sharp_rim_normal(
     index: u32,
     miters: u32,
@@ -3223,15 +3459,53 @@ fn extrude_sharp_rim_normal(
     rim: vec4<f32>,
 ) -> vec3<f32> {
     let h = 1e-3;
-    let n = vec3<f32>(
-        extrude_sharp_rim_distance(index, miters, p + vec3<f32>(h, 0.0, 0.0), dir, depth, rim)
-            - extrude_sharp_rim_distance(index, miters, p - vec3<f32>(h, 0.0, 0.0), dir, depth, rim),
-        extrude_sharp_rim_distance(index, miters, p + vec3<f32>(0.0, h, 0.0), dir, depth, rim)
-            - extrude_sharp_rim_distance(index, miters, p - vec3<f32>(0.0, h, 0.0), dir, depth, rim),
-        extrude_sharp_rim_distance(index, miters, p + vec3<f32>(0.0, 0.0, h), dir, depth, rim)
-            - extrude_sharp_rim_distance(index, miters, p - vec3<f32>(0.0, 0.0, h), dir, depth, rim),
-    );
+    // **Differenced in one loop and not six calls**, as `revolve_wedge_rim_normal` is and
+    // for its reason: six calls written out are six copies of the reading inlined here.
+    // The same six readings, taken in the same order and summed the same way.
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    for (var k = 0u; k < 6u; k = k + 1u) {
+        let axis = k / 2u;
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        step[axis] = h * weight;
+        n[axis] += weight * extrude_sharp_rim_distance(index, miters, p + step, dir, depth, rim);
+    }
     return normalize(euler_rotation(euler) * n);
+}
+
+// `extrude_sharp_rim_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn extrude_sharp_rim_value_normal(
+    index: u32,
+    miters: u32,
+    p: vec3<f32>,
+    dir: vec3<f32>,
+    depth: ExtrudeDepth,
+    euler: vec3<f32>,
+    rim: vec4<f32>,
+) -> vec4<f32> {
+    let h = 1e-3;
+    // **Differenced in one loop and not six calls**, as `revolve_wedge_rim_normal` is and
+    // for its reason: six calls written out are six copies of the reading inlined here.
+    // The same six readings, taken in the same order and summed the same way.
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    var value = 0.0;
+    for (var k = 0u; k < 7u; k = k + 1u) {
+        let axis = min(k / 2u, 2u);
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        if k < 6u {
+            step[axis] = h * weight;
+        }
+        let reading = extrude_sharp_rim_distance(index, miters, p + step, dir, depth, rim);
+        if k < 6u {
+            n[axis] += weight * reading;
+        } else {
+            value = reading;
+        }
+    }
+    return vec4<f32>(normalize(euler_rotation(euler) * n), value);
 }
 
 // And for a wall round a loop under a mitred draft.
@@ -3247,6 +3521,21 @@ fn wall_extrude_sharp_normal(
     return wall_extrude_sharp_rim_normal(chain, miters, p, dir, depth, wall, euler, NO_RIM);
 }
 
+// `wall_extrude_sharp_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn wall_extrude_sharp_value_normal(
+    chain: u32,
+    miters: u32,
+    p: vec3<f32>,
+    dir: vec3<f32>,
+    depth: ExtrudeDepth,
+    wall: vec4<f32>,
+    euler: vec3<f32>,
+) -> vec4<f32> {
+    return wall_extrude_sharp_rim_value_normal(chain, miters, p, dir, depth, wall, euler, NO_RIM);
+}
+
 fn wall_extrude_sharp_rim_normal(
     chain: u32,
     miters: u32,
@@ -3258,15 +3547,54 @@ fn wall_extrude_sharp_rim_normal(
     rim: vec4<f32>,
 ) -> vec3<f32> {
     let h = 1e-3;
-    let n = vec3<f32>(
-        wall_extrude_sharp_rim_distance(chain, miters, p + vec3<f32>(h, 0.0, 0.0), dir, depth, wall, rim)
-            - wall_extrude_sharp_rim_distance(chain, miters, p - vec3<f32>(h, 0.0, 0.0), dir, depth, wall, rim),
-        wall_extrude_sharp_rim_distance(chain, miters, p + vec3<f32>(0.0, h, 0.0), dir, depth, wall, rim)
-            - wall_extrude_sharp_rim_distance(chain, miters, p - vec3<f32>(0.0, h, 0.0), dir, depth, wall, rim),
-        wall_extrude_sharp_rim_distance(chain, miters, p + vec3<f32>(0.0, 0.0, h), dir, depth, wall, rim)
-            - wall_extrude_sharp_rim_distance(chain, miters, p - vec3<f32>(0.0, 0.0, h), dir, depth, wall, rim),
-    );
+    // **Differenced in one loop and not six calls**, as `revolve_wedge_rim_normal` is and
+    // for its reason: six calls written out are six copies of the reading inlined here.
+    // The same six readings, taken in the same order and summed the same way.
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    for (var k = 0u; k < 6u; k = k + 1u) {
+        let axis = k / 2u;
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        step[axis] = h * weight;
+        n[axis] += weight * wall_extrude_sharp_rim_distance(chain, miters, p + step, dir, depth, wall, rim);
+    }
     return normalize(euler_rotation(euler) * n);
+}
+
+// `wall_extrude_sharp_rim_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn wall_extrude_sharp_rim_value_normal(
+    chain: u32,
+    miters: u32,
+    p: vec3<f32>,
+    dir: vec3<f32>,
+    depth: ExtrudeDepth,
+    wall: vec4<f32>,
+    euler: vec3<f32>,
+    rim: vec4<f32>,
+) -> vec4<f32> {
+    let h = 1e-3;
+    // **Differenced in one loop and not six calls**, as `revolve_wedge_rim_normal` is and
+    // for its reason: six calls written out are six copies of the reading inlined here.
+    // The same six readings, taken in the same order and summed the same way.
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    var value = 0.0;
+    for (var k = 0u; k < 7u; k = k + 1u) {
+        let axis = min(k / 2u, 2u);
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        if k < 6u {
+            step[axis] = h * weight;
+        }
+        let reading = wall_extrude_sharp_rim_distance(chain, miters, p + step, dir, depth, wall, rim);
+        if k < 6u {
+            n[axis] += weight * reading;
+        } else {
+            value = reading;
+        }
+    }
+    return vec4<f32>(normalize(euler_rotation(euler) * n), value);
 }
 
 fn extrude_normal(
@@ -3277,6 +3605,19 @@ fn extrude_normal(
     euler: vec3<f32>,
 ) -> vec3<f32> {
     return extrude_rim_normal(index, p, dir, depth, euler, NO_RIM);
+}
+
+// `extrude_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn extrude_value_normal(
+    index: u32,
+    p: vec3<f32>,
+    dir: vec3<f32>,
+    depth: ExtrudeDepth,
+    euler: vec3<f32>,
+) -> vec4<f32> {
+    return extrude_rim_value_normal(index, p, dir, depth, euler, NO_RIM);
 }
 
 // In one loop and not six calls, as the wedge's is and for its reason.
@@ -3298,6 +3639,37 @@ fn extrude_rim_normal(
         n[axis] += weight * extrude_rim_distance(index, p + step, dir, depth, rim);
     }
     return normalize(euler_rotation(euler) * n);
+}
+
+// `extrude_rim_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn extrude_rim_value_normal(
+    index: u32,
+    p: vec3<f32>,
+    dir: vec3<f32>,
+    depth: ExtrudeDepth,
+    euler: vec3<f32>,
+    rim: vec4<f32>,
+) -> vec4<f32> {
+    let h = 1e-3;
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    var value = 0.0;
+    for (var k = 0u; k < 7u; k = k + 1u) {
+        let axis = min(k / 2u, 2u);
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        if k < 6u {
+            step[axis] = h * weight;
+        }
+        let reading = extrude_rim_distance(index, p + step, dir, depth, rim);
+        if k < 6u {
+            n[axis] += weight * reading;
+        } else {
+            value = reading;
+        }
+    }
+    return vec4<f32>(normalize(euler_rotation(euler) * n), value);
 }
 
 // A wall turned about the frame's own axis: a thin revolve. `wall` is its four numbers, in the
@@ -3355,6 +3727,38 @@ fn wall_revolve_normal(
     return normalize(euler_rotation(euler) * n);
 }
 
+// `wall_revolve_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn wall_revolve_value_normal(
+    chain: u32,
+    faces: u32,
+    sides: u32,
+    p: vec3<f32>,
+    wall: vec4<f32>,
+    mirrored: f32,
+    euler: vec3<f32>,
+) -> vec4<f32> {
+    let h = 1e-3;
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    var value = 0.0;
+    for (var k = 0u; k < 7u; k = k + 1u) {
+        let axis = min(k / 2u, 2u);
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        if k < 6u {
+            step[axis] = h * weight;
+        }
+        let reading = wall_revolve_distance(chain, faces, sides, p + step, wall, mirrored);
+        if k < 6u {
+            n[axis] += weight * reading;
+        } else {
+            value = reading;
+        }
+    }
+    return vec4<f32>(normalize(euler_rotation(euler) * n), value);
+}
+
 // In one loop and not six calls, as the wedge's is and for its reason.
 fn revolve_normal(index: u32, p: vec3<f32>, euler: vec3<f32>) -> vec3<f32> {
     let h = 1e-3;
@@ -3367,6 +3771,30 @@ fn revolve_normal(index: u32, p: vec3<f32>, euler: vec3<f32>) -> vec3<f32> {
         n[axis] += weight * revolve_distance(index, p + step);
     }
     return normalize(euler_rotation(euler) * n);
+}
+
+// `revolve_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn revolve_value_normal(index: u32, p: vec3<f32>, euler: vec3<f32>) -> vec4<f32> {
+    let h = 1e-3;
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    var value = 0.0;
+    for (var k = 0u; k < 7u; k = k + 1u) {
+        let axis = min(k / 2u, 2u);
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        if k < 6u {
+            step[axis] = h * weight;
+        }
+        let reading = revolve_distance(index, p + step);
+        if k < 6u {
+            n[axis] += weight * reading;
+        } else {
+            value = reading;
+        }
+    }
+    return vec4<f32>(normalize(euler_rotation(euler) * n), value);
 }
 
 // A section swept part of the way about the axis: the wedge of a revolve between two
@@ -3418,6 +3846,13 @@ fn revolve_wedge_distance(index: u32, p: vec3<f32>, begins: f32, sweep: f32) -> 
 
 fn revolve_wedge_normal(index: u32, p: vec3<f32>, begins: f32, sweep: f32, euler: vec3<f32>) -> vec3<f32> {
     return revolve_wedge_rim_normal(index, p, begins, sweep, NO_RIM, euler);
+}
+
+// `revolve_wedge_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn revolve_wedge_value_normal(index: u32, p: vec3<f32>, begins: f32, sweep: f32, euler: vec3<f32>) -> vec4<f32> {
+    return revolve_wedge_rim_value_normal(index, p, begins, sweep, NO_RIM, euler);
 }
 
 // Whether cap `which` -- 1 the start, 2 the end -- is rounded by `rim`, whose `z` is 0 for both
@@ -3512,6 +3947,30 @@ fn revolve_wedge_rim_normal(index: u32, p: vec3<f32>, begins: f32, sweep: f32, r
         n[axis] += weight * revolve_wedge_rim_distance(index, p + step, begins, sweep, rim);
     }
     return normalize(euler_rotation(euler) * n);
+}
+
+// `revolve_wedge_rim_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn revolve_wedge_rim_value_normal(index: u32, p: vec3<f32>, begins: f32, sweep: f32, rim: vec4<f32>, euler: vec3<f32>) -> vec4<f32> {
+    let h = 1e-3;
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    var value = 0.0;
+    for (var k = 0u; k < 7u; k = k + 1u) {
+        let axis = min(k / 2u, 2u);
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        if k < 6u {
+            step[axis] = h * weight;
+        }
+        let reading = revolve_wedge_rim_distance(index, p + step, begins, sweep, rim);
+        if k < 6u {
+            n[axis] += weight * reading;
+        } else {
+            value = reading;
+        }
+    }
+    return vec4<f32>(normalize(euler_rotation(euler) * n), value);
 }
 
 // The wall's reading in the whole plane through the axis, `u` signed across it, mirrored where
@@ -3613,6 +4072,23 @@ fn wall_revolve_wedge_normal(
     return wall_revolve_wedge_rim_normal(chain, faces, sides, p, wall, mirrored, begins, sweep, NO_RIM, euler);
 }
 
+// `wall_revolve_wedge_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn wall_revolve_wedge_value_normal(
+    chain: u32,
+    faces: u32,
+    sides: u32,
+    p: vec3<f32>,
+    wall: vec4<f32>,
+    mirrored: f32,
+    begins: f32,
+    sweep: f32,
+    euler: vec3<f32>,
+) -> vec4<f32> {
+    return wall_revolve_wedge_rim_value_normal(chain, faces, sides, p, wall, mirrored, begins, sweep, NO_RIM, euler);
+}
+
 fn wall_revolve_wedge_rim_normal(
     chain: u32,
     faces: u32,
@@ -3635,6 +4111,41 @@ fn wall_revolve_wedge_rim_normal(
         n[axis] += weight * wall_revolve_wedge_rim_distance(chain, faces, sides, p + step, wall, mirrored, begins, sweep, rim);
     }
     return normalize(euler_rotation(euler) * n);
+}
+
+// `wall_revolve_wedge_rim_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn wall_revolve_wedge_rim_value_normal(
+    chain: u32,
+    faces: u32,
+    sides: u32,
+    p: vec3<f32>,
+    wall: vec4<f32>,
+    mirrored: f32,
+    begins: f32,
+    sweep: f32,
+    rim: vec4<f32>,
+    euler: vec3<f32>,
+) -> vec4<f32> {
+    let h = 1e-3;
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    var value = 0.0;
+    for (var k = 0u; k < 7u; k = k + 1u) {
+        let axis = min(k / 2u, 2u);
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        if k < 6u {
+            step[axis] = h * weight;
+        }
+        let reading = wall_revolve_wedge_rim_distance(chain, faces, sides, p + step, wall, mirrored, begins, sweep, rim);
+        if k < 6u {
+            n[axis] += weight * reading;
+        } else {
+            value = reading;
+        }
+    }
+    return vec4<f32>(normalize(euler_rotation(euler) * n), value);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3972,6 +4483,27 @@ fn wall_extrude_normal(
     );
 }
 
+// `wall_extrude_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn wall_extrude_value_normal(
+    chain: u32,
+    faces: u32,
+    sides: u32,
+    p: vec3<f32>,
+    dir: vec3<f32>,
+    depth: ExtrudeDepth,
+    thickness: f32,
+    facing: f32,
+    round: f32,
+    closed: f32,
+    euler: vec3<f32>,
+) -> vec4<f32> {
+    return wall_extrude_rim_value_normal(
+        chain, faces, sides, p, dir, depth, thickness, facing, round, closed, euler, NO_RIM
+    );
+}
+
 fn wall_extrude_rim_normal(
     chain: u32,
     faces: u32,
@@ -3997,6 +4529,44 @@ fn wall_extrude_rim_normal(
         n[axis] += weight * wall_extrude_rim_distance(chain, faces, sides, p + step, dir, depth, thickness, facing, round, closed, rim);
     }
     return normalize(euler_rotation(euler) * n);
+}
+
+// `wall_extrude_rim_normal` with the value beside it in `w`, from the same loop: a seventh reading, at
+// the point itself, rather than a second call for the value and a second copy of the
+// reading inlined beside the six.
+fn wall_extrude_rim_value_normal(
+    chain: u32,
+    faces: u32,
+    sides: u32,
+    p: vec3<f32>,
+    dir: vec3<f32>,
+    depth: ExtrudeDepth,
+    thickness: f32,
+    facing: f32,
+    round: f32,
+    closed: f32,
+    euler: vec3<f32>,
+    rim: vec4<f32>,
+) -> vec4<f32> {
+    // In one loop and not six calls, as the wedge's is and for its reason.
+    let h = 1e-3;
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    var value = 0.0;
+    for (var k = 0u; k < 7u; k = k + 1u) {
+        let axis = min(k / 2u, 2u);
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        if k < 6u {
+            step[axis] = h * weight;
+        }
+        let reading = wall_extrude_rim_distance(chain, faces, sides, p + step, dir, depth, thickness, facing, round, closed, rim);
+        if k < 6u {
+            n[axis] += weight * reading;
+        } else {
+            value = reading;
+        }
+    }
+    return vec4<f32>(normalize(euler_rotation(euler) * n), value);
 }
 
 // Distance to a swept round tube around curve `index`.
@@ -4590,8 +5160,8 @@ fn sweep_landing_square(
         }
         w = curve_points[span.start + i].w + len * f;
         landed = d - e * f;
-        // From the walked path's cubic rather than its leg (`spine_bulge`). A loft's frame sends
-        // no corner marks, and its own landing keeps the leg, as `Lofted` does.
+        // From the walked path's cubic rather than its leg (`spine_bulge`), by the corner marks
+        // the frame carries -- a sweep's and a loft's alike.
         if on_the_cubic {
             landed = landed - spine_bulge(span, spine_corners(span, fspan), i, e, len, ta, tb, f);
         }
@@ -6285,17 +6855,17 @@ fn sweep_rim_value_normal(
     // normal; the same goes for the four functions above.
     let level = vec3<f32>(bend.x, bend.y, 0.0);
     let h = 1e-3;
-    let dx = vec3<f32>(h, 0.0, 0.0);
-    let dy = vec3<f32>(0.0, h, 0.0);
-    let dz = vec3<f32>(0.0, 0.0, h);
-    let n = vec3<f32>(
-        sweep_rim_on(span, fspan, best_i, profile, p + dx, closed, level, ua, vb, held, rim)
-            - sweep_rim_on(span, fspan, best_i, profile, p - dx, closed, level, ua, vb, held, rim),
-        sweep_rim_on(span, fspan, best_i, profile, p + dy, closed, level, ua, vb, held, rim)
-            - sweep_rim_on(span, fspan, best_i, profile, p - dy, closed, level, ua, vb, held, rim),
-        sweep_rim_on(span, fspan, best_i, profile, p + dz, closed, level, ua, vb, held, rim)
-            - sweep_rim_on(span, fspan, best_i, profile, p - dz, closed, level, ua, vb, held, rim),
-    );
+    // **Differenced in one loop and not six calls**, as `revolve_wedge_rim_normal` is and
+    // for its reason: six calls written out are six copies of the reading inlined here.
+    // The same six readings, taken in the same order and summed the same way.
+    var n = vec3<f32>(0.0, 0.0, 0.0);
+    for (var k = 0u; k < 6u; k = k + 1u) {
+        let axis = k / 2u;
+        let weight = 1.0 - 2.0 * f32(k % 2u);
+        var step = vec3<f32>(0.0, 0.0, 0.0);
+        step[axis] = h * weight;
+        n[axis] += weight * sweep_rim_on(span, fspan, best_i, profile, p + step, closed, level, ua, vb, held, rim);
+    }
     let l = length(n);
     if l < 1e-12 {
         return vec4<f32>(0.0, 0.0, 1.0, value);
@@ -6310,10 +6880,10 @@ fn sweep_rim_value_normal(
 // (`correspond`, on the CPU, once) and uploaded as `CurveUse::LoftSection`. The section at a
 // station between two listed ones is the polygon whose vertex j lies between their vertex js --
 // straight between them at G0, on a Hermite rail through every listed position at G1 -- and the
-// reading is the signed distance to that polygon: `profile_distance`'s walk, with each vertex
-// made on the way from the two (G0) or four (G1) stored sections' vertex j. **One walk of one
-// polygon per reading whatever the smoothness**, where the first design walked two or four
-// stored sections of however many points they were drawn with.
+// reading is the signed distance to the curve through that polygon's vertices
+// (`loft_section_distance`), each vertex made on the way from the two (G0) or four (G1) stored
+// sections' vertex j. **One walk of one polygon per reading whatever the smoothness**, where the
+// first design walked two or four stored sections of however many points they were drawn with.
 //
 // **The table is in `params`, not in the source**, ruled by the owner: at `params[table + 2k]`
 // the k-th section's station, in millimetres of arc along the uploaded spine, and at
@@ -6325,7 +6895,8 @@ fn sweep_rim_value_normal(
 // frame there, and the arc carried past either end by the overshoot.
 // Five slots a section: its station, its binding, its rails' slopes' binding -- the section's
 // own again at G0, where no slope is read -- and a thin loft's band, its two offsets across the
-// curve (nought and nought for a solid loft).
+// curve (nought and nought for a solid loft). And one slot after the last section's: the most
+// any section's curve stands off the polygon of its vertices (`Lofted::curve_reach`).
 fn loft_station(table: u32, k: u32) -> f32 {
     return params[table + 5u * k];
 }
@@ -6350,13 +6921,13 @@ fn loft_open_distance(table: u32, i: u32, t: f32, eased: f32, q: vec2<f32>, r: f
     if (m < 2u) {
         return 1e30;
     }
-    var a = loft_vertex(table, 0u, i, t, eased, 0u);
+    var a = loft_vertex(table, 0u, i, t, eased, 0u).xy;
     var best = 1e30;
     if (round) {
         best = length(q - a) - r;
     }
     for (var j = 1u; j < m; j = j + 1u) {
-        let b = loft_vertex(table, 0u, i, t, eased, j);
+        let b = loft_vertex(table, 0u, i, t, eased, j).xy;
         let ab = b - a;
         let len = length(ab);
         if (len > 0.0) {
@@ -6374,10 +6945,11 @@ fn loft_open_distance(table: u32, i: u32, t: f32, eased: f32, q: vec2<f32>, r: f
     return best;
 }
 
-// Vertex `j` of section `k`, as uploaded.
-fn loft_point(table: u32, k: u32, j: u32) -> vec2<f32> {
+// Vertex `j` of section `k`, as uploaded, and in `z` whether the section's own curve turns a
+// corner there (`Lofted::section_packed`): one where it does, nought where it bends through.
+fn loft_point(table: u32, k: u32, j: u32) -> vec3<f32> {
     let span = curve_spans[loft_binding(table, k)];
-    return curve_points[span.start + j].xy;
+    return curve_points[span.start + j].xyz;
 }
 
 // The slope of vertex j's rail at station k, per millimetre of arc -- `Lofted::new`'s slopes,
@@ -6388,53 +6960,291 @@ fn loft_rail_slope(table: u32, k: u32, j: u32) -> vec2<f32> {
     return curve_points[span.start + j].xy;
 }
 
-// Vertex j of the section at `t` through span `i` -- `Lofted::vertex`.
-fn loft_vertex(table: u32, count: u32, i: u32, t: f32, eased: f32, j: u32) -> vec2<f32> {
+// Vertex j of the section at `t` through span `i` -- `Lofted::vertex` -- and in `z` whether
+// the curve turns a corner there: where either of the two listed sections does.
+fn loft_vertex(table: u32, count: u32, i: u32, t: f32, eased: f32, j: u32) -> vec3<f32> {
     let a = loft_point(table, i, j);
     let b = loft_point(table, i + 1u, j);
+    let corner = max(a.z, b.z);
     if (eased < 0.5) {
-        return a + (b - a) * t;
+        return vec3<f32>(a.xy + (b.xy - a.xy) * t, corner);
     }
     let h = loft_station(table, i + 1u) - loft_station(table, i);
     let m0 = loft_rail_slope(table, i, j);
     let m1 = loft_rail_slope(table, i + 1u, j);
     let t2 = t * t;
     let t3 = t2 * t;
-    return a * (2.0 * t3 - 3.0 * t2 + 1.0)
-        + m0 * ((t3 - 2.0 * t2 + t) * h)
-        + b * (-2.0 * t3 + 3.0 * t2)
-        + m1 * ((t3 - t2) * h);
+    return vec3<f32>(
+        a.xy * (2.0 * t3 - 3.0 * t2 + 1.0)
+            + m0 * ((t3 - 2.0 * t2 + t) * h)
+            + b.xy * (-2.0 * t3 + 3.0 * t2)
+            + m1 * ((t3 - t2) * h),
+        corner,
+    );
 }
 
-// The signed distance from `q` to the section at `t` through span `i`: the magnitude the
-// nearest segment, the sign crossing parity by the same half-open rule `profile_distance`
-// uses, over vertices made on the way. `Lofted::section_distance`, line for line.
+// The most a piece of a section's curve may slope off its own chord at either end --
+// `fieldform_field::lofted`'s `SLOPE_LIMIT`.
+const LOFT_SLOPE_LIMIT: f32 = 0.5;
+
+// The slope of a section's curve at a vertex it bends smoothly through, off the chord that
+// arrives there and off the one that leaves, each positive to its chord's left: the direction of
+// the parabola through the vertex and its two neighbours, written without a square root.
+// `lofted`'s `arriving_slope` and `leaving_slope`.
+fn loft_arriving_slope(before: vec2<f32>, after: vec2<f32>) -> f32 {
+    let turn = before.x * after.y - before.y * after.x;
+    return clamp(turn / max(dot(after, after) + dot(before, after), 1e-12), -LOFT_SLOPE_LIMIT, LOFT_SLOPE_LIMIT);
+}
+
+fn loft_leaving_slope(before: vec2<f32>, after: vec2<f32>) -> f32 {
+    let turn = before.x * after.y - before.y * after.x;
+    return -clamp(turn / max(dot(before, before) + dot(before, after), 1e-12), -LOFT_SLOPE_LIMIT, LOFT_SLOPE_LIMIT);
+}
+
+// The slopes a piece is read with at its two ends: at a corner the one that makes it a parabola
+// from its other end, and along its chord where both ends are corners. `lofted`'s `piece_slopes`.
+fn loft_piece_slopes(leave: f32, arrive: f32, from_corner: bool, to_corner: bool) -> vec2<f32> {
+    if (from_corner && to_corner) {
+        return vec2<f32>(0.0, 0.0);
+    }
+    if (from_corner) {
+        return vec2<f32>(-arrive, arrive);
+    }
+    if (to_corner) {
+        return vec2<f32>(leave, -leave);
+    }
+    return vec2<f32>(leave, arrive);
+}
+
+// How far a piece's curve stands off its chord a share `s` along it, in chord lengths and to
+// the chord's left, and the slope of that -- `lofted`'s `piece_height` and `piece_slope`.
+fn loft_piece_height(m: vec2<f32>, s: f32) -> f32 {
+    return s * (1.0 - s) * (m.x - (m.x + m.y) * s);
+}
+
+fn loft_piece_slope(m: vec2<f32>, s: f32) -> f32 {
+    return (1.0 - 2.0 * s) * (m.x - (m.x + m.y) * s) - s * (1.0 - s) * (m.x + m.y);
+}
+
+// Where a point lands on one piece of a section's curve: the distance squared, the place as a
+// share of the chord, the point from it along the chord and to its left in chord lengths, the
+// piece's two slopes, whether the place is a corner of the section, and the most the piece
+// stands off its chord, squared. `lofted`'s `Foot`.
+struct LoftFoot {
+    d2: f32,
+    s: f32,
+    dx: f32,
+    dy: f32,
+    m: vec2<f32>,
+    at_corner: f32,
+    reach2: f32,
+}
+
+// The nearest place on a piece to a point that is `along` its chord and `left` of it, in chord
+// lengths, the chord's own foot a share `s0` along it and the chord `len2` long, squared --
+// between the chord `before` it and the chord `after` it, which give it its slopes. One Newton
+// step from the chord's own foot toward the curve's, held to the piece's two ends, and the
+// nearer of the two places. `lofted`'s `piece_foot`, line for line.
+fn loft_piece_foot(
+    along: f32,
+    left: f32,
+    s0: f32,
+    len2: f32,
+    before: vec2<f32>,
+    ab: vec2<f32>,
+    after: vec2<f32>,
+    from_corner: bool,
+    to_corner: bool,
+) -> LoftFoot {
+    let m = loft_piece_slopes(loft_leaving_slope(before, ab), loft_arriving_slope(ab, after), from_corner, to_corner);
+    let sum = m.x + m.y;
+    let lean = m.x - sum * s0;
+    let dx0 = along - s0;
+    let dy0 = left - s0 * (1.0 - s0) * lean;
+    let slope = (1.0 - 2.0 * s0) * lean - s0 * (1.0 - s0) * sum;
+    let bend = 6.0 * sum * s0 - 4.0 * m.x - 2.0 * m.y;
+    let s1 = clamp(s0 + (dx0 + dy0 * slope) / max(1.0 + slope * slope - dy0 * bend, 1e-6), 0.0, 1.0);
+    let dx1 = along - s1;
+    let dy1 = left - loft_piece_height(m, s1);
+    let r0 = dx0 * dx0 + dy0 * dy0;
+    let r1 = dx1 * dx1 + dy1 * dy1;
+    let most = (4.0 / 27.0) * (abs(m.x) + abs(m.y));
+    var foot = LoftFoot(r0 * len2, s0, dx0, dy0, m, 0.0, most * most * len2);
+    if (r1 <= r0) {
+        foot = LoftFoot(r1 * len2, s1, dx1, dy1, m, 0.0, most * most * len2);
+    }
+    if ((foot.s <= 0.0 && from_corner) || (foot.s >= 1.0 && to_corner)) {
+        foot.at_corner = 1.0;
+    }
+    return foot;
+}
+
+// `loft_piece_foot` for the piece between the second and third of four vertices in a row, each
+// with whether the section's curve turns a corner at it in `z`. `lofted`'s `window_foot`.
+fn loft_window_foot(q: vec2<f32>, v0: vec3<f32>, v1: vec3<f32>, v2: vec3<f32>, v3: vec3<f32>) -> LoftFoot {
+    let ab = v2.xy - v1.xy;
+    let len2 = dot(ab, ab);
+    let w = q - v1.xy;
+    if (len2 <= 1e-20) {
+        // Two vertices in one place: a piece with no chord is a point, with no direction.
+        return LoftFoot(dot(w, w), 0.0, 0.0, 0.0, vec2<f32>(0.0, 0.0), 1.0, 0.0);
+    }
+    let along = dot(w, ab) / len2;
+    let left = (ab.x * w.y - ab.y * w.x) / len2;
+    return loft_piece_foot(along, left, clamp(along, 0.0, 1.0), len2, v1.xy - v0.xy, ab, v3.xy - v2.xy, v1.z > 0.5, v2.z > 0.5);
+}
+
+// The two listed sections either side of a span, as where their vertices and their rails' slopes
+// start in `curve_points`, and how far apart the two stand along the path: read once a reading,
+// so that a vertex made after the walk costs its points and nothing else.
+struct LoftSpan {
+    a: u32,
+    b: u32,
+    slope_a: u32,
+    slope_b: u32,
+    h: f32,
+}
+
+fn loft_span(table: u32, i: u32) -> LoftSpan {
+    return LoftSpan(
+        curve_spans[loft_binding(table, i)].start,
+        curve_spans[loft_binding(table, i + 1u)].start,
+        curve_spans[loft_slope_binding(table, i)].start,
+        curve_spans[loft_slope_binding(table, i + 1u)].start,
+        loft_station(table, i + 1u) - loft_station(table, i),
+    );
+}
+
+// `loft_vertex` of a span read already.
+fn loft_span_vertex(span: LoftSpan, t: f32, eased: f32, j: u32) -> vec3<f32> {
+    let a = curve_points[span.a + j].xyz;
+    let b = curve_points[span.b + j].xyz;
+    let corner = max(a.z, b.z);
+    if (eased < 0.5) {
+        return vec3<f32>(a.xy + (b.xy - a.xy) * t, corner);
+    }
+    let m0 = curve_points[span.slope_a + j].xy;
+    let m1 = curve_points[span.slope_b + j].xy;
+    let t2 = t * t;
+    let t3 = t2 * t;
+    return vec3<f32>(
+        a.xy * (2.0 * t3 - 3.0 * t2 + 1.0)
+            + m0 * ((t3 - 2.0 * t2 + t) * span.h)
+            + b.xy * (-2.0 * t3 + 3.0 * t2)
+            + m1 * ((t3 - t2) * span.h),
+        corner,
+    );
+}
+
+// The distance from `q` to the chord from `a` to `b`, squared -- `lofted`'s `chord_distance2`.
+fn loft_chord_distance2(q: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let ab = b - a;
+    let len2 = dot(ab, ab);
+    var s = 0.0;
+    if (len2 > 0.0) {
+        s = clamp(dot(q - a, ab) / len2, 0.0, 1.0);
+    }
+    let off = q - (a + ab * s);
+    return dot(off, off);
+}
+
+// The signed distance from `q` to the section at `t` through span `i`, **read as the curve
+// through its vertices and not as their polygon**: each side a cubic that leaves and arrives
+// along the curve's own direction at its two vertices. Read as the polygon the wall between two
+// neighbouring vertices' paths is flat and turns a corner at each one -- five degrees and more
+// on a section resampled to sixty-four, a strip the length of the loft.
+//
+// **The walk is the polygon's own, and the curve is read after it.** The walk takes each
+// chord's distance and the crossing parity, as it always did, and keeps which chord was nearest
+// and the second least distance; then the six vertices about that chord are made again, and its
+// piece and the one either side of it read as curves. Other ways were built and timed first,
+// four of them here: every piece read as a curve cost a frame half as much again; reading only
+// the pieces that could be the nearest cost as much, since a branch one point of a group takes
+// is paid for by all of them; a walk that carried the six vertices with it cost a third more;
+// and one that carried seven numbers, to know the nearest chord beyond the three exactly, a
+// fifth more. What the walk carries is what costs, so it carries three numbers.
+//
+// **What the three cannot answer for is bounded where the walk can say what it is**: a piece
+// further round is no nearer than its chord less `reach`, the most any curve of this loft stands
+// off its polygon, handed in the slot after the table (`Lofted::curve_reach`). Where the second
+// least chord is none of the three -- nearer than both chords beside the nearest -- the reading
+// is the lesser of the three pieces' own distance and that bound on it. Where it is one of the
+// three the reading is the pieces' own, which is over, by twice the reach at most, only where a
+// far part of the section, the nearest chord and the chord beside it are all three equally near.
+// Where the reach is nought no side is curved, and the reading is the walk's alone.
+//
+// The sign is the polygon's crossing parity, by the half-open rule `profile_distance` uses,
+// wherever the two agree -- past the furthest the pieces read stand off their chords -- and the
+// curve's own side nearer than that, but at a corner, which has no one side.
+// `Lofted::section_distance`, line for line.
 fn loft_section_distance(table: u32, count: u32, i: u32, t: f32, eased: f32, q: vec2<f32>) -> f32 {
     let m = curve_spans[loft_binding(table, i)].count;
     if (m < 3u) {
         return 1e30;
     }
-    var nearest = 1e30;
-    var inside = false;
-    var a = loft_vertex(table, count, i, t, eased, m - 1u);
+    let span = loft_span(table, i);
+    // Chord `j` runs from vertex `j - 1` to vertex `j`; distances are squared.
+    var least = 1e30;
+    var second = 1e30;
+    var nearest = 0u;
+    var crossed = false;
+    var a = loft_span_vertex(span, t, eased, m - 1u).xy;
     for (var j = 0u; j < m; j = j + 1u) {
-        let b = loft_vertex(table, count, i, t, eased, j);
-        let ab = b - a;
-        let len2 = dot(ab, ab);
-        var s = 0.0;
-        if (len2 > 0.0) {
-            s = clamp(dot(q - a, ab) / len2, 0.0, 1.0);
+        let b = loft_span_vertex(span, t, eased, j).xy;
+        let d2 = loft_chord_distance2(q, a, b);
+        if (d2 < least) {
+            second = least;
+            least = d2;
+            nearest = j;
+        } else {
+            second = min(second, d2);
         }
-        nearest = min(nearest, length(q - (a + ab * s)));
         if ((a.y > q.y) != (b.y > q.y)) {
             let x = a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x);
             if (q.x < x) {
-                inside = !inside;
+                crossed = !crossed;
             }
         }
         a = b;
     }
-    return select(nearest, -nearest, inside);
+    let reach = params[table + 5u * count];
+    if (reach <= 0.0) {
+        let flat = sqrt(least);
+        return select(flat, -flat, crossed);
+    }
+    // The six vertices about the nearest chord, which runs from the third to the fourth; and
+    // its piece and the one either side of it, as curves.
+    let n0 = loft_span_vertex(span, t, eased, (nearest + 2u * m - 3u) % m);
+    let n1 = loft_span_vertex(span, t, eased, (nearest + 2u * m - 2u) % m);
+    let n2 = loft_span_vertex(span, t, eased, (nearest + m - 1u) % m);
+    let n3 = loft_span_vertex(span, t, eased, nearest);
+    let n4 = loft_span_vertex(span, t, eased, (nearest + 1u) % m);
+    let n5 = loft_span_vertex(span, t, eased, (nearest + 2u) % m);
+    var foot = loft_window_foot(q, n1, n2, n3, n4);
+    var reach2 = foot.reach2;
+    let behind = loft_window_foot(q, n0, n1, n2, n3);
+    reach2 = max(reach2, behind.reach2);
+    if (behind.d2 < foot.d2) {
+        foot = behind;
+    }
+    let onward = loft_window_foot(q, n2, n3, n4, n5);
+    reach2 = max(reach2, onward.reach2);
+    if (onward.d2 < foot.d2) {
+        foot = onward;
+    }
+    // The second least chord, where it is none of those three: nearer than both chords beside
+    // the nearest, by more than their own rounding.
+    let beside2 = min(loft_chord_distance2(q, n1.xy, n2.xy), loft_chord_distance2(q, n3.xy, n4.xy));
+    var beyond = 1e30;
+    if (second < beside2 * (1.0 - 1e-4)) {
+        beyond = max(sqrt(second) - reach, 0.0);
+    }
+    let d = min(sqrt(foot.d2), beyond);
+    var inside = crossed;
+    if (foot.d2 <= reach2 && foot.at_corner < 0.5) {
+        inside = foot.dy - loft_piece_slope(foot.m, foot.s) * foot.dx > 0.0;
+    }
+    return select(d, -d, inside);
 }
 
 // `wall`: nought for a solid loft, one round loops, two along open chains cut square, three
@@ -6453,8 +7263,10 @@ fn loft_on(
 ) -> f32 {
     // Held square and landed in the plane that contains the point, as `Lofted::distance` is:
     // a loft's section changes along its path by definition, and read in the section beside
-    // the path, as the first landing read it, it stepped where two nearest places met.
-    let at = sweep_landing_square(span, fspan, best_i, p, false);
+    // the path, as the first landing read it, it stepped where two nearest places met. And from
+    // the cubic through the centerline's walk, as a sweep's section is: read from the legs the
+    // wall turned a corner at every joint, a band across the loft on a bend.
+    let at = sweep_landing_square(span, fspan, best_i, p, true);
     if at.square == 0.0 {
         return 1e30;
     }

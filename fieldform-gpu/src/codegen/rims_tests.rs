@@ -93,7 +93,7 @@
                 let rounded = build(Rims { radius: lit(1.5), continuity: shape, at: fieldform_scene::RimEnds::Both, second: None }).expect(what);
                 let body = rounded.field_function();
                 assert!(body.contains(&format!("{name}_rim_distance(")), "{what}: {body}");
-                assert!(body.contains(&format!("{name}_rim_normal_bake(")), "{what}: the normal too, through its bake copy");
+                assert!(body.contains(&format!("{name}_rim_value_normal_bake(")), "{what}: the normal too, through its bake copy");
                 assert!(!body.contains(&format!("{name}_distance(")), "{what}: not also the plain call");
                 assert_eq!(rounded.params.len(), hard.params.len() + 1, "{what}: one slot more");
                 assert_eq!(rounded.params.last(), Some(&lit(1.5)), "{what}: the reach, last");
@@ -204,10 +204,11 @@
         let program = generate(&doc, &graph).expect("generates");
         let body = program.field_function();
         assert_eq!(body.matches("extrude_run_distance(").count(), 1, "the plain ones still loop: {body}");
-        // Once in each pass: the normal pass writes a body's value beside its normal, through
-        // the reading's `_bake` copy.
+        // Once in each pass: the normal pass takes the body's value from its normal's own loop,
+        // through the twin's `_bake` copy, and asks for no second reading.
         assert_eq!(body.matches("extrude_rim_distance(").count(), 1, "the rimmed one is its own call");
-        assert_eq!(body.matches("extrude_rim_distance_bake(").count(), 1, "and the normal pass reads its bake copy");
+        assert_eq!(body.matches("extrude_rim_value_normal_bake(").count(), 1, "and the normal pass reads its bake copy");
+        assert_eq!(body.matches("extrude_rim_distance_bake(").count(), 0, "with no second reading for the value");
     }
 
     /// **Which ends is a third literal in the rim's vector**, after the exponent -- 0 both, 1 the
@@ -281,7 +282,7 @@
                 let body = cut.field_function();
                 let r = hard.params.len();
                 assert!(body.contains(&format!("{name}_edge_distance(")), "{name} {shape:?}: {body}");
-                assert!(body.contains(&format!("{name}_edge_normal(")), "{name} {shape:?}: the normal too");
+                assert!(body.contains(&format!("{name}_edge_value_normal(")), "{name} {shape:?}: the normal too, with the value");
                 assert!(body.contains(&format!("vec2<f32>(params[{r}], {n})")), "{name} {shape:?}: the reach last, the exponent a literal");
                 assert_eq!(cut.params.len(), r + 1, "{name}: one slot more");
                 assert_eq!(slots_read(&cut), cut.params.len(), "{name}: both passes count it");
@@ -322,7 +323,7 @@
             let rounded = build(120.0, Rims { radius: lit(1.0), continuity: Continuity::G2, at: fieldform_scene::RimEnds::Start, second: None });
             let body = rounded.field_function();
             assert!(body.contains(&format!("{name}_rim_distance(")), "{what}: {body}");
-            assert!(body.contains(&format!("{name}_rim_normal_bake(")), "{what}: the normal too, through its bake copy");
+            assert!(body.contains(&format!("{name}_rim_value_normal_bake(")), "{what}: the normal too, through its bake copy");
             // The reach's slot and the square-corner scale's, which the generator's own tests
             // leave at nought, the bound, having no compile to hand one over.
             assert_eq!(rounded.params.len(), hard.params.len() + 2, "{what}: two slots more");

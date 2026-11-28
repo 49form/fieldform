@@ -1576,6 +1576,7 @@ pub struct SetReads {
 }
 
 impl SetReads {
+    /// Every surface read, from the list `before` to the list `after`.
     pub fn new(before: Vec<fieldform_scene::SurfaceRead>, after: Vec<fieldform_scene::SurfaceRead>) -> Self {
         Self { before, after }
     }

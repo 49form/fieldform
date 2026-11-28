@@ -134,7 +134,7 @@ fn march_stats(@builtin(global_invocation_id) gid: vec3<u32>) {
         if d < epsilon {
             let ahead = origin + dir * (t + confirm_distance(d, came_from, came_by, epsilon));
             let counted = stat_sub_calls;
-            let beyond = max(field_here(ahead), section_distance(ahead));
+            let beyond = max(field_here(ahead, true), section_distance(ahead));
             stat_sub_calls = counted;
             if beyond < 0.0 || beyond < d {
                 code = 1u;

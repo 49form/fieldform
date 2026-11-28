@@ -3600,6 +3600,9 @@ impl NodeEmitter<'_> {
                 params.push(ParamRef::Literal(lo));
                 params.push(ParamRef::Literal(hi));
             }
+            // And after the table, what the sections' curves stand off their polygons at most:
+            // a number of the build's, as a station is, so a section dragged refills a slot.
+            params.push(ParamRef::Literal(finite(lofted.curve_reach(), "a loft's curves' reach")?));
             // Slots, as a sweep's `closed` is: a toggle is a number somebody changes.
             let eased = params.len();
             params.push(ParamRef::Literal(match smooth {
@@ -3884,6 +3887,46 @@ fn rim_call(call: &str, rim: &str) -> String {
         .expect("a call whose name ends as a body's does");
     let args = call[open + 1..].strip_suffix(')').expect("the call closes");
     format!("{twin}({args}, {rim})")
+}
+
+/// The differenced normals whose prelude twin, `x_value_normal`, answers the value in `w` from a
+/// seventh reading of the same loop: every leaf whose normal is six readings of its own distance,
+/// and whose value is that distance at the point -- the same function, or a wrapper of it with no
+/// rim, which a test holds them to.
+///
+/// **Measured as the normal pass's other half.** Each of these leaves was asked for its value by
+/// one call and its normal by another, and the driver inlines both: two copies of the leaf's
+/// reading where one would do -- an extrude's 564 lines twice over in the owner's sweep file.
+const VALUE_NORMAL_TWINS: &[&str] = &[
+    "cuboid_edge_normal",
+    "cylinder_edge_normal",
+    "cone_edge_normal",
+    "coil_normal",
+    "thread_normal",
+    "hole_normal",
+    "extrude_normal",
+    "extrude_rim_normal",
+    "extrude_sharp_normal",
+    "extrude_sharp_rim_normal",
+    "wall_extrude_normal",
+    "wall_extrude_rim_normal",
+    "wall_extrude_sharp_normal",
+    "wall_extrude_sharp_rim_normal",
+    "revolve_normal",
+    "revolve_wedge_normal",
+    "revolve_wedge_rim_normal",
+    "wall_revolve_normal",
+    "wall_revolve_wedge_normal",
+    "wall_revolve_wedge_rim_normal",
+];
+
+/// `normal` as its twin's call where it has one (`VALUE_NORMAL_TWINS`): `x_normal(args)` becomes
+/// `x_value_normal(args)`, which takes the same arguments.
+fn value_normal_twin(normal: &str) -> Option<String> {
+    let open = normal.find('(')?;
+    let name = &normal[..open];
+    let head = name.strip_suffix("_normal")?;
+    VALUE_NORMAL_TWINS.contains(&name).then(|| format!("{head}_value_normal{}", &normal[open..]))
 }
 
 /// A leaf that reaches the GPU as a baked texture rather than as an expression.
@@ -5413,7 +5456,8 @@ fn normal_function(
                 (format!("sw{n}.w"), format!("sw{n}.xyz"))
             }
             // One walk for value and normal, as a sweep's, and the slots counted exactly as the
-            // value pass pushed them: three per section, then the smoothness and the bound.
+            // value pass pushed them: five a section, the reach of the sections' curves after
+            // the table, then the smoothness, the bound and the wall.
             Node::Loft { sections, rims, .. } => {
                 let s = curves
                     .iter()
@@ -5424,7 +5468,7 @@ fn normal_function(
                     .position(|x| *x == CurveUse::Frame(id))
                     .expect("interned above");
                 let table = params;
-                params += 5 * sections.len();
+                params += 5 * sections.len() + 1;
                 let eased = params;
                 params += 1;
                 let bend = params;
@@ -5456,7 +5500,15 @@ fn normal_function(
         for block in blocks_before.drain(..) {
             node_lines.push(block);
         }
-        node_lines.push(format!("    let v{n} = {value};\n    let g{n} = {normal};\n"));
+        // **A differenced leaf's value comes from its normal's own loop**, as a seventh reading
+        // at the point itself (`value_normal_twin`), rather than from a call of its own: the call
+        // was a second copy of the whole reading inlined beside the loop's one.
+        match value_normal_twin(&normal) {
+            Some(twin) => node_lines.push(format!(
+                "    let vn{n} = {twin};\n    let v{n} = vn{n}.w;\n    let g{n} = vn{n}.xyz;\n"
+            )),
+            None => node_lines.push(format!("    let v{n} = {value};\n    let g{n} = {normal};\n")),
+        }
         slot.insert((id, ctx), n);
     }
 

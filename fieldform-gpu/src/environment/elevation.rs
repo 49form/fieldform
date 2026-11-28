@@ -51,7 +51,9 @@ pub(crate) const IRRADIANCE_COLUMNS: u32 = 256;
 /// Everything a room the same all the way round needs, by elevation.
 #[derive(Clone, Debug)]
 pub struct ElevationTable {
+    /// Columns of `specular`, from straight down to straight up, both ends included.
     pub columns: u32,
+    /// Rows of `specular`, one to a roughness, from a mirror to 1, both ends included.
     pub rows: u32,
     /// `specular[row × columns + column]`: the room prefiltered for a perceptual roughness of
     /// `row / (rows − 1)`, seen along the direction at [`column_elevation`]. Row 0 is the room.
@@ -60,6 +62,7 @@ pub struct ElevationTable {
     /// `irradiance_columns` columns, so `albedo × lookup` is the Lambert response, as the cube's
     /// irradiance map is.
     pub irradiance: Vec<[f32; 4]>,
+    /// Columns of `irradiance`, over the same span of elevation.
     pub irradiance_columns: u32,
 }
 

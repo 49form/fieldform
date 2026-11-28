@@ -88,7 +88,9 @@ impl Draft {
 /// the order the owners buffer numbers them, as [`Look::selected`] is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodyPaint {
+    /// The body's position among the part's bodies.
     pub body: u32,
+    /// What it is painted with.
     pub paint: Paint,
 }
 
@@ -98,9 +100,13 @@ pub struct BodyPaint {
 /// read is the exception, a tint laid over the body's light, so its finish still reads.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Paint {
+    /// Lines of equal angle between the normal and a direction.
     Isophotes(Isophotes),
+    /// Lines where the normal, carried on, meets one of a row of straight lights.
     Highlights(Highlights),
+    /// A colour for one of the surface's curvatures, on a fixed scale.
     Curvature(CurvatureColour),
+    /// A tint for whether a face has enough draft to leave a mould.
     Draft(Draft),
 }
 
@@ -108,7 +114,9 @@ impl Paint {
     /// How many bodies one frame paints, which is the size of the table in the uniform. A ninth
     /// read is lit as if it were not there, and the application says so on its row.
     pub const MAX_PAINTS: usize = 8;
+    /// The fewest lines a line read draws: [`fieldform_scene::SurfaceRead::MIN_LINES`], as a count.
     pub const MIN_LINES: u32 = 8;
+    /// The most lines a line read draws: [`fieldform_scene::SurfaceRead::MAX_LINES`], as a count.
     pub const MAX_LINES: u32 = 256;
     /// The surface's grey and the lines' black, display-encoded. Mid grey rather than light, so
     /// the inverted read -- these two swapped -- shows its lines as clearly as this one does.
@@ -117,6 +125,7 @@ impl Paint {
     /// grey between the lines was one level off what was asked and every line read up to a
     /// quarter of a pixel wider than it is when its coverage was taken against the grey asked for.
     pub const GREY: f32 = 128.0 / 255.0;
+    /// The lines' black, display-encoded: the other of the pair [`Paint::GREY`] describes.
     pub const BLACK: f32 = 0.0;
     /// A line's width on screen, in screen pixels.
     pub const SCREEN_WIDTH: f32 = 1.5;
@@ -196,6 +205,7 @@ pub struct Isophotes {
 }
 
 impl Isophotes {
+    /// Isophotes measured from `direction`, `count` of them held to the range [`Paint`] gives.
     pub fn new(direction: Vector3<f64>, count: u32, inverted: bool) -> Self {
         Self { direction, count: count.clamp(Paint::MIN_LINES, Paint::MAX_LINES), inverted }
     }
@@ -223,6 +233,7 @@ pub struct Highlights {
     /// The middle of the rig: the plane lies `height` from here toward the lights, and the lights
     /// sit a half-spacing either side of the point straight above it.
     pub centre: Point3<f64>,
+    /// How far the lights' plane lies from `centre`, in millimetres.
     pub height: f64,
     /// Between neighbouring lights, in millimetres.
     pub spacing: f64,
@@ -287,6 +298,7 @@ impl Highlights {
 /// substitute for the patch's own derivatives, which a later phase reads exactly.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CurvatureColour {
+    /// Which of the surface's curvatures is shown.
     pub measure: fieldform_scene::CurvatureMeasure,
     /// The curvature at the scale's ends, 1/mm.
     pub limit: f64,

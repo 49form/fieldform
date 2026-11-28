@@ -590,7 +590,7 @@ impl TracedView {
                     // not a curve of the document's -- a derived centerline is none.
                     Some(fieldform_scene::Node::Loft { .. }) => {
                         loft_for(&mut loft, scene.document, scene.graph, *node).map(|built| {
-                            (built.frame_normals().iter().map(|n| Point3::from(*n)).collect(), None)
+                            (built.frame_packed(), None)
                         })
                     }
                     _ => None,
@@ -603,14 +603,8 @@ impl TracedView {
                         .map(|built| (built.spine.points().to_vec(), None))
                 }
                 fieldform_gpu::CurveUse::LoftSection(node, k) => {
-                    loft_for(&mut loft, scene.document, scene.graph, *node).map(|built| {
-                        let points = built
-                            .section_points(*k)
-                            .iter()
-                            .map(|q| Point3::new(q.x, q.y, 0.0))
-                            .collect();
-                        (points, None)
-                    })
+                    loft_for(&mut loft, scene.document, scene.graph, *node)
+                        .map(|built| (built.section_packed(*k), None))
                 }
                 fieldform_gpu::CurveUse::LoftSlope(node, k) => {
                     loft_for(&mut loft, scene.document, scene.graph, *node).map(|built| {

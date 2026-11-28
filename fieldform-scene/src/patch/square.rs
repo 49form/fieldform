@@ -46,15 +46,20 @@ impl std::fmt::Display for SquareEdge {
 /// Which way `u` runs is set by which curve is named `u0`, and `v` by `v0`.
 #[derive(Copy, Clone, Debug)]
 pub struct SquareCurves<'a> {
+    /// The curve that becomes the edge at `v = 0`.
     pub v0: &'a Curve,
+    /// The curve that becomes the edge at `v = 1`.
     pub v1: &'a Curve,
+    /// The curve that becomes the edge at `u = 0`.
     pub u0: &'a Curve,
+    /// The curve that becomes the edge at `u = 1`.
     pub u1: &'a Curve,
 }
 
 /// A square's patch and what was done to the curves to make it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Square {
+    /// The patch whose four edges are the four curves.
     pub patch: Patch,
     /// The widest of the four corners, in millimetres: how far a `u` curve's end sat from the
     /// `v` curve's end it meets. Never more than [`JOINED_MM`], or the square was refused.
@@ -71,35 +76,78 @@ pub struct Square {
     pub fitted_mm: [Option<f64>; 4],
 }
 
+/// Why four curves were not made into a square.
+///
+/// Each names the curve at fault by the edge it was to become, which is the name the caller gave
+/// it.
 #[derive(thiserror::Error, Debug, PartialEq)]
 pub enum SquareError {
+    /// A curve with an infinity or a NaN among its control points or its weights.
     #[error("{edge} has a control point or a weight that is not a finite number")]
-    NotFinite { edge: SquareEdge },
+    NotFinite {
+        /// The curve at fault.
+        edge: SquareEdge,
+    },
+    /// A curve of more than one span, where a patch's edge is a single polynomial.
     #[error("{edge} is more than one span; a patch edge is one polynomial")]
-    MultiSpan { edge: SquareEdge },
+    MultiSpan {
+        /// The curve at fault.
+        edge: SquareEdge,
+    },
+    /// A curve of a higher degree than a patch may have, [`PATCH_DEGREE_MAX`].
     #[error("{edge} is degree {degree}, above the highest a patch can have, {PATCH_DEGREE_MAX}")]
-    TooHigh { edge: SquareEdge, degree: usize },
+    TooHigh {
+        /// The curve at fault.
+        edge: SquareEdge,
+        /// Its degree.
+        degree: usize,
+    },
+    /// A curve whose two ends are within [`JOINED_MM`] of each other: an edge of no length.
     #[error("{edge} starts where it ends, which would pinch the patch to a point along that edge")]
-    Degenerate { edge: SquareEdge },
+    Degenerate {
+        /// The curve at fault.
+        edge: SquareEdge,
+    },
+    /// Two curves that should share a corner and whose nearest ends are more than [`JOINED_MM`]
+    /// apart. Reported rather than snapped shut.
     #[error(
         "{a} and {b} do not meet: their nearest ends are {gap_mm} mm apart, and the four curves must \
          close a loop; nothing is snapped"
     )]
-    CornerOpen { a: SquareEdge, b: SquareEdge, gap_mm: f64 },
+    CornerOpen {
+        /// One of the two curves: the `v` curve of the corner.
+        a: SquareEdge,
+        /// The other: the `u` curve it should meet.
+        b: SquareEdge,
+        /// How far apart their nearest ends are, in millimetres.
+        gap_mm: f64,
+    },
+    /// A degree asked for that is lower than the pair of curves along that direction allows.
     #[error(
         "degree {asked} was asked for along {direction}, but the curves along it are already \
          degree {needed}; lowering a curve is a rebuild, which reports how far it moved"
     )]
     BelowCurves {
+        /// The direction it was asked along.
         direction: PatchDirection,
+        /// The degree asked for.
         asked: usize,
+        /// The lowest those curves allow: the higher of their two degrees, and at least cubic.
         needed: usize,
     },
+    /// A weighted curve that no polynomial of the edge's degree could be fitted to with its ends
+    /// and its end tangents held.
     #[error(
         "{edge} is weighted and no polynomial of degree {degree} could be fitted to it with its end \
          tangents held; a higher degree may fit it"
     )]
-    FitFailed { edge: SquareEdge, degree: usize },
+    FitFailed {
+        /// The curve at fault.
+        edge: SquareEdge,
+        /// The degree the fit was tried at.
+        degree: usize,
+    },
+    /// The net was built and the patch refused it, for the reason carried.
     #[error(transparent)]
     Patch(#[from] PatchError),
 }

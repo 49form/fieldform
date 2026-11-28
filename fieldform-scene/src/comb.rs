@@ -139,6 +139,7 @@ impl CurvatureComb {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CombSection {
+    /// The section cut whose plane cuts the outline.
     pub section: SectionCutId,
     /// The body whose outline it is. A body consumed since, or deleted, is read by nothing, and
     /// the row says so.
@@ -405,10 +406,13 @@ pub fn fitted_scale_path(pieces: &[&Curve], teeth: u32) -> f64 {
 /// where no curvature can be read.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OutlineSample {
+    /// The point on the surface, in millimetres.
     pub at: Point3<f64>,
+    /// The outline's outward unit normal there, which lies in the plane.
     pub normal: Vector3<f64>,
     /// The unit tangent, the way the trace runs.
     pub tangent: Vector3<f64>,
+    /// The outline's signed curvature there in 1/mm, or `None` on a crease.
     pub curvature: Option<f64>,
     /// Distance along the outline from where the trace of its run began, mm.
     pub s: f64,
@@ -417,7 +421,9 @@ pub struct OutlineSample {
 /// One piece of an outline: a loop, or a stretch that runs off the region traced.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OutlineRun {
+    /// Its samples, in the order the trace met them.
     pub samples: Vec<OutlineSample>,
+    /// Whether the last sample joins the first: a loop, where a stretch has two ends.
     pub closed: bool,
 }
 

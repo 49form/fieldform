@@ -27,6 +27,7 @@ fn is_false(b: &bool) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SurfaceRead {
+    /// What the document knows it by, whatever it is called.
     pub id: ReadId,
     /// A name given to it, or `None` for its kind's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -50,8 +51,12 @@ pub enum ReadKind {
     /// A line wherever the normal makes one of `lines` evenly spaced angles with `direction`,
     /// over the half-turn from facing it to facing away.
     Isophotes {
+        /// The direction the angle is measured from.
         direction: Sweep,
+        /// How many lines over the half-turn, held to [`SurfaceRead::MIN_LINES`] and
+        /// [`SurfaceRead::MAX_LINES`] where it is drawn.
         lines: ParamRef,
+        /// Grey lines on a black surface, in place of black lines on a grey one.
         #[serde(default, skip_serializing_if = "is_false")]
         inverted: bool,
     },
@@ -59,30 +64,46 @@ pub enum ReadKind {
     /// of them across the width of the bounds they were hung over, in a plane `height` out
     /// from those bounds' middle toward `toward`, running along `along`.
     Highlights {
+        /// The way from the body toward the lights' plane.
         toward: Sweep,
+        /// The way the lights run. Only its part along their plane counts.
         along: Sweep,
+        /// How many lights across the width of the bounds, held to the range an isophote's lines
+        /// are.
         lines: ParamRef,
+        /// How far the lights' plane stands from the middle of the bounds, in millimetres.
         height: ParamRef,
         /// Where the lights were hung: the middle and radius of the bounds they were hung over.
         /// Kept rather than read each frame, so an edit that grows the body does not move the
         /// lights and shift every line -- which would read as a change to the surface that was
         /// a change to the lights.
         centre: [f64; 3],
+        /// The radius of those bounds, in millimetres: the row of lights is twice this wide.
         radius: f64,
+        /// Grey lines on a black surface, in place of black lines on a grey one.
         #[serde(default, skip_serializing_if = "is_false")]
         inverted: bool,
     },
     /// The surface coloured by its curvature on a fixed scale: nought at the middle of the scale,
     /// `limit` and beyond at its ends.
-    Curvature { measure: CurvatureMeasure, limit: ParamRef },
+    Curvature {
+        /// Which curvature is shown.
+        measure: CurvatureMeasure,
+        /// The curvature at the ends of the scale, in 1/mm. Its sign does not matter.
+        limit: ParamRef,
+    },
     /// Each face coloured by whether it has `angle` of draft or more to leave a mould pulled along
     /// `pull` -- against it when `flipped`, the read for the other half -- the boundary blurred
     /// `tolerance` either side; both in degrees. Laid over the body's light rather than in place
     /// of it, so the finish still reads through.
     Draft {
+        /// The way the mould is pulled off the body.
         pull: Sweep,
+        /// The draft asked for, in degrees, held to [`SurfaceRead::MAX_DRAFT_DEG`].
         angle: ParamRef,
+        /// The blur either side of the boundary, in degrees.
         tolerance: ParamRef,
+        /// The read for the other half of the mould: draft is measured against `pull`.
         #[serde(default, skip_serializing_if = "is_false")]
         flipped: bool,
     },
@@ -106,9 +127,11 @@ pub enum CurvatureMeasure {
 }
 
 impl CurvatureMeasure {
+    /// Every measure, in the order a list offers them.
     pub const ALL: [CurvatureMeasure; 4] =
         [CurvatureMeasure::Gaussian, CurvatureMeasure::Mean, CurvatureMeasure::Maximum, CurvatureMeasure::Minimum];
 
+    /// What it is called, on a panel and in a typed line alike.
     pub fn label(self) -> &'static str {
         match self {
             CurvatureMeasure::Gaussian => "Gaussian",
@@ -118,21 +141,25 @@ impl CurvatureMeasure {
         }
     }
 
+    /// The measure a typed name means, in any case and with spaces round it; `None` for a name
+    /// that is none of the four.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|m| m.label().eq_ignore_ascii_case(name.trim()))
     }
 }
 
 impl SurfaceRead {
-    /// The fewest and most lines a line read draws.
+    /// The fewest lines a line read draws.
     pub const MIN_LINES: f64 = 8.0;
+    /// The most lines a line read draws.
     pub const MAX_LINES: f64 = 256.0;
     /// How far highlight lights start from the middle of what they hang over, in its radii.
     pub const HEIGHT_PER_RADIUS: f64 = 1.5;
-    /// The most draft a face can be asked for, and the narrowest and widest blur either side of
-    /// it, in degrees.
+    /// The most draft a face can be asked for, in degrees.
     pub const MAX_DRAFT_DEG: f64 = 45.0;
+    /// The narrowest blur either side of the draft asked for, in degrees.
     pub const MIN_TOLERANCE_DEG: f64 = 0.01;
+    /// The widest blur either side of it, in degrees.
     pub const MAX_TOLERANCE_DEG: f64 = 10.0;
 
     /// Isophotes on `body`: 32 lines measured from straight up.

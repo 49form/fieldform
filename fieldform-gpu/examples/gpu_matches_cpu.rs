@@ -585,14 +585,7 @@ fn main() {
                             None,
                         )
                     }
-                    Some(Node::Loft { .. }) => (
-                        loft_of(&doc, &graph, *node)
-                            .frame_normals()
-                            .iter()
-                            .map(|n| Point3::from(*n))
-                            .collect(),
-                        None,
-                    ),
+                    Some(Node::Loft { .. }) => (loft_of(&doc, &graph, *node).frame_packed(), None),
                     _ => (points.clone(), None),
                 },
                 // **A loft's centerline and sections from the loft itself**, built as the field
@@ -603,14 +596,9 @@ fn main() {
                 fieldform_gpu::CurveUse::LoftSpine(node) => {
                     (loft_of(&doc, &graph, *node).spine.points().to_vec(), None)
                 }
-                fieldform_gpu::CurveUse::LoftSection(node, k) => (
-                    loft_of(&doc, &graph, *node)
-                        .section_points(*k)
-                        .iter()
-                        .map(|q| Point3::new(q.x, q.y, 0.0))
-                        .collect(),
-                    None,
-                ),
+                fieldform_gpu::CurveUse::LoftSection(node, k) => {
+                    (loft_of(&doc, &graph, *node).section_packed(*k), None)
+                }
                 fieldform_gpu::CurveUse::LoftSlope(node, k) => (
                     loft_of(&doc, &graph, *node)
                         .section_slopes(*k)
@@ -2999,10 +2987,10 @@ impl Scene {
             );
             let mut handed = vec![
                 built.spine.points().to_vec(),
-                built.frame_normals().iter().map(|n| Point3::from(*n)).collect(),
+                built.frame_packed(),
             ];
             for k in 0..sections.len() {
-                handed.push(built.section_points(k).iter().map(|q| Point3::new(q.x, q.y, 0.0)).collect());
+                handed.push(built.section_packed(k));
             }
             for k in 0..sections.len() {
                 handed.push(built.section_slopes(k).iter().map(|m| Point3::new(m.x, m.y, 0.0)).collect());
@@ -3158,10 +3146,10 @@ impl Scene {
             );
             let mut handed = vec![
                 built.spine.points().to_vec(),
-                built.frame_normals().iter().map(|n| Point3::from(*n)).collect(),
+                built.frame_packed(),
             ];
             for k in 0..sections.len() {
-                handed.push(built.section_points(k).iter().map(|q| Point3::new(q.x, q.y, 0.0)).collect());
+                handed.push(built.section_packed(k));
             }
             // And at G1 the rails' slopes, one binding per section after the sections.
             if !matches!(self, Scene::LoftedG0) {

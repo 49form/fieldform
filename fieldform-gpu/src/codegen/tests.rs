@@ -290,9 +290,52 @@
         let r = program.params.iter().position(|p| *p == lit(1.25)).expect("the reach's slot");
         assert_eq!(program.params.get(r + 1), Some(&lit(0.75)), "the second leg's slot follows the reach's");
         let rim = format!("vec4<f32>(params[{r}], -params[{}], 0.0, 1.0)", r + 1);
-        // Once in the value pass, and twice in the normal pass, whose body hands its value up
-        // beside its normal.
-        assert_eq!(program.field_function().matches(&rim).count(), 3, "both passes write the rim with its leg negated in the exponent's place: {}", program.field_function());
+        // Once in each pass: the normal pass takes its value and its normal from one call.
+        assert_eq!(program.field_function().matches(&rim).count(), 2, "both passes write the rim with its leg negated in the exponent's place: {}", program.field_function());
+    }
+
+    /// **Every leaf the normal pass asks once for its value and its normal has a twin that answers
+    /// both from one reading, and the value it answers is the one the value pass asks for.** A
+    /// twin listed in `VALUE_NORMAL_TWINS` takes its normal's own parameters, and its loop reads
+    /// the leaf's `_distance` itself or the reading that function wraps with no rim -- so the
+    /// value folded into the loop is the same number the separate call gave.
+    #[test]
+    fn every_value_normal_twin_answers_the_value_its_leaf_would() {
+        let functions: std::collections::HashMap<String, &str> = PRELUDE
+            .split("\nfn ")
+            .skip(1)
+            .filter_map(|f| Some((f[..f.find('(')?].to_string(), f)))
+            .collect();
+        let params = |name: &str| {
+            let f = functions[name];
+            let open = f.find('(').expect("a signature");
+            let close = f.find(") ->").expect("a return type");
+            f[open + 1..close].split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        // The function a loop-form normal differences, following a wrapper to the loop it wraps.
+        let reads = |mut name: String| loop {
+            let f = functions[name.as_str()];
+            if let Some(at) = f.find("[axis] += weight * ") {
+                let call = &f[at + "[axis] += weight * ".len()..];
+                return call[..call.find('(').expect("a call")].to_string();
+            }
+            let at = f.find("    return ").expect("a wrapper returns a call") + "    return ".len();
+            name = f[at..at + f[at..].find('(').expect("a call")].to_string();
+        };
+        for normal in VALUE_NORMAL_TWINS {
+            let head = normal.strip_suffix("_normal").expect("a normal");
+            let twin = format!("{head}_value_normal");
+            assert!(functions.contains_key(&twin), "{normal} has no twin `{twin}`");
+            assert_eq!(params(&twin), params(normal), "{twin} takes {normal}'s parameters");
+            assert!(functions[twin.as_str()].contains("-> vec4<f32>"), "{twin} answers a vec4");
+            let read = reads(normal.to_string());
+            let value = format!("{head}_distance");
+            let value_body = functions[value.as_str()];
+            assert!(
+                value == read || value_body.contains(&format!("    return {read}(")) && value_body.contains("NO_RIM"),
+                "{normal}: its value pass asks `{value}`, and its loop reads `{read}`"
+            );
+        }
     }
 
     /// **The normal pass reads every profile solid through its `_bake` copy, and the value pass
@@ -364,9 +407,9 @@
         });
         let body = generate(&doc, &graph).expect("generates").field_function().to_string();
         assert_eq!(body.matches("extrude_distance(").count(), 1, "the value pass reads the original: {body}");
-        assert_eq!(body.matches("extrude_distance_bake(").count(), 1, "the normal pass's value, its copy");
-        assert_eq!(body.matches("extrude_normal_bake(").count(), 1, "and its normal, its copy");
-        assert_eq!(body.matches("extrude_normal(").count(), 0, "never the walking normal");
+        assert_eq!(body.matches("extrude_value_normal_bake(").count(), 1, "the normal pass's value and normal, one copy");
+        assert_eq!(body.matches("extrude_distance_bake(").count(), 0, "and no second reading for the value");
+        assert_eq!(body.matches("extrude_value_normal(").count(), 0, "never the walking normal");
     }
 
     /// **The normal fold keeps the hit body's seam scale and no other's.** Each body's normal
@@ -1562,9 +1605,10 @@
                 CurveUse::LoftSlope(smooth_node, 2),
             ]
         );
-        // The slots: `[station, binding, slopes, band low, band high]` per section, then the
-        // smoothness, the bound and what kind of wall the sections are.
-        assert_eq!(g0.params.len(), 18, "five per section, then the smoothness, the bound and the wall");
+        // The slots: `[station, binding, slopes, band low, band high]` per section, then what
+        // the sections' curves stand off their polygons at most, the smoothness, the bound and
+        // what kind of wall the sections are.
+        assert_eq!(g0.params.len(), 19, "five per section, the curves' reach, then the smoothness, the bound and the wall");
         let value = |program: &ShaderProgram, k: usize| match program.params[k] {
             ParamRef::Literal(v) => v,
             ref other => panic!("slot {k} is {other:?}, not a number"),
@@ -1580,15 +1624,17 @@
             assert_eq!(value(&g1, 5 * k + 2) as usize, 3 + 2 * k, "G1 names the slopes");
             assert_eq!((value(&g0, 5 * k + 3), value(&g0, 5 * k + 4)), (0.0, 0.0), "a solid loft has no band");
         }
-        assert_eq!((value(&g0, 15), value(&g1, 15)), (0.0, 1.0), "G0 then G1");
+        let built = fieldform_field::loft_built(&doc, &sections, None, LoftSmooth::G0).expect("the loft builds");
+        assert_eq!(value(&g0, 15), built.curve_reach(), "the reach the leaf bounds a far piece by");
+        assert_eq!((value(&g0, 16), value(&g1, 16)), (0.0, 1.0), "G0 then G1");
         let stretch = fieldform_field::loft_stretch(&doc, &sections, None, LoftSmooth::G0);
-        assert_eq!(value(&g0, 16), stretch, "the bound the leaf divides by");
+        assert_eq!(value(&g0, 17), stretch, "the bound the leaf divides by");
         assert!(!g0.source.contains(&format!("{stretch:?}")), "and not as a literal");
-        assert_eq!(value(&g0, 17), 0.0, "and no wall");
+        assert_eq!(value(&g0, 18), 0.0, "and no wall");
 
         // Both passes read the table from the same slot with the same count, and the value
         // pass's call is the plain one.
-        let tail = ", 0u, 3u, params[15], params[16], params[17])";
+        let tail = ", 0u, 3u, params[16], params[17], params[18])";
         assert!(
             field_body(&g0.source).contains("loft_distance(0u, 1u, p")
                 && field_body(&g0.source).contains(tail),
@@ -1627,7 +1673,7 @@
         // table still starts at nought here -- what this holds is that the two passes agree
         // wherever the table lands, which is the claim; the sphere's slots follow the loft's.
         assert_eq!(from_the_table("loft_distance("), from_the_table("loft_value_normal_bake("));
-        assert_eq!(joined.params.len(), 22, "the loft's eighteen and the sphere's four");
+        assert_eq!(joined.params.len(), 23, "the loft's nineteen and the sphere's four");
         validate(&joined.source).expect("the joined shader parses and validates");
     }
 

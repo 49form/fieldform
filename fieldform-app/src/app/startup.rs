@@ -365,6 +365,7 @@ impl App {
                 edit_before: None,
                 weight_edit_before: None,
                 display: Vec::new(),
+                display_walked: std::collections::HashMap::new(),
                 revision: 0,
                 profiles: ProfileRows::default(),
                 loft_readings: None,

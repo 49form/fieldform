@@ -234,6 +234,23 @@ impl TracedView {
         let accumulated = if still { self.accumulated } else { 0 };
         if still {
             offscreen::still_frame(&mut camera, &look, &snapshot, accumulated);
+            // **And not drawn until the pipelines it asks for are made, off this thread.** The
+            // still's occlusion and its reflected march each carry the whole field again, and
+            // made by the first still frame they stopped the interface for the driver's whole
+            // compile -- 9.1 s on a chrome sweep, after the draft's own had been paid off it. So a
+            // worker makes them, as one makes the draft's, and the picture already on screen
+            // stays there until they land.
+            if !renderer.still_pipelines_ready(&camera) {
+                if let Some(worker) = renderer.make_still_pipelines(&camera) {
+                    keep_shader_worker(worker);
+                }
+                let shown = self.shading.as_ref().map_or(0, |s| s.generation());
+                if let Some((_, id)) = self.display.iter().find(|(g, _)| *g == shown) {
+                    paint(ui, rect, *id);
+                }
+                ui.ctx().request_repaint_after(Duration::from_millis(50));
+                return;
+            }
         }
 
         let device = &render_state.device;

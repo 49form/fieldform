@@ -111,44 +111,96 @@ impl PatchSide {
     }
 }
 
+/// Why a patch was refused, or an operation on one.
+///
+/// Each carries the numbers that were wrong, so the message can say what to change rather than
+/// only that something was.
 #[derive(thiserror::Error, Debug, PartialEq)]
 pub enum PatchError {
+    /// A degree outside what a patch may have.
     #[error(
         "a patch's degree runs from {PATCH_DEGREE_MIN} to {PATCH_DEGREE_MAX}; along {direction} it \
          would be {degree}"
     )]
-    DegreeOutOfRange { direction: PatchDirection, degree: usize },
+    DegreeOutOfRange {
+        /// The direction the degree is along.
+        direction: PatchDirection,
+        /// The degree asked for.
+        degree: usize,
+    },
+    /// A flat net whose length is not what its two degrees take.
     #[error("a degree ({degree_u}, {degree_v}) patch has {needed} control points, not {got}")]
     PointCount {
+        /// The degree along `u` the net was given with.
         degree_u: usize,
+        /// The degree along `v` the net was given with.
         degree_v: usize,
+        /// How many points those degrees take: `(degree_u + 1) * (degree_v + 1)`.
         needed: usize,
+        /// How many arrived.
         got: usize,
     },
+    /// Rows of different lengths, which are not a net.
     #[error("row {row} has {got} control points where the first row has {expected}")]
-    RaggedRows { row: usize, expected: usize, got: usize },
+    RaggedRows {
+        /// The first row whose length is not the first row's.
+        row: usize,
+        /// The first row's length, which every row must have.
+        expected: usize,
+        /// The length of the row at fault.
+        got: usize,
+    },
+    /// A control point with a coordinate that is infinite or not a number.
     #[error("control point {index} is not a finite position")]
-    NotFinite { index: usize },
+    NotFinite {
+        /// Its place in the net, counted row by row.
+        index: usize,
+    },
+    /// A control point with a coordinate beyond [`PATCH_COORDINATE_MAX`].
     #[error("control point {index} is more than {PATCH_COORDINATE_MAX} mm from the origin")]
-    TooFar { index: usize },
+    TooFar {
+        /// Its place in the net, counted row by row.
+        index: usize,
+    },
+    /// A restriction continued so far past the patch that the control points it needs cannot be
+    /// held. Named by the range rather than by a point, because the range is what was asked for.
     #[error(
         "the range {from} to {to} reaches so far past the patch that its control points would \
          leave what a patch can hold"
     )]
-    RangeTooFar { from: f64, to: f64 },
+    RangeTooFar {
+        /// Where the range asked for starts, in the patch's own parameter.
+        from: f64,
+        /// Where it ends.
+        to: f64,
+    },
+    /// An elevation asked to go down a degree, which would be a fit and not the same surface.
     #[error(
         "lowering the degree along {direction} from {from} to {to} would change the surface; that \
          is a rebuild, which fits a new surface and says how far it moved, and is not done here"
     )]
     Lowering {
+        /// The direction it was asked along.
         direction: PatchDirection,
+        /// The degree the patch has along it.
         from: usize,
+        /// The lower degree asked for.
         to: usize,
     },
+    /// A split at an edge or past one, which would leave a half with no extent.
     #[error("a split needs a parameter strictly between 0 and 1, not {at}")]
-    SplitOutside { at: f64 },
+    SplitOutside {
+        /// The parameter asked for.
+        at: f64,
+    },
+    /// A restriction to a range that is empty, runs backwards or is not finite.
     #[error("a restriction needs a range that runs forward, and {from} to {to} does not")]
-    EmptyRange { from: f64, to: f64 },
+    EmptyRange {
+        /// Where the range asked for starts.
+        from: f64,
+        /// Where it ends.
+        to: f64,
+    },
 }
 
 /// A single-span polynomial patch of degree 3 to 9 each way, in canonical millimetres.
@@ -167,8 +219,12 @@ pub struct Patch {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchData {
+    /// The degree along `u`.
     pub degree_u: usize,
+    /// The degree along `v`.
     pub degree_v: usize,
+    /// The net row by row, `P[i][j]` at `i * (degree_v + 1) + j`, each point its X, Y and Z in
+    /// millimetres.
     pub points: Vec<[f64; 3]>,
 }
 
@@ -200,11 +256,17 @@ impl TryFrom<PatchData> for Patch {
 /// solve, whose Newton step is the Hessian of the squared distance, and every curvature reading.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PatchPoint {
+    /// `S(u, v)`: the point itself, in millimetres.
     pub position: Point3<f64>,
+    /// `S_u`: how the point moves along `u`, per unit of the parameter.
     pub du: Vector3<f64>,
+    /// `S_v`: how it moves along `v`.
     pub dv: Vector3<f64>,
+    /// `S_uu`: how `S_u` changes along `u`.
     pub duu: Vector3<f64>,
+    /// `S_uv`: how `S_u` changes along `v`, which is how `S_v` changes along `u`.
     pub duv: Vector3<f64>,
+    /// `S_vv`: how `S_v` changes along `v`.
     pub dvv: Vector3<f64>,
 }
 
@@ -274,14 +336,17 @@ impl Patch {
         Self::new(degree_u, degree_v, points.into_iter().map(Point3::from).collect())
     }
 
+    /// The degree along `u`: one less than the net has rows.
     pub fn degree_u(&self) -> usize {
         self.degree_u
     }
 
+    /// The degree along `v`: one less than a row has points.
     pub fn degree_v(&self) -> usize {
         self.degree_v
     }
 
+    /// The degree along `direction`, for what works the same either way.
     pub fn degree(&self, direction: PatchDirection) -> usize {
         match direction {
             PatchDirection::U => self.degree_u,

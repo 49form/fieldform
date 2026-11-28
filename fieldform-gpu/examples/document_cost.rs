@@ -34,6 +34,13 @@ const MAX_STEP_BUDGET: u32 = 16_384;
 /// What a profile is flattened and baked to, as `sweep_cost` reads one.
 const PROFILE_TOLERANCE_MM: f64 = 0.5;
 
+/// The still's one loop over the occlusion's samples and the shadow's steps, as `march.wgsl`
+/// writes it: what the variants that empty one half or both of it cut.
+const STILL_LOOP: &str = "for (var i = 0u; i < OCCLUSION_SAMPLES + SHADOW_STEPS; i = i + 1u) {";
+
+/// The entry points a still's reflections are compiled from.
+const REFLECT_ENTRIES: [&str; 2] = ["reflect_march", "reflect_normals"];
+
 fn main() {
     let path = std::env::args().nth(1).expect("a .fform path");
     let (doc, _archive) = fieldform_io::open(std::path::Path::new(&path)).expect("the document opens");
@@ -189,7 +196,7 @@ fn main() {
                         )
                     }
                     Some(Node::Loft { .. }) => (
-                        loft_of(node).frame_normals().iter().map(|n| Point3::from(*n)).collect(),
+                        loft_of(node).frame_packed(),
                         None,
                     ),
                     _ => unreachable!("a frame belongs to a sweep or a loft"),
@@ -199,10 +206,7 @@ fn main() {
                     loft_of(node).section_slopes(k).iter().map(|m| Point3::new(m.x, m.y, 0.0)).collect(),
                     None,
                 ),
-                fieldform_gpu::CurveUse::LoftSection(node, k) => (
-                    loft_of(node).section_points(k).iter().map(|q| Point3::new(q.x, q.y, 0.0)).collect(),
-                    None,
-                ),
+                fieldform_gpu::CurveUse::LoftSection(node, k) => (loft_of(node).section_packed(k), None),
                 // A closed section, read as the application reads it (`profile_points` in
                 // `traced/rebuild.rs`): the loop walked from the block's curve, flattened about
                 // the point a sweep's path carries it by or into an extrude's fitted plane, and
@@ -287,8 +291,9 @@ fn main() {
         // the difference: `no_outline` reads the bake where the march would read the outline,
         // `no_wedge_normal` returns a constant for a wedge's differenced normal, `no_normal` for
         // every normal, `no_wedge_outside` reads the wedge's own section where the hard caps would
-        // land, `no_rim` makes every rim read the hard corner, `no_shadow` and `no_occlusion` empty
-        // the still's two loops. `FIELDFORM_DUMP_WGSL=<path>` writes the source as compiled.
+        // land, `no_rim` makes every rim read the hard corner, `no_shadow` and `no_occlusion` cut
+        // a half of the still's loop and `no_still_loop` all of it. `FIELDFORM_DUMP_WGSL=<path>`
+        // writes the source as compiled.
         //
         // **Every compile here is cold, and that is arranged.** The driver keeps a cache keyed on
         // an entry point's compiled bytes, and answers from it in under a second where the cold
@@ -462,8 +467,16 @@ fn main() {
                     program.source.replace_range(bound..bound + 7, "k < 6u + u32(sweep > 1e30);");
                     println!("  variant {variant}: the wedge normal's bound made opaque");
                 }
-                "no_shadow" => cut(&mut program.source, "for (var i = 0u; i < 48u; i = i + 1u) {", "for (var i = 0u; i < 0u; i = i + 1u) {"),
-                "no_occlusion" => cut(&mut program.source, "for (var i = 1u; i <= 5u; i = i + 1u) {", "for (var i = 1u; i <= 0u; i = i + 1u) {"),
+                // The still's one loop takes the occlusion's samples and then the shadow's steps:
+                // ended after the first, started past them, or never run. Its one reading of the
+                // scene is compiled either way; only `no_still_loop` leaves it unreachable.
+                "no_shadow" => cut(&mut program.source, STILL_LOOP, "for (var i = 0u; i < OCCLUSION_SAMPLES; i = i + 1u) {"),
+                "no_occlusion" => cut(
+                    &mut program.source,
+                    STILL_LOOP,
+                    "for (var i = OCCLUSION_SAMPLES; i < OCCLUSION_SAMPLES + SHADOW_STEPS; i = i + 1u) {",
+                ),
+                "no_still_loop" => cut(&mut program.source, STILL_LOOP, "for (var i = 0u; i < 0u; i = i + 1u) {"),
                 "" => {}
                 other => panic!("no variant named {other}"),
             }
@@ -500,6 +513,14 @@ fn main() {
             "  occlude pipeline: module {module_ms:.0} ms, pipeline {occlude_ms:.0} ms{}",
             if variant.is_empty() { String::new() } else { format!(" ({variant})") }
         );
+        // And the reflected march's, which a still of a chrome, glossy or clear-coated part asks
+        // for beside the occlusion's: each entry point it is made of, since each is a pipeline
+        // and they are compiled side by side.
+        let reflect: Vec<String> = REFLECT_ENTRIES
+            .iter()
+            .map(|entry| format!("{entry} {:.0}", renderer.time_entry_pipeline(entry, &|s| s.to_string()).1))
+            .collect();
+        println!("  reflect pipelines: {} ms", reflect.join(", "));
         let values: Vec<f32> = program
             .params
             .iter()
@@ -522,6 +543,21 @@ fn main() {
             program.curves.len(),
             program.params.len(),
             program.source.lines().count(),
+        );
+        // **The build's own cost, which is what the application waits for.** `pipeline` above is
+        // this example's whole `Renderer::new`, and that opens a device of its own first -- 0.8
+        // to 1.1 s here, in every row, which the application pays once at startup and never
+        // again. The four pipelines are compiled side by side, so their wall time is about the
+        // longest of them.
+        let cost = renderer.build_cost();
+        println!(
+            "build: module {:.0} ms, pipelines {:.0} ms (march {:.0}, normals {:.0}, skip fill {:.0}, tile cull {:.0}, side by side)",
+            cost.module_ms,
+            cost.pipelines_ms,
+            cost.pipeline_parts_ms[0],
+            cost.pipeline_parts_ms[1],
+            cost.pipeline_parts_ms[2],
+            cost.pipeline_parts_ms[3],
         );
         // **Every rung of the draft ladder, because the question P10 asks is about the floor.**
         // The viewport shrinks a draft until it fits `DRAFT_BUDGET_MS` (50 ms, a fifth of a
