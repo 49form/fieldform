@@ -33,19 +33,35 @@ impl App {
         let raised = std::sync::Arc::clone(&gpu_lost);
         let interface = cc.egui_ctx.clone();
         wgpu_render_state.device.set_device_lost_callback(move |reason, message| {
+            // **Which thread found it, and what was logged before it.** wgpu calls this on the
+            // thread whose call failed, and the compile workers are named for what they compile,
+            // so the thread says which work it was. The kept log is taken before this logs its own
+            // line. Both added after the loss of 2026-11-27, whose note said only "Unexpected
+            // error variant" -- a Vulkan call refused with anything but a lack of memory, which
+            // wgpu reports without its result and gives the device up for.
+            let kept = kept_log_lines();
+            let thread = std::thread::current().name().unwrap_or("an unnamed thread").to_string();
             let said = format!(
                 "GPU device lost ({reason:?}): {message}\n\
-                 Windows resets a display driver that takes longer than about 2 s on one \
-                 frame, and a heavy document on a slow or old GPU can do that. Every GPU call \
-                 after this fails, so the application aborts on the next one.\n\
+                 Found on the thread `{thread}`, {} after the application started.\n\
+                 If Windows reset the display driver -- it does when one frame takes longer than \
+                 about 2 s, and a heavy document on a slow or old GPU can do that -- the System \
+                 event log has an event 4101 at this time; if it has none, the driver refused a \
+                 call. Every GPU call after this fails, so the application aborts on the next one.\n\
                  The interface keeps the document as it stands in <name>.recovered.\
                  {DOCUMENT_EXTENSION} beside its file, or beside this log if it was never saved, \
                  and says where below if a frame is left to do it in. Failing that, the document \
                  as of the last minute is at {}, which `open file=` reads.",
+                running_for(),
                 autosave_path().display()
             );
             log::error!("{said}");
-            note_in_crash_log("fieldform GPU lost", &said);
+            let logged = if kept.is_empty() {
+                "Nothing was logged at warning or above before it.".to_string()
+            } else {
+                format!("The last warnings and errors logged before it, oldest first:\n{}", kept.join("\n"))
+            };
+            note_in_crash_log("fieldform GPU lost", &format!("{said}\n{logged}"));
             raised.store(true, std::sync::atomic::Ordering::Release);
             interface.request_repaint();
         });

@@ -180,6 +180,78 @@ pub(crate) fn write_recovered(
     }
 }
 
+/// How many of the last warnings and errors logged are kept for a crash note.
+const KEPT_LINES: usize = 40;
+
+/// The last warnings and errors anything logged -- the graphics library above all -- oldest first.
+static KEPT_LOG: std::sync::Mutex<std::collections::VecDeque<String>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// When the logger was installed, which is when the application started.
+static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// The application's logger: what it always was, writing to stderr, and beside that a short memory
+/// of the last warnings and errors for the crash log.
+///
+/// **Why a memory, and not only stderr.** The graphics library says what failed in its log -- and
+/// a Vulkan driver says it there too, through the debug messenger -- but a windowed application's
+/// stderr goes nowhere, so on 2026-11-27 a lost device left a note saying only "Unexpected error
+/// variant" and nothing of which call it was. What is kept costs nothing until something warns.
+struct KeepingLogger {
+    inner: env_logger::Logger,
+}
+
+impl log::Log for KeepingLogger {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Warn || self.inner.enabled(metadata)
+    }
+
+    fn log(&self, record: &log::Record) {
+        if record.level() <= log::Level::Warn
+            && let Ok(mut kept) = KEPT_LOG.lock()
+        {
+            let at = STARTED.get().map_or(0.0, |started| started.elapsed().as_secs_f64());
+            kept.push_back(format!("[{at:9.2}s] {} {}: {}", record.level(), record.target(), record.args()));
+            while kept.len() > KEPT_LINES {
+                kept.pop_front();
+            }
+        }
+        if self.inner.enabled(record.metadata()) {
+            self.inner.log(record);
+        }
+    }
+
+    fn flush(&self) {
+        self.inner.flush();
+    }
+}
+
+/// Installs [`KeepingLogger`], at `info` unless `RUST_LOG` says otherwise, as the application's
+/// logger always was.
+pub(crate) fn install_logger() {
+    STARTED.get_or_init(std::time::Instant::now);
+    let inner = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).build();
+    let level = inner.filter().max(log::LevelFilter::Warn);
+    if log::set_boxed_logger(Box::new(KeepingLogger { inner })).is_ok() {
+        log::set_max_level(level);
+    }
+}
+
+/// The last warnings and errors logged, oldest first, each with the seconds since the start.
+pub(crate) fn kept_log_lines() -> Vec<String> {
+    KEPT_LOG.lock().map(|kept| kept.iter().cloned().collect()).unwrap_or_default()
+}
+
+/// How long the application has been running, in the roundest words that are still true.
+pub(crate) fn running_for() -> String {
+    let seconds = STARTED.get().map_or(0, |started| started.elapsed().as_secs());
+    match seconds {
+        0..120 => format!("{seconds} s"),
+        120..7200 => format!("{} min", seconds / 60),
+        _ => format!("{} h {} min", seconds / 3600, seconds % 3600 / 60),
+    }
+}
+
 /// Appends a headed note to `fieldform-crash.log`, the file a person is sent to when the window
 /// has gone. Best effort: a note that cannot be written must not become a second failure.
 pub(crate) fn note_in_crash_log(heading: &str, said: &str) {

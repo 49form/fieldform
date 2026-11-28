@@ -355,7 +355,12 @@ impl App {
             Ok(()) => self.mark_changed(),
             Err(e) => self.warn(e.to_string()),
         }
-        self.traced.invalidate(traced::Quality::Final);
+        // **No rebuild: a section cut is a view setting.** Its planes reach the shader through the
+        // camera's uniforms and the frame's key (`View::sections`), never through the program or
+        // its bakes, so a new frame is all a cut asks for, and the key's change starts one. The
+        // rebuild this used to ask for generated the shader and prepared every band again for
+        // nothing: 340 ms of the interface thread at every edit of a cut on the owner's chrome
+        // document, once a frame through a drag of its handle.
     }
 
     /// One section changed by `edit`, as one undoable step (or part of a gesture's).

@@ -218,7 +218,13 @@ impl App {
         // the console rather than only in the perf log, because it is the answer to a question
         // the person is asking at that moment — "why did that hang?" — and because a perf log
         // has to be switched on before the hang rather than after it.
-        if cpu_ms >= SLOW_FRAME_MS && !self.perf.stages.is_empty() {
+        //
+        // **Not in a test build**, where it says something about the machine running the suite
+        // and nothing about the document: sixteen tests at once on one card make a frame slow,
+        // and the notice then lands between a command and the reply its test reads. That is how
+        // `a_modifier_says_the_number_it_was_made_with` failed now and then under the full suite
+        // and never alone -- the console's last line was "That frame took 208 ms".
+        if !cfg!(test) && cpu_ms >= SLOW_FRAME_MS && !self.perf.stages.is_empty() {
             let mut worst = std::mem::take(&mut self.perf.stages);
             worst.sort_by(|a, b| b.1.total_cmp(&a.1));
             worst.truncate(3);

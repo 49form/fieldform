@@ -1178,8 +1178,10 @@ impl StillParts {
     /// reflections, which is what a refusal of the one pipeline was.
     fn reflect(&self) -> Option<ReflectPipelines> {
         let (march, normals) = std::thread::scope(|scope| {
-            let normals = scope
-                .spawn(|| self.make("reflect-normals", "reflect_normals", "reflected hits' normals", "reflections"));
+            let normals = std::thread::Builder::new()
+                .name("still pipelines: reflected normals".to_string())
+                .spawn_scoped(scope, || self.make("reflect-normals", "reflect_normals", "reflected hits' normals", "reflections"))
+                .expect("a thread to compile on");
             let march = self.make("reflect", "reflect_march", "reflected march", "reflections");
             (march, normals.join().ok().flatten())
         });
@@ -1794,9 +1796,12 @@ impl Renderer {
             // caller keeps covers both.
             let beside = reflect.map(|cell| {
                 let parts = parts.clone();
-                std::thread::spawn(move || {
-                    cell.get_or_init(|| parts.reflect());
-                })
+                std::thread::Builder::new()
+                    .name("still pipelines: reflections".to_string())
+                    .spawn(move || {
+                        cell.get_or_init(|| parts.reflect());
+                    })
+                    .expect("a thread to compile on")
             });
             if let Some(cell) = occlude {
                 cell.get_or_init(|| parts.occlude());
@@ -2389,16 +2394,20 @@ impl Renderer {
         // (`scoped_pipeline`).
         let culls = program.cull_base.is_some();
         let (pipeline, march_ms, (normal, normal_refused, normal_ms), (skip, skip_refused, skip_ms), culled) = std::thread::scope(|threads| {
-            let normals = threads
-                .spawn(|| scoped_pipeline(&device, &pipeline_layout, &module, "hit-normals", "hit_normals"));
-            let fills = threads.spawn(|| {
+            // Named for what they compile, so that a device lost while they do says so: wgpu
+            // calls the lost callback on the thread whose call failed.
+            let normals = std::thread::Builder::new()
+                .name("shader compile: normals".to_string())
+                .spawn_scoped(threads, || scoped_pipeline(&device, &pipeline_layout, &module, "hit-normals", "hit_normals"))
+                .expect("a thread to compile on");
+            let fills = std::thread::Builder::new().name("shader compile: fills".to_string()).spawn_scoped(threads, || {
                 let skip = scoped_pipeline(&device, &skip_pipeline_layout, &module, "skip-build", "skip_build");
                 // **The same layout the skip grid's own fill uses**, because the mask is part of
                 // the same buffer: the cull writes it through `skip_out`, at binding 2.
                 let cull = culls
                     .then(|| scoped_pipeline(&device, &skip_pipeline_layout, &module, "tile-cull", "tile_cull"));
                 (skip, cull)
-            });
+            }).expect("a thread to compile on");
             let marching = std::time::Instant::now();
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("march"),

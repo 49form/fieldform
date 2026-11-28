@@ -2291,6 +2291,16 @@ impl NodeEmitter<'_> {
         let NodeEmitter { document, graph, mut surfaces, params, slot, id, ctx, p, .. } = self;
         Ok({
             let c = params.len();
+            // **The cell, the map and the phase are written into the call, and their slots kept.**
+            // `lattice_distance` branches on all three, and a branch on a slot is one no compiler
+            // can take away: every lattice in every document carried every cell family -- the
+            // Voronoi foam's order statistics, six minimal surfaces, the beams, the honeycomb --
+            // and every map, once for each lattice it holds. Written as numbers the driver folds
+            // the branches before it compiles, and a document of beam lattices compiles beam
+            // lattices. A change of cell, map or phase then makes a new shader, as a change of a
+            // sweep's hold does, for the same reason; the slots stay so that both passes count
+            // twelve without asking which (`lattice_literals`).
+            let (cell_kind, map_kind, phase_kind) = lattice_literals(*cell, map, phase);
             params.push(ParamRef::Literal(lattice_cell_index(*cell)));
             match map {
                 fieldform_scene::CellMap::Rectangular { cell } => {
@@ -2392,22 +2402,22 @@ impl NodeEmitter<'_> {
             // either way, so the normal pass counts them without asking which.
             let value = if matches!(map, fieldform_scene::CellMap::Conformal { .. }) {
                 format!(
-                    "conformal_lattice_distance({p}, params[{c}], u32(params[{}]),                          params[{}], params[{}], params[{}], {sizing}, params[{}], params[{}])",
+                    "conformal_lattice_distance({p}, {cell_kind}, u32(params[{}]), params[{}], \
+                     params[{}], {phase_kind}, {sizing}, params[{}], params[{}])",
                     c + 2,
                     c + 3,
                     c + 4,
-                    c + 5,
                     c + 7,
                     c + 8,
                 )
             } else {
                 format!(
-                    "lattice_distance({p}, params[{c}], params[{}], params[{}], params[{}],                          params[{}], params[{}], {sizing}, params[{}], params[{}], params[{}],                          params[{}])",
-                    c + 1,
+                    "lattice_distance({p}, {cell_kind}, {map_kind}, params[{}], params[{}], \
+                     params[{}], {phase_kind}, {sizing}, params[{}], params[{}], params[{}], \
+                     params[{}])",
                     c + 2,
                     c + 3,
                     c + 4,
-                    c + 5,
                     c + 8,
                     c + 9,
                     c + 10,
@@ -3638,6 +3648,30 @@ impl NodeEmitter<'_> {
     }
 }
 
+/// A lattice's cell, map and phase as the numbers its call is written with: the same numbers its
+/// first, second and sixth slots hold, as WGSL literals.
+///
+/// **In the call rather than read from the slots**, because `lattice_distance` and
+/// `lattice_normal` branch on all three and the driver cannot remove a branch on a slot: written
+/// as numbers, each lattice compiles the one cell, map and phase it is.
+fn lattice_literals(
+    cell: fieldform_scene::LatticeCell,
+    map: &fieldform_scene::CellMap,
+    phase: &LatticePhase,
+) -> (String, String, String) {
+    let map_tag = match map {
+        fieldform_scene::CellMap::Rectangular { .. } => 0.0,
+        fieldform_scene::CellMap::Cylindrical { .. } => 1.0,
+        fieldform_scene::CellMap::Spherical { .. } => 2.0,
+        fieldform_scene::CellMap::Conformal { .. } => 3.0,
+    };
+    (
+        format!("{:?}", lattice_cell_index(cell)),
+        format!("{map_tag:?}"),
+        format!("{:?}", lattice_phase_index(phase)),
+    )
+}
+
 /// The number `loft_on` reads for what a thin loft's sections are: nought for a solid loft.
 fn loft_wall_slot(wall: Option<fieldform_field::LoftWallKind>) -> f64 {
     match wall {
@@ -4487,9 +4521,11 @@ fn normal_function(
                 let args = format!("{p}, {c}, params[{r}], params[{}]", r + 1);
                 (format!("oloid_distance({args})"), format!("oloid_normal({args})"))
             }
-            Node::Lattice { map, phase, .. } => {
+            Node::Lattice { cell, map, phase, .. } => {
                 let c = params;
                 params += 12;
+                // The three the value pass wrote into its call, written into this one too.
+                let (cell_kind, map_kind, phase_kind) = lattice_literals(*cell, map, phase);
                 // The same expression and the same divisor the value pass wrote. The normal is
                 // the fixed lattice's of that size, as a driven pipe's is its spine's: the
                 // ramp's own gradient turns it a little, and gently for any grade worth tracing.
@@ -4504,11 +4540,11 @@ fn normal_function(
                 )?;
                 let (value, normal) = if matches!(map, fieldform_scene::CellMap::Conformal { .. }) {
                     let args = format!(
-                        "{p}, params[{c}], u32(params[{}]), params[{}], params[{}], params[{}],                          {sizing}, params[{}], params[{}]",
+                        "{p}, {cell_kind}, u32(params[{}]), params[{}], params[{}], {phase_kind}, \
+                         {sizing}, params[{}], params[{}]",
                         c + 2,
                         c + 3,
                         c + 4,
-                        c + 5,
                         c + 7,
                         c + 8,
                     );
@@ -4518,12 +4554,11 @@ fn normal_function(
                     )
                 } else {
                     let args = format!(
-                        "{p}, params[{c}], params[{}], params[{}], params[{}], params[{}],                          params[{}], {sizing}, params[{}], params[{}], params[{}], params[{}]",
-                        c + 1,
+                        "{p}, {cell_kind}, {map_kind}, params[{}], params[{}], params[{}], \
+                         {phase_kind}, {sizing}, params[{}], params[{}], params[{}], params[{}]",
                         c + 2,
                         c + 3,
                         c + 4,
-                        c + 5,
                         c + 8,
                         c + 9,
                         c + 10,

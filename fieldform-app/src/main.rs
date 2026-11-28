@@ -230,7 +230,7 @@ mod written_tests;
 mod family_tests;
 
 fn main() -> eframe::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    install_logger();
     let crash_log = install_crash_log();
     log::info!("crashes will be logged to {}", crash_log.display());
 

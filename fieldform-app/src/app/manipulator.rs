@@ -1039,7 +1039,8 @@ impl App {
                 if let Some(slot) = self.doc.sections.iter_mut().find(|c| c.id == *id) {
                     *slot = placed;
                 }
-                self.traced.invalidate(traced::Quality::Draft);
+                // Nothing rebuilt: the cut is the view's, and its key starts the next frame
+                // (`set_sections` says why).
             }
             GizmoTarget::Anchors { node, before, before_turn, .. } => {
                 let mut graph = self.part_graph().clone();
@@ -1138,7 +1139,6 @@ impl App {
                 }
                 self.section_gesture = None;
                 self.set_sections(after, None);
-                self.traced.invalidate(traced::Quality::Final);
             }
             GizmoTarget::Cage { mesh, vertices, before } => {
                 let Some(moved_mesh) = self.mesh_of(mesh) else { return };
@@ -1321,7 +1321,6 @@ impl App {
                 if let Some(slot) = self.doc.sections.iter_mut().find(|c| c.id == id) {
                     *slot = before;
                 }
-                self.traced.invalidate(traced::Quality::Final);
             }
         }
         self.rebuild_render_resources();

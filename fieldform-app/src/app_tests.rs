@@ -5355,3 +5355,33 @@ fn a_body_that_cannot_be_built_is_left_out_alone_and_the_rest_are_drawn() {
     assert_eq!(app.drawn_bodies().len(), 2);
     assert!(app.compile_error().is_none());
 }
+
+/// **A section cut is a view setting: adding or moving one redraws, and rebuilds nothing.** Its
+/// planes reach the shader through the camera's uniforms and the frame's key, so the shader and
+/// its bakes stand. Every edit of a cut used to ask for a settled rebuild -- the shader generated
+/// and every band prepared again -- which took 340 ms of the interface thread on the owner's
+/// chrome document each time, and a drag of the cut's handle asked for one a frame.
+#[test]
+fn a_section_cut_added_or_moved_rebuilds_nothing() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("sphere radius=10 'ball'");
+    // The first shader compiles on a worker, so the frames wait for it rather than count.
+    let waiting = std::time::Instant::now();
+    while waiting.elapsed().as_secs() < 60 && (app.traced.is_stale() || app.traced.is_compiling().is_some()) {
+        frame(&mut app, Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!app.traced.is_stale(), "the sphere is drawn before any cut");
+    app.run_command("addsection origin=0,0,2 turn=0,0,0");
+    assert_eq!(app.doc.sections.len(), 1, "{}", last_said(&app));
+    assert!(!app.traced.is_stale(), "adding a cut asks for no rebuild");
+    let mut moved = app.doc.sections.clone();
+    let record = moved[0];
+    let resolved = app.resolve_section(&record);
+    let shifted = resolved.with(gizmo::Motion::Translate(Vector3::new(0.0, 0.0, 3.0)), resolved.origin);
+    moved[0] = crate::placed_section(record, &shifted);
+    app.set_sections(moved, None);
+    assert!((app.sections()[0].origin.z - 5.0).abs() < 1e-9, "the cut moved: {:?}", app.sections()[0].origin);
+    assert!(!app.traced.is_stale(), "moving a cut asks for no rebuild");
+}

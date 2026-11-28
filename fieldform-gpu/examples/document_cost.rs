@@ -8,7 +8,9 @@
 //! Run with: `cargo run -p fieldform-gpu --example document_cost -- path/to/file.fform`
 //!
 //! Loads the document as the application does (`fieldform_io::open`), takes each part's graph as
-//! it stands, and supplies the shader's bindings the way `traced/rebuild.rs` does: spines and
+//! the application draws it -- its hidden bodies left out, its shown ingredients drawn, a body
+//! that fails to build on its own left out -- and supplies the shader's bindings the way
+//! `traced/rebuild.rs` does: spines and
 //! frames, a loft's own, and since 2026-10-13 the profiles of extrudes, sweeps and revolves and
 //! the walls and corners of thin ones, without which a sweep of a closed profile -- the usual
 //! kind -- could not be measured here at all. Numbers are the least of three runs of twenty
@@ -41,19 +43,87 @@ const STILL_LOOP: &str = "for (var i = 0u; i < OCCLUSION_SAMPLES + SHADOW_STEPS;
 /// The entry points a still's reflections are compiled from.
 const REFLECT_ENTRIES: [&str; 2] = ["reflect_march", "reflect_normals"];
 
+/// The CPU's compile of what the application would draw, and how long it took: `drawn` with
+/// every body that fails to build on its own taken out, by the application's rule -- the whole
+/// first; only if that fails, each body alone; those that fail alone are left out, unless every
+/// one does or the rest still fail together, when nothing is. Written out here because an
+/// example cannot reach the application, which is where the rule lives.
+fn drawn_as_the_application_compiles(
+    doc: &fieldform_scene::Document,
+    drawn: fieldform_scene::Graph,
+) -> (fieldform_scene::Graph, (Result<fieldform_field::GraphField, fieldform_field::CompileError>, f64)) {
+    const TOLERANCE_MM: f64 = 0.25;
+    let compiling = std::time::Instant::now();
+    let took = |since: std::time::Instant| since.elapsed().as_secs_f64() * 1000.0;
+    let whole = fieldform_field::GraphField::compile_graph(doc, &drawn, TOLERANCE_MM);
+    let roots = drawn.roots();
+    if whole.is_ok() || roots.len() < 2 {
+        return (drawn, (whole, took(compiling)));
+    }
+    let refused: Vec<fieldform_scene::NodeId> = roots
+        .iter()
+        .copied()
+        .filter(|body| {
+            let mut alone = drawn.clone();
+            for other in roots.iter().filter(|r| *r != body) {
+                alone.remove_body_and_its_own(*other);
+            }
+            fieldform_field::GraphField::compile_graph(doc, &alone, TOLERANCE_MM).is_err()
+        })
+        .collect();
+    if refused.is_empty() || refused.len() == roots.len() {
+        return (drawn, (whole, took(compiling)));
+    }
+    let mut rest = drawn.clone();
+    for body in &refused {
+        rest.remove_body_and_its_own(*body);
+    }
+    match fieldform_field::GraphField::compile_graph(doc, &rest, TOLERANCE_MM) {
+        Ok(field) => {
+            println!("  left out, failing on their own: {refused:?}");
+            (rest, (Ok(field), took(compiling)))
+        }
+        Err(_) => (drawn, (whole, took(compiling))),
+    }
+}
+
 fn main() {
     let path = std::env::args().nth(1).expect("a .fform path");
     let (doc, _archive) = fieldform_io::open(std::path::Path::new(&path)).expect("the document opens");
     for part in doc.parts.values() {
+        // **What the application draws, not the part as saved.** A hidden body is left out and
+        // a shown ingredient is drawn as a body of its own (`display_graph_with_stand_ins`),
+        // and a body that fails to build on its own is left out while the rest draw, as the
+        // application's compile does it. Measured on the saved graph instead, a lattice chair
+        // whose second body was hidden read a 15.6 s compile where the application drew its
+        // first picture in under 4, because three of its four lattices were never on screen.
+        let (drawn, _) = fieldform_field::display_graph_with_stand_ins(&doc, &part.graph, &|_| false);
+        let (drawn, cpu) = drawn_as_the_application_compiles(&doc, drawn);
+        let left_out = part.graph.roots().len() as isize - drawn.roots().len() as isize;
         // **Read through the rewrite the shader reads first** (backlog item 113): a joined
         // mirror of a section touching its plane is one extrude there, and its section is a
         // curve only the rewritten document holds -- as `TracedView::rebuild` resolves it.
-        let merged = fieldform_field::with_shared_faces_merged(&doc, &part.graph);
+        let merged = fieldform_field::with_shared_faces_merged(&doc, &drawn);
         let (doc, graph) = match &merged {
             Some((merged_doc, merged_graph)) => (merged_doc, merged_graph),
-            None => (&doc, &part.graph),
+            None => (&doc, &drawn),
         };
-        println!("=== part {:?}: {} nodes ===", part.name, graph.nodes().count());
+        println!(
+            "=== part {:?}: {} nodes, {} of the {} saved bodies drawn{} ===",
+            part.name,
+            graph.nodes().count(),
+            drawn.roots().len(),
+            part.graph.roots().len(),
+            match left_out {
+                0 => String::new(),
+                n if n > 0 => format!(" ({n} hidden or refused)"),
+                n => format!(" ({} shown ingredients added)", -n),
+            }
+        );
+        if graph.roots().is_empty() {
+            println!("nothing is drawn");
+            continue;
+        }
         // What each curve costs to walk at the profile's turn, which every reader of a loft or
         // a sweep pays per section curve per build.
         let mut walk_total = 0.0;
@@ -157,17 +227,35 @@ fn main() {
             }
         };
         let gen_ms = generating.elapsed().as_secs_f64() * 1000.0;
-        let compiling_cpu = std::time::Instant::now();
-        let cpu = fieldform_field::GraphField::compile(doc, part, 0.25);
-        let cpu_ms = compiling_cpu.elapsed().as_secs_f64() * 1000.0;
-        if let Err(e) = &cpu {
+        let (cpu, cpu_ms) = &cpu;
+        let cpu_ms = *cpu_ms;
+        if let Err(e) = cpu {
             println!("the part does not compile on the CPU: {e}");
         }
+        // **Framed on what is bounded, as the application frames it**: a plane or an unconfined
+        // lattice has no box and does not veto the bodies that do (`App::pick_bounds`). A part
+        // with nothing bounded at all is framed on a 200 mm cube about the origin, so that every
+        // document is measured rather than nine of the owner's sixty-six being skipped.
         let extent = match fieldform_field::part_extent(doc, graph) {
             fieldform_field::Extent::Bounded { lo, hi } => (lo, hi),
             _ => {
-                println!("the part is unbounded; nothing to frame");
-                continue;
+                let boxes: Vec<(Point3<f64>, Point3<f64>)> = graph
+                    .roots()
+                    .into_iter()
+                    .filter_map(|root| fieldform_field::graph_extent(doc, graph, root).as_box())
+                    .collect();
+                let framed = boxes.iter().copied().reduce(|a, b| {
+                    (
+                        Point3::new(a.0.x.min(b.0.x), a.0.y.min(b.0.y), a.0.z.min(b.0.z)),
+                        Point3::new(a.1.x.max(b.1.x), a.1.y.max(b.1.y), a.1.z.max(b.1.z)),
+                    )
+                });
+                let framed = framed.unwrap_or((Point3::new(-100.0, -100.0, -100.0), Point3::new(100.0, 100.0, 100.0)));
+                println!(
+                    "the part is unbounded; framed on {}",
+                    if boxes.is_empty() { "a 200 mm cube about the origin".to_string() } else { format!("its {} bounded bodies", boxes.len()) }
+                );
+                framed
             }
         };
         let size = (extent.1 - extent.0).norm();
@@ -301,7 +389,8 @@ fn main() {
         // changed was the still's loops, not the march. So the march's one field reading is
         // salted with a number that is new each run (`FIELDFORM_SALT` to choose it): a real
         // addition the optimizer cannot fold, of a size no reading can notice, and different bytes
-        // every time. The salt is the first cut, so a variant's text is matched after it.
+        // every time -- and every entry point with it, below. The salt is the first cut, so a
+        // variant's text is matched after it.
         let variant = std::env::var("FIELDFORM_VARIANT").unwrap_or_default();
         let salt = std::env::var("FIELDFORM_SALT").ok().and_then(|s| s.parse::<u32>().ok()).unwrap_or_else(|| {
             std::time::SystemTime::now()
@@ -315,7 +404,28 @@ fn main() {
             let n = program.source.matches("    let d = field(p);").count();
             assert_eq!(n, 1, "the march reads the field once in `field_here`");
             program.source = program.source.replace("    let d = field(p);", &salted);
-            println!("  salt {salt}");
+            // **And every entry point is salted, not only the march.** The line above is the
+            // march's, and an entry that never reaches it -- the hits' normals, the fills, the
+            // reflected normals, on a document whose normals do not read the field there -- came
+            // back from the cache in 5 to 20 ms wherever the same text had been compiled before,
+            // beside a cold march of hundreds: a patterned revolve's fills cost 0.6 s cold and read
+            // 8 ms. So each entry first compares a slot with a number no slot holds, new each
+            // run: different bytes in every entry, and a branch no pixel takes. No entry has a
+            // barrier for the early return to strand.
+            let guard = format!("\n    if params[0] == {:.6e} {{ return; }}", -(1.0e30 + salt as f64 * 1.0e24));
+            let mut guarded = String::with_capacity(program.source.len() + 1024);
+            let mut rest = program.source.as_str();
+            let mut entries = 0;
+            while let Some(at) = rest.find("@compute") {
+                let open = at + rest[at..].find('{').expect("an entry point has a body");
+                guarded.push_str(&rest[..=open]);
+                guarded.push_str(&guard);
+                rest = &rest[open + 1..];
+                entries += 1;
+            }
+            guarded.push_str(rest);
+            program.source = guarded;
+            println!("  salt {salt}, in the march's reading and at the head of {entries} entry points");
             let cut = |src: &mut String, from: &str, to: &str| {
                 let n = src.matches(from).count();
                 *src = src.replace(from, to);
