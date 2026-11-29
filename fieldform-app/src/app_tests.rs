@@ -4148,6 +4148,87 @@ fn the_console_dragged_to_its_smallest_keeps_its_log_off_the_entry_field() {
 
 // ------------------------------------------------------------------------ the section block
 
+/// **A section shows the field when its own box is ticked, and says the scale the picture is read
+/// by.** The switch is the section's (the owner, 2026-11-28: it belongs in the section's block,
+/// not in the menu beside it): one undo step, and the plane that shows the field is the plane
+/// whose box was ticked, whichever others are on. From the console it is `sectionfield`, for one
+/// section or for all of them, and `addsection field=true` makes one showing it.
+#[test]
+fn a_section_shows_the_field_when_its_own_box_is_ticked_and_says_how_far_apart_its_bands_are() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("sphere radius=20 'ball'");
+
+    // With no section there is nothing to set, and it says what makes one.
+    app.run_command("sectionfield on=true");
+    assert!(last_said(&app).contains("addsection"), "{}", last_said(&app));
+    assert_eq!(app.section_field(), None);
+
+    app.run_command("addsection origin=0,0,0 turn=0,0,0");
+    app.run_command("addsection origin=0,0,5 turn=90,0,0 field=true");
+    assert!(!app.sections()[0].field && app.sections()[1].field, "each made as it was told");
+    let shown = app.section_field().expect("one shows it");
+    assert_eq!(shown.planes, 0b10, "the second plane the shader is handed, and only that");
+
+    // The first switched off, the second is the first plane the shader has.
+    assert!(app.set_section_on(0, false));
+    assert_eq!(app.section_field().expect("still shown").planes, 0b01);
+    assert!(app.set_section_on(0, true));
+
+    // The row's box: its own section, and one undo step.
+    app.set_section_field(0, true);
+    assert_eq!(app.section_field().expect("both").planes, 0b11);
+    let said = last_said(&app);
+    assert!(
+        said.contains("Section 1 shows the field: a band every") && said.contains(" mm"),
+        "the scale is said: {said}"
+    );
+    app.run_command("undo");
+    assert_eq!(app.section_field().expect("the second still").planes, 0b10, "undone in one step");
+
+    // From the console: every section of the part, or one by its number.
+    app.run_command("sectionfield on=false");
+    assert_eq!(app.section_field(), None, "{}", last_said(&app));
+    assert!(last_said(&app).contains("Every section cuts solid"), "{}", last_said(&app));
+    app.run_command("sectionfield section=2 on=true");
+    assert_eq!(app.section_field().expect("the second").planes, 0b10, "{}", last_said(&app));
+    app.run_command("sectionfield section=7 on=true");
+    assert!(last_said(&app).contains("Section 7"), "a section the part has not is refused by name: {}", last_said(&app));
+    assert_eq!(app.section_field().expect("unchanged").planes, 0b10);
+    app.run_command("sectionfield bands=3");
+    assert!(last_said(&app).contains("bands"), "a key the verb does not read is refused by name: {}", last_said(&app));
+
+    // A spacing asked for is the field asked for, and it is the spacing said and the one drawn.
+    app.run_command("sectionfield step=2.5");
+    let shown = app.section_field().expect("every section");
+    assert_eq!((shown.planes, shown.step), (0b11, 2.5), "asking for a spacing shows the field: {}", last_said(&app));
+    assert!(last_said(&app).contains("a band every 2.5 mm"), "{}", last_said(&app));
+    // Left to the part again: a round number of its size, a ball of 20 mm being read in halves.
+    app.run_command("sectionfield step=auto");
+    let auto = app.section_field().expect("still shown").step;
+    assert!((0.2..=1.0).contains(&auto), "a spacing that suits a 20 mm ball: {auto}");
+    assert!(last_said(&app).contains(&format!("a band every {auto} mm")), "{}", last_said(&app));
+    // Nought and less are not spacings, and the refusal leaves what was there.
+    app.run_command("sectionfield step=0");
+    assert_eq!(app.section_field().expect("still shown").step, auto, "{}", last_said(&app));
+    assert!(last_said(&app).contains("above nought"), "{}", last_said(&app));
+
+    // The row's own field sets the same number, and nought or less is the automatic one again.
+    app.set_section_field_step(Some(4.0));
+    assert_eq!(app.section_field().expect("still shown").step, 4.0);
+    app.set_section_field_step(Some(0.0));
+    assert_eq!(app.section_field().expect("still shown").step, auto, "nought is automatic");
+    app.set_section_field_step(None);
+    assert_eq!(app.section_field().expect("still shown").step, auto);
+
+    // And it is in no menu: the box is the section's own.
+    let bar = commands::menu_bar();
+    assert!(
+        bar.iter().all(|(_, items)| !commands::menu_commands(items).iter().any(|c| c.id == "view.section_field")),
+        "the switch is in the section's row and not in a menu"
+    );
+}
+
 /// **A section is a block of the document** (the owner, 2026-11-07: "it should be a block"):
 /// made from the console where it is told, every change one undo step, and saved with the file,
 /// so it is there, where it was, when the file is opened again.
@@ -4247,6 +4328,7 @@ fn every_field_of_a_section_is_a_key_addsection_reads_or_a_recorded_gap() {
         origin: fieldform_scene::Place::At([ParamRef::Literal(0.0); 3]),
         turn: fieldform_scene::Turn::default(),
         flipped: true,
+        field: true,
     };
     let json = serde_json::to_value(cut).unwrap();
     let fields: BTreeSet<String> = json.as_object().unwrap().keys().cloned().collect();
@@ -4917,6 +4999,72 @@ fn a_loft_is_offered_closed_profiles_and_not_their_curves() {
     for inside in ["a", "b", "c", "d", "stray"] {
         assert!(!names.contains(&inside), "{inside} is not offered: {names:?}");
     }
+}
+
+/// **Two profiles in parallel planes, the second set back from the first, loft as the straight
+/// solid between them** (the owner, 2026-11-28, of a wing's root and a copy of it moved to the
+/// tip: "it should be able to do that"). It was refused: with no centerline named the loft's own
+/// set off square to each section, an S tighter than the sections are wide. And what the console
+/// said of it named no reason, so a loft that still cannot be built now says the kernel's why.
+#[test]
+fn two_parallel_profiles_out_of_line_loft_straight_and_a_loft_that_cannot_be_built_says_why() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    for line in [
+        // A root 120 mm square in the plane y = 0, and a tip 80 mm square 100 mm along Y and
+        // 100 mm back along X: wider than the way between them is long.
+        "line p0=-60,0,-60 p1=60,0,-60 'r1'",
+        "line p0=60,0,-60 p1=60,0,60 'r2'",
+        "line p0=60,0,60 p1=-60,0,60 'r3'",
+        "line p0=-60,0,60 p1=-60,0,-60 'r4'",
+        "line p0=-140,100,-40 p1=-60,100,-40 't1'",
+        "line p0=-60,100,-40 p1=-60,100,40 't2'",
+        "line p0=-60,100,40 p1=-140,100,40 't3'",
+        "line p0=-140,100,40 p1=-140,100,-40 't4'",
+        "loft sections=r1,t1 'wing'",
+    ] {
+        app.run_command(line);
+    }
+    assert!(last_said(&app).contains("Lofted 2 sections"), "{}", last_said(&app));
+    fieldform_gpu::generate(&app.doc, app.part_graph()).expect("and the viewport has a shader for it");
+    let field = fieldform_field::GraphField::compile_graph(&app.doc, app.part_graph(), 1e-3).expect("it compiles");
+    let inside = |x: f64, y: f64, z: f64| field.distance(nalgebra::Point3::new(x, y, z)) < 0.0;
+    // Half way: a square of half side 50 about x = -50.
+    assert!(inside(-50.0, 50.0, 0.0) && inside(-99.0, 50.0, 0.0) && inside(-1.0, 50.0, 0.0));
+    assert!(!inside(-101.0, 50.0, 0.0) && !inside(1.0, 50.0, 0.0) && !inside(-50.0, 50.0, 51.0));
+    // Its ends are the two profiles: all of the root just above its plane, nothing below it.
+    assert!(inside(55.0, 0.5, 0.0) && !inside(55.0, -0.5, 0.0), "the root is the root, whole");
+    assert!(inside(-100.0, 99.5, 0.0) && !inside(-100.0, 100.5, 0.0), "and the tip the tip");
+
+    // One that cannot be built says why. Two wide rings facing different ways and close
+    // together: their centerline sets off square to each and folds, and the refusal says so
+    // where it used to say only that the loft could not be built.
+    let mut ring = |name: &str, centre: nalgebra::Point3<f64>, turn: f64| {
+        let points: Vec<nalgebra::Point3<f64>> = (0..64)
+            .map(|i| {
+                let a = std::f64::consts::TAU * f64::from(i) / 64.0;
+                let (u, v) = (60.0 * a.cos(), 60.0 * a.sin());
+                centre + nalgebra::Vector3::new(u * turn.cos(), v, -u * turn.sin())
+            })
+            .collect();
+        let id = CurveId::new();
+        app.doc.curves.insert(id, fieldform_scene::Curve::polyline(id, name, points, true).expect("closed"));
+        fieldform_scene::Outline::closed(id)
+    };
+    let sections = vec![
+        ring("low", nalgebra::Point3::new(300.0, 0.0, 0.0), 0.0),
+        ring("high", nalgebra::Point3::new(400.0, 0.0, 30.0), -0.6),
+    ];
+    let mut graph = fieldform_scene::Graph::empty();
+    graph.add(Node::Loft {
+        rims: Default::default(),
+        sections,
+        spine: None,
+        smooth: fieldform_scene::LoftSmooth::G0,
+    });
+    let refused = fieldform_gpu::generate(&app.doc, &graph).expect_err("a fold is refused").to_string();
+    assert!(refused.contains("fold through itself"), "the reason, not only that there is one: {refused}");
+    assert!(refused.contains("mm"), "with the two lengths it turns on: {refused}");
 }
 
 /// **A thin loft is a line away, round rings and along open curves**: `thickness=` makes every

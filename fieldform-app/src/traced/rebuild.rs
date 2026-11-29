@@ -123,6 +123,7 @@ impl TracedView {
         let learned = self.program.as_ref().map(|p| LearnedCosts {
             source: source_identity(&p.source),
             draft_rung: self.draft_rung,
+            draft_finish: self.draft_finish,
             draft_fast_streak: self.draft_fast_streak,
             draft_ms_per_pixel: self.draft_ms_per_pixel,
             draft_ms_per_row: self.draft_ms_per_row,
@@ -151,6 +152,7 @@ impl TracedView {
         // Back to the top rung: the new graph may be cheaper, and the ladder only climbs
         // slowly.
         self.draft_rung = 0;
+        self.draft_finish = DraftFinish::default();
         self.draft_fast_streak = 0;
         // Decided here, over the graph being compiled, because the sphere the camera is handed
         // each frame was fitted to the bounded bodies only (`pick_bounds`) -- a plane widens it
@@ -953,7 +955,13 @@ fn profile_points(
         Point3::from(rotation.inverse_transform_vector(&(p.coords - translation)))
     };
     let profile = if revolved {
-        fieldform_field::Profile::about_axis(&world, into).ok()?
+        // Laid as the compile lays it: a whole revolve's without the run along its axis.
+        let whole = matches!(
+            graph.node(node)?,
+            fieldform_scene::Node::Revolve { angle, sides, .. }
+                if fieldform_field::revolve_is_whole(document, angle, sides)
+        );
+        fieldform_field::Profile::about_axis(&world, into, whole).ok()?
     } else {
         fieldform_field::Profile::in_plane(&world, into, tolerance_mm.max(1e-4)).ok()?
     };
@@ -966,10 +974,11 @@ fn profile_points(
     // wall is a contour some way out from the profile, and a band that does not reach it is a
     // cliff in the field rather than a slightly worse number -- and then as far again as the
     // display reads off every surface, which the field's rule has no way to know.
-    let reads = fieldform_field::reads_widened(
-        fieldform_field::profile_reads_out_to(document, graph, node),
-        reads_mm,
-    );
+    // The band is widened; where a ray can land is not, and the exact read's lists are made to
+    // that (`BakedProfile::landing`): the occlusion reads the field far off every surface, and
+    // lists made to its reach were walked at every step of a reflected ray.
+    let lands = fieldform_field::profile_reads_out_to(document, graph, node);
+    let reads = fieldform_field::reads_widened(lands, reads_mm);
     // A tolerance too fine to bake falls back to the rule's own before it falls back to the walk,
     // so a finer rung never costs a profile its bake: on Enchilada the ask is twice as fine, and a
     // profile that spans the scene with a wide band can run past the cells a bake may hold.
@@ -977,7 +986,7 @@ fn profile_points(
     let cells = fieldform_field::bake_cells(span, tolerance_mm, reads)
         .or_else(|| fieldform_field::bake_cells(span, tolerance_mm * 2.0, reads));
     let profile = match cells {
-        Some(cells) => profile.baked(cells, reads),
+        Some(cells) => profile.baked_landing(cells, reads, lands),
         None => profile,
     };
     Some(profile)

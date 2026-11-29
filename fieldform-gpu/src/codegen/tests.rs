@@ -1677,6 +1677,91 @@
         validate(&joined.source).expect("the joined shader parses and validates");
     }
 
+    /// **A loft that leans writes its slide as nine slots and reads its point slid back, in both
+    /// passes, and brings its normal forward; a loft that does not lean is the call it always
+    /// was.** Two rings in parallel planes out of line are joined by a straight line with each
+    /// held in its own plane (`fieldform_field::Lean`): the upright loft, read at the point slid
+    /// back. The slots are numbers of the build's, so a section dragged along its own plane
+    /// refills them; the call is written only for a loft that leans, so no other loft's shader
+    /// is a character different -- which is what the second half holds.
+    #[test]
+    fn a_leaning_loft_slides_its_point_back_in_both_passes_and_no_other_loft_does() {
+        use fieldform_scene::LoftSmooth;
+        let mut doc = fieldform_scene::Document::new();
+        let (low, above, aside) = {
+            let mut add = |x: f64, z: f64| {
+                let ring: Vec<nalgebra::Point3<f64>> = (0..32)
+                    .map(|i| {
+                        let a = std::f64::consts::TAU * i as f64 / 32.0;
+                        nalgebra::Point3::new(x + 10.0 * a.cos(), 10.0 * a.sin(), z)
+                    })
+                    .collect();
+                let curve = fieldform_scene::Curve::polyline(CurveId::new(), "ring", ring, true).expect("closed");
+                let id = curve.id;
+                doc.curves.insert(id, curve);
+                fieldform_scene::Outline::closed(id)
+            };
+            (add(0.0, 0.0), add(0.0, 60.0), add(25.0, 60.0))
+        };
+        let generated = |sections: Vec<fieldform_scene::Outline>| {
+            let mut graph = Graph::empty();
+            graph.add(Node::Loft { rims: Default::default(), sections, spine: None, smooth: LoftSmooth::G0 });
+            generate(&doc, &graph).expect("a loft generates a shader")
+        };
+        let own = |program: &ShaderProgram| -> String {
+            program
+                .source
+                .split("// ---- generated from the composition graph ----")
+                .nth(1)
+                .expect("a generated section")
+                .to_string()
+        };
+
+        let leaning = generated(vec![low, aside]);
+        // Nine slots before the table: a point of the path, the sections' normal, and the slide
+        // -- 25 mm across for 60 mm up.
+        let value = |k: usize| match leaning.params[k] {
+            ParamRef::Literal(v) => v,
+            ref other => panic!("slot {k} is {other:?}, not a number"),
+        };
+        let slots: Vec<f64> = (0..9).map(value).collect();
+        let expected = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 25.0 / 60.0, 0.0, 0.0];
+        for (k, (got, want)) in slots.iter().zip(expected).enumerate() {
+            assert!((got - want).abs() < 1e-9, "slot {k} is {got}, not {want}: {slots:?}");
+        }
+        assert_eq!(leaning.params.len(), 23, "the nine, five a section, the reach, and the three after");
+        let tail = ", 9u, 2u, params[20], params[21], params[22])";
+        let body = own(&leaning);
+        // The point is whichever the body was handed, so it is matched up to its name.
+        let calls: Vec<&str> = body.lines().filter(|line| line.contains("loft_")).collect();
+        assert!(
+            calls.iter().any(|line| {
+                line.contains("loft_distance(0u, 1u, loft_upright(p") && line.contains(&format!(", 0u){tail}"))
+            }),
+            "the value pass reads the point slid back: {calls:?}"
+        );
+        // The normal pass reads the bake's twins of all three, as it does of every profile solid.
+        assert!(
+            calls.iter().any(|line| {
+                line.contains("loft_leant_bake(loft_value_normal_bake(0u, 1u, loft_upright_bake(p")
+                    && line.contains(&format!(", 0u){tail}, 0u)"))
+            }),
+            "the normal pass slides it back and brings the normal forward: {calls:?}"
+        );
+        // The bound the leaf divides by has the slide's own divisor in it, and is a slot.
+        let stretch = fieldform_field::loft_built(&doc, &[low, aside], None, LoftSmooth::G0)
+            .expect("builds")
+            .stretch();
+        assert!((value(21) - stretch).abs() < 1e-12 && stretch > 1.2, "{} against {stretch}", value(21));
+        validate(&leaning.source).expect("the leaning loft's shader parses and validates");
+
+        // In line, nothing leans, and the call is the one it was.
+        let upright = generated(vec![low, above]);
+        let body = own(&upright);
+        assert!(!body.contains("loft_upright(") && !body.contains("loft_leant("), "{body}");
+        assert_eq!(upright.params.len(), 14, "five a section, the reach, and the three after");
+    }
+
     /// **A loft that names a pipe's curve as its centerline leaves the pipes a run.** The loft
     /// binds its centerline as `LoftSpine(node)` and not as that curve's `Spine`, so the pipes'
     /// spine count stays one each and `looped_run` still loops them -- and the curve is
@@ -3231,6 +3316,130 @@
         assert_eq!(body.matches("cylinder_run_distance(").count(), 1, "and one walk of the tools");
         // The count the walk reads is the number of tools, not of operands.
         assert!(program.params.contains(&ParamRef::Literal(RUN_FLOOR as f64)), "a run of {RUN_FLOOR} tools");
+    }
+
+    /// The highest slot a shader names by number: everything after it is a run's table.
+    fn highest_named_slot(source: &str) -> usize {
+        source
+            .split("params[")
+            .skip(1)
+            .filter_map(|rest| rest.split(']').next())
+            .filter_map(|s| s.trim().parse::<usize>().ok())
+            .max()
+            .expect("the shader reads parameters")
+    }
+
+    /// `n` of one plain primitive in a row, joined by one blend: the chain a frame of bones is
+    /// made with, of the blocks that are only numbers.
+    fn blended_row(shape: &str, n: usize) -> (fieldform_scene::Document, Graph) {
+        let (doc, mut graph) = row(shape, n);
+        let union = graph.roots()[0];
+        let Some(Node::Boolean { inputs, .. }) = graph.node(union).cloned() else { unreachable!() };
+        graph.remove(union);
+        graph.add(Node::Blend { op: BooleanOp::Union, inputs, fillet: bone_fillet() });
+        (doc, graph)
+    }
+
+    /// **A blend of primitives is one walk, as a union of them is**, and for its reason: written
+    /// out, a chain of capsules was a call a member and a join a link at every place the field is
+    /// read, and a chair of twenty-seven of them gave the driver 4.4 s on its normal pass alone.
+    /// The members go into a table as a union's do, so one more changes the buffer and not one
+    /// byte of the shader, and the slots agree: every one the text names exists, and after the
+    /// last of them comes exactly the table.
+    #[test]
+    fn a_blend_of_primitives_is_one_walk_and_a_member_more_changes_no_text() {
+        for (shape, call, each) in ROWS {
+            let source = |n: usize| {
+                let (doc, graph) = blended_row(shape, n);
+                generate(&doc, &graph).expect("generates")
+            };
+            let base = source(RUN_FLOOR);
+            validate(&base.source).unwrap_or_else(|e| panic!("blended {shape}: {e}"));
+            for n in [RUN_FLOOR, RUN_FLOOR + 1, 8, 16] {
+                let more = source(n);
+                assert_eq!(more.source, base.source, "{n} blended {shape} compile to the text {RUN_FLOOR} did");
+                assert_eq!(
+                    highest_named_slot(&more.source) + 1 + n * each,
+                    more.params.len(),
+                    "{n} blended {shape}: the slots the text names, then the table"
+                );
+            }
+            let body = field_body(&base.source);
+            assert_eq!(body.matches(&format!("{call}_blend_run(")).count(), 1, "blended {shape} are one walk");
+            assert_eq!(body.matches(&format!("{call}_distance(")).count(), 0, "with no {shape} written out");
+            assert_eq!(body.matches("blend_bound(").count(), 0, "and no join of blended {shape} written out");
+            assert_eq!(
+                base.source.matches(&format!("{call}_blend_run_nearest(")).count(),
+                2,
+                "the prelude's definition and the normal pass's one walk of blended {shape}"
+            );
+            // Below the floor it is the chain it always was: a call a member and a join a link.
+            let (doc, graph) = blended_row(shape, RUN_FLOOR - 1);
+            let program = generate(&doc, &graph).expect("generates");
+            let body = field_body(&program.source);
+            assert_eq!(body.matches(&format!("{call}_blend_run(")).count(), 0, "{shape} below the floor");
+            assert_eq!(body.matches(&format!("{call}_distance(")).count(), RUN_FLOOR - 1, "{shape}: one call each");
+            assert_eq!(body.matches("blend_bound(").count(), RUN_FLOOR - 2, "{shape}: one join a link");
+        }
+    }
+
+    /// **Every run in a blend's list is walked**, because a chain cannot be reordered to gather
+    /// its members of one kind into one stretch: a ball, five capsules, a ring and four more
+    /// capsules is two walks, the first taking what the ball made and the second what the ring's
+    /// join made. The ring's join is the one join left written out, and the two passes still
+    /// count one buffer, the two tables laid after it.
+    #[test]
+    fn a_blend_walks_every_run_in_its_list() {
+        let doc = fieldform_scene::Document::new();
+        let mut graph = Graph::empty();
+        let capsule = |graph: &mut Graph, i: usize| {
+            let x = 30.0 * i as f64;
+            let at = |z: f64| fieldform_scene::Place::At([lit(x), lit(0.0), lit(z)]);
+            graph.add(Node::Capsule {
+                ends: fieldform_scene::Ends::between(at(0.0), at(20.0)),
+                start_radius: lit(5.0 + 0.1 * i as f64),
+                end_radius: lit(3.0),
+            })
+        };
+        let ball = graph.add(Node::Sphere { centre: fieldform_scene::Place::At([lit(0.0); 3]), radius: lit(18.0) });
+        let ring = graph.add(Node::Torus {
+            centre: fieldform_scene::Place::At([lit(150.0), lit(0.0), lit(0.0)]),
+            major_radius: lit(9.0),
+            minor_radius: lit(2.0),
+            turn: fieldform_scene::no_turn(),
+        });
+        let mut inputs: Vec<fieldform_scene::Operand> = vec![ball.into()];
+        for i in 0..5 {
+            inputs.push(capsule(&mut graph, i).into());
+        }
+        inputs.push(ring.into());
+        for i in 5..9 {
+            inputs.push(capsule(&mut graph, i).into());
+        }
+        graph.add(Node::Blend { op: BooleanOp::Union, inputs, fillet: bone_fillet() });
+        let program = generate(&doc, &graph).expect("generates");
+        validate(&program.source).expect("parses and validates");
+        let body = field_body(&program.source);
+        let walks: Vec<&str> = body.lines().filter(|line| line.contains("capsule_blend_run(")).collect();
+        assert_eq!(walks.len(), 2, "two walks, one a stretch: {walks:?}");
+        assert!(
+            walks.iter().all(|walk| !walk.contains("1e30")),
+            "neither walk starts the chain, the ball standing before both: {walks:?}"
+        );
+        assert_eq!(body.matches("capsule_distance(").count(), 0, "no capsule written out");
+        assert_eq!(body.matches("sphere_distance(").count(), 1, "the ball is its own call");
+        assert_eq!(body.matches("torus_distance(").count(), 1, "and so is the ring");
+        assert_eq!(body.matches("blend_bound(").count(), 1, "the ring's join is the one written out");
+        assert_eq!(
+            program.source.matches("capsule_blend_run_nearest(").count(),
+            3,
+            "the prelude's definition and the normal pass's two walks"
+        );
+        assert_eq!(
+            highest_named_slot(&program.source) + 1 + 9 * 8,
+            program.params.len(),
+            "the slots the text names, then the two tables of five and four capsules"
+        );
     }
 
     /// The same property on the other kind of run: a fan of blades writes one walk.

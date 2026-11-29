@@ -1,0 +1,18 @@
+# Knots and links > Borromean rings: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/knots-and-links/borromean-rings.ffc" --exit
+#
+# Three stadium rings in the three planes: no two are linked, yet the three cannot be
+# pulled apart. They never touch, so the least of three exact distances is exact;
+# the wire and the elongation are held where that stays true.
+
+param name=straight value=12
+param name=ring value=12
+param name=wire value=3
+number name=held_ring expr="max(ring, 1)"
+number name=held_straight expr="max(straight, 0.5 * held_ring)"
+number name=held_wire expr="clamp(wire, 0.02 * min(held_straight, held_ring), 0.46 * min(held_straight, held_ring))"
+number name=span expr="2 * (held_straight + held_ring + held_wire) + 4"
+expression text="min(sqrt((sqrt(y*y + max(abs(x) - held_straight, 0)^2) - held_ring)^2 + z*z), sqrt((sqrt(z*z + max(abs(y) - held_straight, 0)^2) - held_ring)^2 + x*x), sqrt((sqrt(x*x + max(abs(z) - held_straight, 0)^2) - held_ring)^2 + y*y)) - held_wire" size=span,span,span divisor=1 claim=distance 'Borromean'
+saveextension name="Borromean rings" group="Knots and links" -replace

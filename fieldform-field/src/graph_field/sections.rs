@@ -397,6 +397,19 @@ pub fn revolve_wedge(
     Ok((from, total))
 }
 
+/// Whether a revolve goes all the way round: a turn or more in all, which is the solid every
+/// revolve was. **One reading for the compile and for whoever lays the section out for the
+/// shader**, since a whole revolve's section is laid without the run along its axis
+/// ([`crate::Profile::about_axis`]) and the two have to lay the same one. `false` for an angle
+/// that cannot be read, which the compile refuses by name.
+pub fn revolve_is_whole(
+    document: &Document,
+    angle: &fieldform_scene::ParamRef,
+    sides: &fieldform_scene::AngleSides,
+) -> bool {
+    matches!(revolve_wedge(document, angle, sides), Ok((_, total)) if total >= 360.0 - 1e-9)
+}
+
 /// How far an extrude's sweep leans off its profile's normal, in degrees.
 ///
 /// Zero for a straight sweep, and `None` for a node that is not an extrude or whose profile

@@ -57,6 +57,7 @@ mod naming;
 mod compile_words;
 mod deleting;
 mod clipboard;
+pub(crate) mod extensions;
 mod pivot;
 mod traced_view;
 mod grid_view;

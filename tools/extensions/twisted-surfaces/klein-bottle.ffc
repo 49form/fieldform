@@ -1,0 +1,29 @@
+# Twisted surfaces > Klein bottle: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/twisted-surfaces/klein-bottle.ffc" --exit
+#
+# The figure-8 Klein bottle: a figure eight swept round a ring of `radius` while it
+# turns half a turn, so it closes on itself with no inside -- a skin of `thickness`
+# (the whole wall). The section is an exact distance to the eight, so the wall is
+# even; the divisor is argued from the inputs.
+# Every typed input is held inside the range where that holds by a derived number, so no
+# value typed breaks it; at the far ends of those ranges it draws slower.
+
+param name=radius value=24
+param name=size value=10
+param name=thickness value=2
+number name=held_size expr="max(size, 1)"
+number name=held_thickness expr="clamp(thickness, 0.1, 0.5 * held_size)"
+number name=centre expr="held_size / 1.7071067811865475"
+number name=lobe expr="centre * 0.7071067811865476"
+number name=waist expr="centre / 2"
+number name=reach expr="held_size + held_thickness / 2"
+number name=held_radius expr="max(radius, 1.4 * reach)"
+number name=cap_reach expr="1.2 * reach + 0.01 * held_radius"
+number name=outer expr="(reach + cap_reach) / 2"
+number name=rate expr="sqrt(1 + (0.5 * outer / (held_radius - outer))^2)"
+number name=span_xy expr="2 * (held_radius + reach) + 4"
+number name=span_z expr="2 * reach + 4"
+expression text="max(min(min(sqrt((abs((sqrt(x*x + y*y) - held_radius) * cos(atan2(y, x) / 2) + z * sin(atan2(y, x) / 2)) - clamp((abs((sqrt(x*x + y*y) - held_radius) * cos(atan2(y, x) / 2) + z * sin(atan2(y, x) / 2)) + abs(z * cos(atan2(y, x) / 2) - (sqrt(x*x + y*y) - held_radius) * sin(atan2(y, x) / 2))) / 2, 0, waist))^2 + (abs(z * cos(atan2(y, x) / 2) - (sqrt(x*x + y*y) - held_radius) * sin(atan2(y, x) / 2)) - clamp((abs((sqrt(x*x + y*y) - held_radius) * cos(atan2(y, x) / 2) + z * sin(atan2(y, x) / 2)) + abs(z * cos(atan2(y, x) / 2) - (sqrt(x*x + y*y) - held_radius) * sin(atan2(y, x) / 2))) / 2, 0, waist))^2), max(abs(sqrt((abs((sqrt(x*x + y*y) - held_radius) * cos(atan2(y, x) / 2) + z * sin(atan2(y, x) / 2)) - centre)^2 + abs(z * cos(atan2(y, x) / 2) - (sqrt(x*x + y*y) - held_radius) * sin(atan2(y, x) / 2))^2) - lobe), (centre - abs((sqrt(x*x + y*y) - held_radius) * cos(atan2(y, x) / 2) + z * sin(atan2(y, x) / 2)) - abs(z * cos(atan2(y, x) / 2) - (sqrt(x*x + y*y) - held_radius) * sin(atan2(y, x) / 2))) * 0.7071067811865476)) - held_thickness / 2, rate * (cap_reach - sqrt((sqrt(x*x + y*y) - held_radius)^2 + z*z))), rate * (sqrt((sqrt(x*x + y*y) - held_radius)^2 + z*z) - reach))" size=span_xy,span_xy,span_z divisor=rate claim=bound 'Klein'
+saveextension name="Klein bottle" group="Twisted surfaces" -replace

@@ -66,7 +66,11 @@ impl UnknownNode {
     }
 
     /// The node's `kind` as the file spells it, or `None` if it does not have one.
-    pub(crate) fn kind(&self) -> Option<&str> {
+    ///
+    /// Public so that a reader outside this crate can name what it cannot evaluate rather than
+    /// guess (D3): the extensions library lists a file holding one as needing a newer build, by
+    /// the kind's own name.
+    pub fn kind(&self) -> Option<&str> {
         self.raw.get(KIND).and_then(Value::as_str)
     }
 

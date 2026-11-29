@@ -1,0 +1,22 @@
+# Minimal surfaces > Catenoid: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/minimal-surfaces/catenoid.ffc" --exit
+#
+# The soap film between two rings, r = c cosh(z / c), as a skin of `thickness` (the
+# whole wall) cut flat at the rings: `waist` is c, `height` between the rings. The
+# value is the distance to a tangent line on one side and to a chord on the other,
+# both proved to change no faster than one. Divisor one.
+# Every typed input is held inside the range verified by a derived number.
+
+param name=waist value=12
+param name=height value=40
+param name=thickness value=2.5
+number name=held_waist expr="clamp(waist, 10, 40)"
+number name=held_height expr="clamp(height, 10, 48)"
+number name=held_thickness expr="clamp(thickness, 0.6, 8)"
+number name=rim expr="held_waist * (exp(held_height / (2 * held_waist)) + exp(-held_height / (2 * held_waist))) / 2"
+number name=span_xy expr="2 * (rim + held_thickness / 2 * rim / held_waist) * 1.05 + 4"
+number name=span_z expr="held_height + 4"
+expression text="max(max(held_waist - 2 * sqrt(x*x + y*y) / (exp(z / held_waist) + exp(-z / held_waist)), max(sqrt(x*x + y*y) - held_waist * (exp(z / held_waist) + exp(-z / held_waist)) / 2, 0) * max(held_waist * log((max(sqrt(x*x + y*y), held_waist) + sqrt(max(x*x + y*y - held_waist*held_waist, 0))) / held_waist) - abs(z), 0) / sqrt(max(max(sqrt(x*x + y*y) - held_waist * (exp(z / held_waist) + exp(-z / held_waist)) / 2, 0)^2 + max(held_waist * log((max(sqrt(x*x + y*y), held_waist) + sqrt(max(x*x + y*y - held_waist*held_waist, 0))) / held_waist) - abs(z), 0)^2, 0.0000000001))) - held_thickness / 2, abs(z) - held_height / 2)" size=span_xy,span_xy,span_z divisor=1 claim=bound 'Catenoid'
+saveextension name="Catenoid" group="Minimal surfaces" -replace

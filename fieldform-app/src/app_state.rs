@@ -536,6 +536,12 @@ pub(crate) struct ViewSettings {
     /// one above, on by default, and off on Fast whatever it says. What a frame then traces is
     /// the material's to decide, so a matte part costs nothing either way.
     pub(crate) idle_reflections: bool,
+    /// How far apart the bands are on a section that shows the field, in millimetres of its
+    /// reading, when somebody has said: `sectionfield step=`. `None` is a round number that suits
+    /// the part (`fieldform_gpu::field_band_step`), which is what most looks want and what a part
+    /// that changes size goes on getting. Whether a section shows the field is the section's own
+    /// (`SectionCut::field`); the spacing is the view's, since the shader has one.
+    pub(crate) section_field_step: Option<f64>,
     /// Whether the drawing plane shows its grid, which is also what Shift snaps to.
     ///
     /// A view setting, on by default. Off, there is nothing to snap to — deliberately, since a

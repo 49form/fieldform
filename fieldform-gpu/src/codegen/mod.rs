@@ -194,11 +194,15 @@ pub enum CodegenError {
     )]
     CellCannotTakeAConformalMap,
     /// A loft whose sections or centerline cannot be built into one -- too few sections, a
-    /// section out of order along the centerline, a centerline folding through itself. The
-    /// compile refuses the same loft with the reason (`CompileError::BadLoft`); this only says
-    /// which block, since the shader has nothing it could draw in its place.
-    #[error("loft {0:?} cannot be built from its sections and centerline")]
-    LoftCannotBeBuilt(NodeId),
+    /// section out of order along the centerline, a centerline folding through itself -- with the
+    /// compile's own reason for it (`fieldform_field::loft_refusal`).
+    ///
+    /// **The reason, and not only which block.** This used to say that the loft "cannot be built
+    /// from its sections and centerline", on the reading that the compile says why. But this is
+    /// the error the viewport shows, and somebody lofting a wing's root to its tip was told that
+    /// and nothing about the path folding, which is what it was (2026-11-28).
+    #[error("{1}")]
+    LoftCannotBeBuilt(NodeId, String),
     /// No body is left to fold into the union the shader draws.
     #[error("the part has no bodies, so there is nothing to draw")]
     Empty,
@@ -1264,13 +1268,14 @@ fn generate_inner(
     // In `order` rather than over `graph.nodes()`, because that is a map and D7 wants the same
     // graph to compile to the same bytes.
     for id in &order {
-        let run = match graph.node(*id) {
-            Some(Node::Boolean { op, inputs }) => looped_run(*op, graph, inputs, run_floor),
-            // A blend's run of pipes reads its spines the same way, so they are made here too.
-            Some(Node::Blend { op, inputs, fillet }) => blend_run(*op, graph, inputs, fillet, run_floor),
-            _ => None,
+        let runs: Vec<OperandRun> = match graph.node(*id) {
+            Some(Node::Boolean { op, inputs }) => looped_run(*op, graph, inputs, run_floor).into_iter().collect(),
+            // A blend's runs of pipes read their spines the same way, so they are made here too,
+            // each run's together and in list order.
+            Some(Node::Blend { op, inputs, fillet }) => blend_runs(*op, graph, inputs, fillet, run_floor),
+            _ => Vec::new(),
         };
-        if let Some(run) = run {
+        for run in runs {
             for binding in &run.curves {
                 intern(&mut curves, *binding);
             }
@@ -2909,6 +2914,7 @@ impl NodeEmitter<'_> {
             mut subtrees,
             mut blocks_before,
             operand_masks,
+            run_tables,
             id,
             n,
             p,
@@ -2918,46 +2924,77 @@ impl NodeEmitter<'_> {
         } = self;
         Ok({
             let [a, b, rest @ ..] = inputs else { return Err(CodegenError::NothingToCombine(id)) };
-            // **A run of pipes in the list is one loop, not a call each** -- `blend_run` for
-            // which blends and which operands, `pipe_blend_run` for why the loop is the chain
-            // to the letter. The radius's slot first, as the written-out form pushes it, then
-            // the run's; the normal pass counts the same two in the same order.
+            // **A run in the list is one loop, not a call each** -- `blend_runs` for which blends
+            // and which operands, `pipe_blend_run` and `capsule_blend_run` for why the loop is
+            // the chain to the letter. The radius's slot first, as the written-out form pushes
+            // it, then each run's in list order; the normal pass counts the same in the same
+            // order.
             //
             // **Nothing here is masked.** A mask is a saving on the chain's first pair, and a
             // run has taken away the per-operand distinction it works by, as a union's run
             // does; the run's own walk rules its far members out instead, per reading rather
-            // than per cell (`spine_distance_within`).
-            let run = blend_run(*op, graph, inputs, fillet, run_floor);
-            if let Some((run, first)) = run.as_ref().zip(run_first_curve(&curves, run.as_ref())) {
+            // than per cell (`spine_distance_within`, `blend_run_passes_over`).
+            let runs = walked_blend_runs(&curves, graph, *op, inputs, fillet, run_floor);
+            if !runs.is_empty() {
                 let r = params.len();
                 params.push(fillet.radius);
                 let k = format!("params[{r}]");
                 let e = fillet.exponent();
-                let base = params.len();
-                let (amount, driven) = match &run.kind {
-                    RunKind::Pipes(radii) => {
-                        for radius in radii {
-                            params.push(*radius);
+                // Each run's slots, and its walk's call but for what was made before it, which
+                // the chain below hands it.
+                let mut walks: Vec<(usize, usize, String)> = Vec::new();
+                for (run, first) in &runs {
+                    let base = params.len();
+                    // What a pipe's walk is handed besides its slots: a ramp's reading where one
+                    // drives the radii, and whether one does. A primitive's walk reads neither.
+                    let handed = match &run.kind {
+                        RunKind::Pipes(radii) => {
+                            for radius in radii {
+                                params.push(*radius);
+                            }
+                            "0.0, false, ".to_string()
                         }
-                        ("0.0".to_string(), false)
-                    }
-                    RunKind::DrivenPipes { driver, members } => {
-                        for divisor in driven_pipe_divisors(document, graph, members)? {
-                            params.push(ParamRef::Literal(divisor));
+                        RunKind::DrivenPipes { driver, members } => {
+                            for divisor in driven_pipe_divisors(document, graph, members)? {
+                                params.push(ParamRef::Literal(divisor));
+                            }
+                            format!("{}, true, ", operand(&slot, (*driver, inner))?)
                         }
-                        (operand(&slot, (*driver, inner))?, true)
-                    }
-                    _ => unreachable!("`blend_run` admits only pipes"),
-                };
-                let count = params.len();
-                params.push(ParamRef::Literal(run.len() as f64));
-                debug_assert_eq!(
-                    params.len() - base,
-                    run.slots(),
-                    "the value pass pushed slots the normal pass will not count"
-                );
+                        // The header, where the table will start, filled in once every other
+                        // slot is in -- as a union's run of primitives does, and for its reason.
+                        RunKind::Primitives(shape, members) => {
+                            let mut table = Vec::new();
+                            for member in members {
+                                shape.push(&mut table, document, graph, *member);
+                            }
+                            params.push(ParamRef::Literal(0.0));
+                            run_tables.push((base, table));
+                            String::new()
+                        }
+                        RunKind::Extrudes(_) | RunKind::Walls(_) => {
+                            unreachable!("`blend_runs` admits only pipes and primitives")
+                        }
+                    };
+                    let count = params.len();
+                    params.push(ParamRef::Literal(run.len() as f64));
+                    debug_assert_eq!(
+                        params.len() - base,
+                        run.slots(),
+                        "the value pass pushed slots the normal pass will not count"
+                    );
+                    let walk = match &run.kind {
+                        RunKind::Primitives(shape, _) => shape.blend_walkers().0,
+                        _ => "pipe_blend_run",
+                    };
+                    let table = run_table_start(&run.kind, base);
+                    walks.push((
+                        run.at,
+                        run.len(),
+                        format!("{walk}({first}u, {table}, u32(params[{count}]), {p}, {handed}"),
+                    ));
+                }
                 // The chain in list order, each step a `let` of its own as the written-out
-                // form's are, with the run standing where its first member stood and taking
+                // form's are, with each run standing where its first member stood and taking
                 // what was made before it.
                 let mut made: Option<String> = None;
                 let mut lets = 0usize;
@@ -2967,29 +3004,25 @@ impl NodeEmitter<'_> {
                     blocks.push(format!("    let {name} = {value};\n"));
                     name
                 };
-                for (index, input) in inputs.iter().enumerate() {
-                    if index > run.at && index < run.at + run.len() {
-                        continue;
-                    }
+                let mut index = 0usize;
+                while index < inputs.len() {
                     // A call is given a name before the next step reads it; an operand's own
                     // name is one already.
                     let before = match made.take() {
                         Some(value) if value.contains('(') => Some(named(&mut blocks_before, value)),
                         other => other,
                     };
-                    made = Some(if index == run.at {
-                        format!(
-                            "pipe_blend_run({first}u, {base}u, u32(params[{count}]), {p}, \
-                             {amount}, {driven}, {}, {k}, {e:?})",
-                            before.as_deref().unwrap_or("1e30"),
-                        )
-                    } else {
-                        let name = operand(&slot, (*input, inner))?;
-                        match before {
-                            Some(before) => format!("blend_bound({before}, {name}, {k}, {e:?})"),
-                            None => name,
-                        }
+                    if let Some((_, len, call)) = walks.iter().find(|(at, _, _)| *at == index) {
+                        made = Some(format!("{call}{}, {k}, {e:?})", before.as_deref().unwrap_or("1e30")));
+                        index += len;
+                        continue;
+                    }
+                    let name = operand(&slot, (inputs[index], inner))?;
+                    made = Some(match before {
+                        Some(before) => format!("blend_bound({before}, {name}, {k}, {e:?})"),
+                        None => name,
                     });
+                    index += 1;
                 }
                 return made.ok_or(CodegenError::NothingToCombine(id));
             }
@@ -3586,10 +3619,30 @@ impl NodeEmitter<'_> {
     ) -> Result<String, CodegenError> {
         let NodeEmitter { document, mut curves, params, id, p, .. } = self;
         Ok({
-            let lofted = fieldform_field::loft_built(document, sections, *spine, *smooth)
-                .ok_or(CodegenError::LoftCannotBeBuilt(id))?;
+            let lofted = fieldform_field::loft_built(document, sections, *spine, *smooth).ok_or_else(|| {
+                let why = fieldform_field::loft_refusal(document, sections, *spine, *smooth)
+                    .map(|refusal| refusal.to_string())
+                    .unwrap_or_else(|| "the loft cannot be built from its sections and centerline".to_string());
+                CodegenError::LoftCannotBeBuilt(id, why)
+            })?;
             let s = intern(&mut curves, CurveUse::LoftSpine(id));
             let f = intern(&mut curves, CurveUse::Frame(id));
+            // **A loft that leans is the upright one read at the point slid back**
+            // (`fieldform_field::Lean`): nine slots before the table -- a point of the path, the
+            // sections' normal and the slide -- and the point through `loft_upright`. Slots, so
+            // a section dragged along its own plane refills them; written into the call only for
+            // a loft that leans, so one read square to its path is the call it always was. The
+            // divisor the slide costs is in the bound below already.
+            let p = match lofted.lean() {
+                Some(lean) => {
+                    let at = params.len();
+                    for value in lean.origin.iter().chain(lean.normal.iter()).chain(lean.slide.iter()) {
+                        params.push(ParamRef::Literal(finite(*value, "a loft's lean")?));
+                    }
+                    format!("loft_upright({p}, {at}u)")
+                }
+                None => p.to_string(),
+            };
             let table = params.len();
             for k in 0..sections.len() {
                 let binding = intern(&mut curves, CurveUse::LoftSection(id, k));
@@ -4932,33 +4985,43 @@ fn normal_function(
                 }
                 folded
             }
-            // **The same run the value pass took, decided by the same function**, and its slots
-            // counted in the same order: the radius's, then the run's. The walk hands back the
-            // chain's gradient in `xyz` and its value in `w`, which is the `let` pair a
-            // written-out step makes, in one name.
+            // **The same runs the value pass took, decided by the same function**, and their
+            // slots counted in the same order: the radius's, then each run's in list order. A
+            // walk hands back the chain's gradient in `xyz` and its value in `w`, which is the
+            // `let` pair a written-out step makes, in one name.
             Node::Blend { op, inputs, fillet }
-                if blend_run(*op, graph, inputs, fillet, run_floor)
-                    .is_some_and(|run| run_first_curve(curves, Some(&run)).is_some()) =>
+                if !walked_blend_runs(curves, graph, *op, inputs, fillet, run_floor).is_empty() =>
             {
-                let run = blend_run(*op, graph, inputs, fillet, run_floor).expect("asked above");
-                let first = run_first_curve(curves, Some(&run)).expect("asked above");
+                let runs = walked_blend_runs(curves, graph, *op, inputs, fillet, run_floor);
                 let r = params;
                 params += 1;
                 let k = format!("params[{r}]");
                 let e = fillet.exponent();
-                let base = params;
-                params += run.slots();
-                let count = base + run.slots() - 1;
-                let (amount, driven) = match &run.kind {
-                    RunKind::DrivenPipes { driver, .. } => (value_of(&slot, (*driver, inner))?, true),
-                    _ => ("0.0".to_string(), false),
-                };
+                let mut walks: Vec<(usize, usize, String)> = Vec::new();
+                for (run, first) in &runs {
+                    let base = params;
+                    params += run.slots();
+                    let count = base + run.slots() - 1;
+                    let (walk, handed) = match &run.kind {
+                        RunKind::Primitives(shape, _) => (shape.blend_walkers().1, String::new()),
+                        RunKind::DrivenPipes { driver, .. } => (
+                            "pipe_blend_run_nearest",
+                            format!("{}, true, ", value_of(&slot, (*driver, inner))?),
+                        ),
+                        _ => ("pipe_blend_run_nearest", "0.0, false, ".to_string()),
+                    };
+                    let table = run_table_start(&run.kind, base);
+                    walks.push((
+                        run.at,
+                        run.len(),
+                        format!("{walk}({first}u, {table}, u32(params[{count}]), {p}, {handed}"),
+                    ));
+                }
                 let mut made: Option<(String, String)> = None;
                 let mut lets = 0usize;
-                for (index, input) in inputs.iter().enumerate() {
-                    if index > run.at && index < run.at + run.len() {
-                        continue;
-                    }
+                let mut index = 0usize;
+                let mut walked = 0usize;
+                while index < inputs.len() {
                     // A step is named before the next reads it, value and gradient both; an
                     // operand's own names are names already.
                     let before = match made.take() {
@@ -4973,27 +5036,33 @@ fn normal_function(
                         }
                         other => other,
                     };
-                    made = Some(if index == run.at {
+                    if let Some((_, len, call)) = walks.iter().find(|(at, _, _)| *at == index) {
                         let start = match &before {
                             Some((value, normal)) => format!("vec4<f32>({normal}, {value})"),
                             None => "vec4<f32>(0.0, 0.0, 1.0, 1e30)".to_string(),
                         };
-                        blocks_before.push(format!(
-                            "    let blr{n} = pipe_blend_run_nearest({first}u, {base}u, \
-                             u32(params[{count}]), {p}, {amount}, {driven}, {start}, {k}, {e:?});\n"
-                        ));
-                        (format!("blr{n}.w"), format!("blr{n}.xyz"))
-                    } else {
-                        let (value, normal) =
-                            (value_of(&slot, (*input, inner))?, normal_of(&slot, (*input, inner))?);
-                        match before {
-                            Some((va, ga)) => (
-                                format!("blend_bound({va}, {value}, {k}, {e:?})"),
-                                format!("blend_bound_normal({va}, {value}, {ga}, {normal}, {k}, {e:?})"),
-                            ),
-                            None => (value, normal),
-                        }
+                        // The first walk keeps the name a blend's one walk always had.
+                        let name = match walked {
+                            0 => format!("blr{n}"),
+                            w => format!("blr{n}_{w}"),
+                        };
+                        walked += 1;
+                        blocks_before.push(format!("    let {name} = {call}{start}, {k}, {e:?});\n"));
+                        made = Some((format!("{name}.w"), format!("{name}.xyz")));
+                        index += len;
+                        continue;
+                    }
+                    let input = inputs[index];
+                    let (value, normal) =
+                        (value_of(&slot, (input, inner))?, normal_of(&slot, (input, inner))?);
+                    made = Some(match before {
+                        Some((va, ga)) => (
+                            format!("blend_bound({va}, {value}, {k}, {e:?})"),
+                            format!("blend_bound_normal({va}, {value}, {ga}, {normal}, {k}, {e:?})"),
+                        ),
+                        None => (value, normal),
                     });
+                    index += 1;
                 }
                 made.ok_or(CodegenError::NothingToCombine(id))?
             }
@@ -5493,7 +5562,7 @@ fn normal_function(
             // One walk for value and normal, as a sweep's, and the slots counted exactly as the
             // value pass pushed them: five a section, the reach of the sections' curves after
             // the table, then the smoothness, the bound and the wall.
-            Node::Loft { sections, rims, .. } => {
+            Node::Loft { sections, spine, smooth, rims } => {
                 let s = curves
                     .iter()
                     .position(|x| *x == CurveUse::LoftSpine(id))
@@ -5502,6 +5571,19 @@ fn normal_function(
                     .iter()
                     .position(|x| *x == CurveUse::Frame(id))
                     .expect("interned above");
+                // A leaning loft's nine slots before the table, as the value pass pushed them:
+                // the point slid back going in, and the normal brought forward coming out.
+                let lean = fieldform_field::loft_built(document, sections, *spine, *smooth)
+                    .and_then(|lofted| lofted.lean())
+                    .map(|_| {
+                        let at = params;
+                        params += 9;
+                        at
+                    });
+                let (p, leant) = match lean {
+                    Some(at) => (format!("loft_upright({p}, {at}u)"), Some(at)),
+                    None => (p.to_string(), None),
+                };
                 let table = params;
                 params += 5 * sections.len() + 1;
                 let eased = params;
@@ -5510,23 +5592,27 @@ fn normal_function(
                 params += 1;
                 let wall = params;
                 params += 1;
-                if rims.is_plainly_hard() {
-                    blocks_before.push(format!(
-                        "    let sw{n} = loft_value_normal({s}u, {f}u, {p}, {table}u, {}u, \
-                         params[{eased}], params[{bend}], params[{wall}]);\n",
+                let call = if rims.is_plainly_hard() {
+                    format!(
+                        "loft_value_normal({s}u, {f}u, {p}, {table}u, {}u, params[{eased}], \
+                         params[{bend}], params[{wall}])",
                         sections.len(),
-                    ));
+                    )
                 } else {
                     // The rim's slot after the bound, as the value pass pushed it.
                     let r = params;
                     params += rim_slots(rims);
-                    blocks_before.push(format!(
-                        "    let sw{n} = loft_rim_value_normal({s}u, {f}u, {p}, {table}u, {}u, \
-                         params[{eased}], params[{bend}], {}, params[{wall}]);\n",
+                    format!(
+                        "loft_rim_value_normal({s}u, {f}u, {p}, {table}u, {}u, params[{eased}], \
+                         params[{bend}], {}, params[{wall}])",
                         sections.len(),
                         rim_vector(r, rims, "0.0"),
-                    ));
-                }
+                    )
+                };
+                blocks_before.push(match leant {
+                    Some(at) => format!("    let sw{n} = loft_leant({call}, {at}u);\n"),
+                    None => format!("    let sw{n} = {call};\n"),
+                });
                 (format!("sw{n}.w"), format!("sw{n}.xyz"))
             }
             Node::Unknown(_) => unreachable!("refused in generate, before any lowering"),
@@ -8311,6 +8397,20 @@ impl Primitive {
         }
     }
 
+    /// The walks of a blend's chain of this shape, the value's and the one carrying the gradient:
+    /// `pipe_blend_run`'s counterparts, which join each member to what the chain has made where
+    /// these take the least.
+    fn blend_walkers(self) -> (&'static str, &'static str) {
+        match self {
+            Primitive::Cylinder => ("cylinder_blend_run", "cylinder_blend_run_nearest"),
+            Primitive::Cone => ("cone_blend_run", "cone_blend_run_nearest"),
+            Primitive::Capsule => ("capsule_blend_run", "capsule_blend_run_nearest"),
+            Primitive::Sphere => ("sphere_blend_run", "sphere_blend_run_nearest"),
+            Primitive::Cuboid => ("cuboid_blend_run", "cuboid_blend_run_nearest"),
+            Primitive::Torus => ("torus_blend_run", "torus_blend_run_nearest"),
+        }
+    }
+
     fn walkers(self) -> (&'static str, &'static str) {
         match self {
             Primitive::Cylinder => ("cylinder_run_distance", "cylinder_run_nearest"),
@@ -8497,15 +8597,20 @@ fn run_table_start(kind: &RunKind, header: usize) -> String {
 /// which the run finds through a header in place. Then the only thing a new member changes is the
 /// buffer, and the shader the app is drawing with is the shader it would compile.
 ///
-/// One function for both passes, over the same order, so they skip the same nodes.
+/// One function for both passes, over the same order, so they skip the same nodes -- a union's
+/// run and a blend's runs alike, which lay their tables the same way.
 fn primitive_run_members(graph: &Graph, order: &[NodeId], floor: usize) -> HashSet<NodeId> {
     let mut members = HashSet::new();
     for id in order {
-        let Some(Node::Boolean { op, inputs }) = graph.node(*id) else { continue };
-        if let Some(OperandRun { kind: RunKind::Primitives(_, ids), .. }) =
-            looped_run(*op, graph, inputs, floor)
-        {
-            members.extend(ids);
+        let runs: Vec<OperandRun> = match graph.node(*id) {
+            Some(Node::Boolean { op, inputs }) => looped_run(*op, graph, inputs, floor).into_iter().collect(),
+            Some(Node::Blend { op, inputs, fillet }) => blend_runs(*op, graph, inputs, fillet, floor),
+            _ => Vec::new(),
+        };
+        for run in runs {
+            if let RunKind::Primitives(_, ids) = run.kind {
+                members.extend(ids);
+            }
         }
     }
     members
@@ -8573,10 +8678,17 @@ fn looped_run(
         BooleanOp::Difference => 1,
         BooleanOp::Intersection => return None,
     };
-    run_among(graph, inputs, start, floor, false)
+    // The longest, and the earlier of two as long.
+    let mut best: Option<OperandRun> = None;
+    for run in run_among(graph, inputs, start, floor, true) {
+        if best.as_ref().is_none_or(|b| run.len() > b.len()) {
+            best = Some(run);
+        }
+    }
+    best
 }
 
-/// The run of pipes a blend's list may walk rather than write out, or `None`.
+/// The runs a blend's list may walk rather than write out, in list order: none, one or several.
 ///
 /// **The join a frame of bones is made with, and the one a run never reached.** A blend of a
 /// list is a chain -- each operand joining what the ones before it made -- so twenty pipes
@@ -8597,9 +8709,26 @@ fn looped_run(
 ///   being a second loop body nobody has asked for.
 /// - **Nothing tapering**, which swaps the join for `smooth_min_tapering`.
 ///
-/// **Pipes only**, plain or driven by one ramp (`run_among`). A blend of extrudes or of
-/// primitives is still written out: the walks for those fold by `min`, and a chain's walk is
-/// one more function a kind, to be written when a document asks for it.
+/// **Pipes and primitives**: pipes plain or driven by one ramp, and any of the six shapes a
+/// union's run of primitives takes, each with a chain's walk of its own (`capsule_blend_run` and
+/// its five neighbours). A blend of extrudes is still written out: their walks fold by `min`, and
+/// a chain's walk is one more function a kind, to be written when a document asks for it, as a
+/// chair of blended capsules asked for the primitives'.
+///
+/// **Every run in the list, where a union walks one** (`looped_run`). A chain cannot be
+/// reordered -- each operand joins what the ones before it made -- so the members of one kind
+/// cannot be gathered into one stretch, and a frame of bones is a stretch of capsules, a strut or
+/// two of another kind, and more capsules: with one walk a list, the second stretch is written
+/// out, member and join, at every place the field is read. Each run's slots follow the radius's
+/// in list order, in both passes.
+///
+/// **What the primitives' walks are worth** -- `document_cost` on the owner's chair of
+/// twenty-seven capsules in one G2 blend, seventeen and ten with two unions between, mirrored:
+/// the least of three cold runs turn about, RTX A500 Laptop GPU on Vulkan, 2026-11-28. A
+/// structural edit's compile **4.73 → 0.58 s**, its normal pass 4.50 → 0.43 s and its march
+/// 1.73 → 0.28 s; the still's occlusion 1.14 → 0.19 s and reflections 3.47 → 0.34 s; and it
+/// draws sooner, a far member passed over rather than joined: a 720 px draft 67 → 53 ms, a
+/// 1600 × 900 still 124 → 98 ms. A chair of nine blended capsules, 1.24 → 0.42 s.
 ///
 /// **What it is worth, and the floor it keeps** -- `blend_run_cost`, an RTX A500 Laptop GPU on
 /// Vulkan, 2026-11-14, every source cold, least of six rounds of twenty frames. Pipes on spokes
@@ -8624,33 +8753,54 @@ fn looped_run(
 /// run of pipes stays worth more than a number each. Past four it is one-sided: at sixteen,
 /// sixty times the compile, and the frame from 84.0 ms to 32.3 for being a loop and on to 18.3
 /// for ruling far members out.
-fn blend_run(
+fn blend_runs(
     op: BooleanOp,
     graph: &Graph,
     inputs: &[Operand],
     fillet: &fieldform_scene::Fillet,
     floor: usize,
-) -> Option<OperandRun> {
+) -> Vec<OperandRun> {
     if op != BooleanOp::Union
         || fillet.radius.driver().is_some()
         || fillet.second_leg().is_some()
         || tapers(graph)
     {
-        return None;
+        return Vec::new();
     }
-    run_among(graph, inputs, 0, floor, true)
+    run_among(graph, inputs, 0, floor, false)
 }
 
-/// The longest stretch of `inputs`, from `start`, that one loop may walk -- `looped_run`'s
-/// search and `blend_run`'s, which differ in where a run may begin and in whether anything but
-/// a pipe may be one (`pipes_only`).
+/// A blend's runs that both passes walk, each with where its bindings start: the ones whose
+/// bindings are one consecutive stretch (`run_first_curve`), which a run of primitives always is,
+/// reading none. One function for both passes, so they take the same runs and count the same
+/// slots.
+fn walked_blend_runs(
+    curves: &[CurveUse],
+    graph: &Graph,
+    op: BooleanOp,
+    inputs: &[Operand],
+    fillet: &fieldform_scene::Fillet,
+    floor: usize,
+) -> Vec<(OperandRun, usize)> {
+    blend_runs(op, graph, inputs, fillet, floor)
+        .into_iter()
+        .filter_map(|run| {
+            let first = run_first_curve(curves, Some(&run))?;
+            Some((run, first))
+        })
+        .collect()
+}
+
+/// Every stretch of `inputs`, from `start`, that one loop may walk, in list order --
+/// `looped_run`'s search and `blend_runs`', which differ in where a run may begin, in whether an
+/// extrude may be one (`extrudes`), and in how many of the stretches they take.
 fn run_among(
     graph: &Graph,
     inputs: &[Operand],
     start: usize,
     floor: usize,
-    pipes_only: bool,
-) -> Option<OperandRun> {
+    extrudes: bool,
+) -> Vec<OperandRun> {
     // Every consumer of every node, and every use of a curve as a spine, counted once for the
     // whole graph rather than per candidate.
     let mut consumers: HashMap<NodeId, usize> = HashMap::new();
@@ -8716,7 +8866,7 @@ fn run_among(
         let critical = graph.critical().iter().any(|mark| mark.node == id);
         (consumers.get(&id).copied().unwrap_or(0) == 1 && !critical).then_some((shape, id))
     };
-    let mut best: Option<OperandRun> = None;
+    let mut runs: Vec<OperandRun> = Vec::new();
     let mut at = start;
     while at < inputs.len() {
         // Every stretch from here, of which at most one can be non-empty — a node is a pipe, a
@@ -8734,7 +8884,7 @@ fn run_among(
         }
         let stretch_of = |thin: bool| -> Vec<NodeId> {
             let mut found = Vec::new();
-            if pipes_only {
+            if !extrudes {
                 return found;
             }
             while let Some(id) = inputs.get(at + found.len()).and_then(|s| extrude_of(s, thin)) {
@@ -8767,9 +8917,7 @@ fn run_among(
                     .collect(),
                 RunKind::Walls(walls),
             ))
-        } else if let Some((shape, _)) =
-            inputs.get(at).and_then(&primitive_of).filter(|_| !pipes_only)
-        {
+        } else if let Some((shape, _)) = inputs.get(at).and_then(&primitive_of) {
             // A stretch of one shape: a cylinder beside a cone ends both, as a pipe beside an
             // extrude does, since a loop has one body.
             let mut members = Vec::new();
@@ -8790,13 +8938,12 @@ fn run_among(
         let step = here.as_ref().map_or(1, OperandRun::len).max(1);
         if let Some(run) = here
             && run.len() >= run.kind.least(floor).max(2)
-                && best.as_ref().is_none_or(|b| run.len() > b.len())
-            {
-                best = Some(run);
-            }
+        {
+            runs.push(run);
+        }
         at += step;
     }
-    best
+    runs
 }
 
 fn operand(

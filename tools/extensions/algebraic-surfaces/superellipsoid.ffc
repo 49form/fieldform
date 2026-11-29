@@ -1,0 +1,23 @@
+# Algebraic surfaces > Superellipsoid: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/algebraic-surfaces/superellipsoid.ffc" --exit
+#
+# |x/a|^n + |y/b|^n + |z/c|^n = 1. Scaled by the least radius, its value changes no
+# faster than one for an exponent of two or more, so it never overstates the distance.
+# The exponent is held to 2 to 40 and each radius to 2 mm or more, so no value typed
+# breaks that.
+
+param name=radius_x value=30
+param name=radius_y value=20
+param name=radius_z value=15
+param name=exponent value=4
+number name=rx expr="max(radius_x, 2)"
+number name=ry expr="max(radius_y, 2)"
+number name=rz expr="max(radius_z, 2)"
+number name=n expr="clamp(exponent, 2, 40)"
+number name=span_x expr="2 * rx + 4"
+number name=span_y expr="2 * ry + 4"
+number name=span_z expr="2 * rz + 4"
+expression text="min(rx, ry, rz) * (((abs(x) / rx)^n + (abs(y) / ry)^n + (abs(z) / rz)^n)^(1 / n) - 1)" size=span_x,span_y,span_z divisor=1 claim=bound 'Superellipsoid'
+saveextension name="Superellipsoid" group="Algebraic surfaces" -replace

@@ -313,6 +313,7 @@ fn main() {
         Scene::RimmedTwoSided,
         Scene::ChamferRimmedWall,
         Scene::Revolved,
+        Scene::RevolvedSolid,
         Scene::ThinExtruded,
         Scene::ThinLeaning,
         Scene::ThinTube,
@@ -342,6 +343,7 @@ fn main() {
         Scene::ChamferRimmedTaper,
         Scene::LoftedG0,
         Scene::LoftedDerived,
+        Scene::LoftedLeaning,
         Scene::ThinLofted,
         Scene::ThinLoftedOpen,
         Scene::ThinSweptScaled,
@@ -351,6 +353,8 @@ fn main() {
         Scene::BlendedTaperedSpokedPipes,
         Scene::DrilledBlock,
         Scene::PrimitiveRuns,
+        Scene::BlendedPrimitiveRuns,
+        Scene::BlendedCapsuleFrame,
         Scene::SpokedBlades,
         Scene::SpokedRibs,
         Scene::ThinBaked,
@@ -1182,6 +1186,12 @@ enum Scene {
     /// the section shrinking along the path as the rim cuts its ends.
     ChamferRimmedTaper,
     Revolved,
+    /// **The same rectangle moved in against the axis, so it closes along it**: a solid
+    /// cylinder, and the one scene whose section has a side on the axis -- which a whole revolve
+    /// does not read as a wall (`Profile::about_axis`), so the section the shader is handed is the
+    /// rest of it closed by its own reflection, twice the points and half of them at a negative
+    /// radius nothing reads from.
+    RevolvedSolid,
     /// A wall to the left of an S-shaped curve that ends in a corner sharper than a right
     /// angle, square-ended, pulled out of a plane that lines up with nothing.
     ///
@@ -1299,8 +1309,15 @@ enum Scene {
     /// **Two offset rings and no centerline** -- the spec's S-spine case (§9), and two things
     /// the scene above never reaches: a centerline that exists nowhere but in the loft's own
     /// build, uploaded as `CurveUse::LoftSpine`, and a loft of exactly two sections, where the
-    /// span loop runs no times and both end slopes are one-sided.
+    /// span loop runs no times and both end slopes are one-sided. The upper ring is tilted a
+    /// little toward the lower, since two rings in parallel planes are no longer joined by an S
+    /// (the scene below).
     LoftedDerived,
+    /// **The same two rings level, so they lie in parallel planes out of line**: lofted straight
+    /// from one to the other with each held in its own plane, which is the upright loft read at
+    /// a point slid back (`fieldform_field::Lean`) -- `loft_upright` going in, `loft_leant`
+    /// bringing the normal out, and nine slots neither of the other lofts here pushes.
+    LoftedLeaning,
     /// The same two rings as walls, one-sided and thickening from one to the other, so the
     /// band's fold and its two slots a section are measured.
     ThinLofted,
@@ -1358,6 +1375,19 @@ enum Scene {
     /// Every member differs from its neighbours in size, so a walk that read the wrong stride
     /// or started its table in the wrong place draws a different solid rather than the same one.
     PrimitiveRuns,
+    /// **The same rows, each four joined by one blend, and a row of cylinders besides** -- the
+    /// chain's walk of every shape (`capsule_blend_run` and its five neighbours).
+    ///
+    /// Close enough that each member is within the fillet's reach of the next, so every join
+    /// in a row is a fillet and not a plain minimum, and the rows alternate G1 and G2.
+    BlendedPrimitiveRuns,
+    /// **A mirrored frame of capsules: two runs in one blend, a ball before them and a ring
+    /// between** -- the shape a frame of bones is drawn as.
+    ///
+    /// Each half of what that needs: a run that takes what the ball made rather than starting
+    /// the chain, a second run in the same list after a member of another kind, and the whole
+    /// list read at two points by a joined mirror, so each run's table is laid twice.
+    BlendedCapsuleFrame,
     /// **Four blades on their own spokes, in one union** — the shape `extrude_run_distance`
     /// walks, and the other kind of run.
     ///
@@ -1839,6 +1869,7 @@ impl Scene {
             Scene::RimmedSweep => "the bent sweep, its rims rounded at G2",
             Scene::ChamferRimmedTaper => "the tapering sweep, its rims chamfered",
             Scene::Revolved => "a rectangle revolved into a tube",
+            Scene::RevolvedSolid => "a rectangle against the axis revolved into a solid cylinder",
             Scene::ThinExtruded => "a thin extrude to the left of an S with a sharp corner",
             Scene::ThinLeaning => "a thin extrude to the right, round-ended, leaning and drafted",
             Scene::ThinTube => "a thin extrude about a closed loop, both ways",
@@ -1859,6 +1890,7 @@ impl Scene {
             Scene::Lofted => "four unlike sections lofted smoothly along a path bending in two planes",
             Scene::LoftedG0 => "the same loft, straight from each section to the next",
             Scene::LoftedDerived => "two offset rings lofted along a centerline of the loft's own",
+            Scene::LoftedLeaning => "two level rings out of line, lofted straight with each in its own plane",
             Scene::ThinLofted => "the same rings as a one-sided wall thickening from one to the other",
             Scene::ThinLoftedOpen => "two offset half-rings lofted as a sheet with round ends",
             Scene::SweptTwistedWindow => {
@@ -1873,6 +1905,10 @@ impl Scene {
             }
             Scene::DrilledBlock => "a block drilled with five holes in one difference",
             Scene::PrimitiveRuns => "four each of five primitives, each four a union",
+            Scene::BlendedPrimitiveRuns => "four each of six primitives, each four one blend",
+            Scene::BlendedCapsuleFrame => {
+                "a mirrored frame of capsules, two runs in one blend between a ball and a ring"
+            }
             Scene::SpokedBlades => "four blades on spokes, in one union",
             Scene::SpokedRibs => "four thin blades on spokes, in one union",
             Scene::ThinBaked => "a thin extrude answered from a baked grid",
@@ -2195,6 +2231,109 @@ impl Scene {
                     graph.add(Node::Sphere { centre: fieldform_scene::Place::At(at(0.4, 0.15, 0.1)), radius: ParamRef::Literal(0.16 * CAGE_MM) }),
                 ];
                 graph.add(join(BooleanOp::Union, solids.iter().copied().map(Into::into).collect()));
+            }
+            return (doc, graph, Vec::new());
+        }
+
+        // **Runs of primitives in a blend**: a row of four of each shape a blend, and a mirrored
+        // frame of capsules. A graph of their own, as the unioned runs have.
+        if matches!(self, Scene::BlendedPrimitiveRuns | Scene::BlendedCapsuleFrame) {
+            let mut graph = Graph::empty();
+            let at = |x: f64, y: f64, z: f64| {
+                fieldform_scene::Place::At([
+                    ParamRef::Literal(x * CAGE_MM),
+                    ParamRef::Literal(y * CAGE_MM),
+                    ParamRef::Literal(z * CAGE_MM),
+                ])
+            };
+            let mm = |v: f64| ParamRef::Literal(v * CAGE_MM);
+            let fillet = |radius: f64, continuity: Continuity| Fillet {
+                radius: mm(radius),
+                continuity,
+                second: None,
+            };
+            if matches!(self, Scene::BlendedPrimitiveRuns) {
+                let mut rows = Vec::new();
+                for (row, y) in [-0.45, -0.27, -0.09, 0.09, 0.27, 0.45].into_iter().enumerate() {
+                    let mut members = Vec::new();
+                    for k in 0..4 {
+                        // Each member a different size and each one within the fillet's reach of
+                        // the next, so every join in the row is a fillet.
+                        let x = -0.3 + 0.16 * f64::from(k);
+                        let s = 0.05 + 0.012 * f64::from(k);
+                        let ends = fieldform_scene::Ends::between(
+                            at(x - 0.07, y, -0.05 - 0.02 * f64::from(k)),
+                            at(x + 0.07, y, 0.08),
+                        );
+                        let node = match row {
+                            0 => Node::Cylinder { edge: Default::default(), ends, radius: mm(0.6 * s) },
+                            1 => Node::Cone { edge: Default::default(), ends, base_radius: mm(s), top_radius: mm(0.3 * s) },
+                            2 => Node::Capsule { ends, start_radius: mm(s * 0.8), end_radius: mm(s * 0.5) },
+                            3 => Node::Sphere { centre: at(x, y, 0.02 * f64::from(k)), radius: mm(1.4 * s) },
+                            4 => Node::Cuboid {
+                                edge: Default::default(),
+                                centre: at(x, y, 0.0),
+                                size: [mm(s * 2.6), mm(s * 1.2), mm(s * (1.0 + 0.3 * f64::from(k)))],
+                                turn: fieldform_scene::no_turn(),
+                            },
+                            _ => Node::Torus {
+                                centre: at(x, y, 0.0),
+                                major_radius: mm(1.3 * s),
+                                minor_radius: mm(0.3 * s),
+                                turn: fieldform_scene::no_turn(),
+                            },
+                        };
+                        members.push(graph.add(node).into());
+                    }
+                    let continuity = if row % 2 == 0 { Continuity::G1 } else { Continuity::G2 };
+                    rows.push(
+                        graph
+                            .add(Node::Blend { op: BooleanOp::Union, inputs: members, fillet: fillet(0.03, continuity) })
+                            .into(),
+                    );
+                }
+                graph.add(Node::Boolean { op: BooleanOp::Union, inputs: rows });
+            } else {
+                // A ball, five capsules from it, a ring, four more capsules: the chain's two runs
+                // with something of another kind between them, every capsule tapering and none
+                // the same as another.
+                let ball = graph.add(Node::Sphere { centre: at(0.1, 0.0, 0.0), radius: mm(0.09) });
+                let mut inputs: Vec<fieldform_scene::Operand> = vec![ball.into()];
+                let capsule = |graph: &mut Graph, k: usize, from: [f64; 3], to: [f64; 3]| {
+                    let s = 0.03 + 0.004 * k as f64;
+                    graph.add(Node::Capsule {
+                        ends: fieldform_scene::Ends::between(at(from[0], from[1], from[2]), at(to[0], to[1], to[2])),
+                        start_radius: mm(s),
+                        end_radius: mm(0.7 * s),
+                    })
+                };
+                for k in 0..5 {
+                    let angle = -0.9 + 0.45 * k as f64;
+                    let to = [0.1 + 0.55 * angle.cos(), 0.55 * angle.sin(), 0.12 * k as f64 - 0.2];
+                    inputs.push(capsule(&mut graph, k, [0.1, 0.0, 0.0], to).into());
+                }
+                let ring = graph.add(Node::Torus {
+                    centre: at(0.42, 0.0, 0.05),
+                    major_radius: mm(0.16),
+                    minor_radius: mm(0.035),
+                    turn: fieldform_scene::no_turn(),
+                });
+                inputs.push(ring.into());
+                for k in 0..4 {
+                    let z = -0.3 + 0.2 * k as f64;
+                    inputs.push(capsule(&mut graph, 5 + k, [0.42, -0.16, z], [0.42 + 0.1 * k as f64, 0.16, z + 0.15]).into());
+                }
+                let frame = graph.add(Node::Blend { op: BooleanOp::Union, inputs, fillet: fillet(0.025, Continuity::G2) });
+                // Mirrored across x = 0, which the frame stands clear of: joined, so the blend is
+                // read at the point and at its reflection, and each run's table is laid twice.
+                graph.add(Node::Mirror {
+                    input: frame.into(),
+                    frame: fieldform_scene::Frame::At {
+                        origin: [ParamRef::Literal(0.0); 3],
+                        axis: [ParamRef::Literal(1.0), ParamRef::Literal(0.0), ParamRef::Literal(0.0)],
+                    },
+                    join: true,
+                });
             }
             return (doc, graph, Vec::new());
         }
@@ -2639,6 +2778,7 @@ impl Scene {
             | Scene::SymmetricDrafted
             | Scene::TwoSidedBegun
             | Scene::Revolved
+            | Scene::RevolvedSolid
             | Scene::RevolvedWedge) {
             let profile = CurveId::new();
             let h = 0.30 * CAGE_MM;
@@ -2680,13 +2820,15 @@ impl Scene {
                     fieldform_scene::Frame::default(),
                 )
             } else {
-                // A rectangle clear of the axis, revolved into a tube.
+                // A rectangle clear of the axis, revolved into a tube -- or against it, closing
+                // along it, revolved into a solid cylinder.
+                let inner = if matches!(self, Scene::RevolvedSolid) { 0.0 } else { 0.5 * h };
                 (
                     vec![
-                        Point3::new(0.5 * h, 0.0, -h),
+                        Point3::new(inner, 0.0, -h),
                         Point3::new(1.5 * h, 0.0, -h),
                         Point3::new(1.5 * h, 0.0, h),
-                        Point3::new(0.5 * h, 0.0, h),
+                        Point3::new(inner, 0.0, h),
                     ],
                     fieldform_scene::Frame::default(),
                 )
@@ -2800,7 +2942,8 @@ impl Scene {
             let flat = if straight {
                 fieldform_field::Profile::in_plane(&world, into, 1e-3).expect("planar")
             } else {
-                fieldform_field::Profile::about_axis(&world, into)
+                // All the way round unless the scene is the wedge, as the node above says.
+                fieldform_field::Profile::about_axis(&world, into, !matches!(self, Scene::RevolvedWedge))
                     .expect("clear of the axis")
             };
             let spine: Vec<Point3<f64>> = flat
@@ -2921,12 +3064,17 @@ impl Scene {
             return (doc, graph, handed);
         }
 
-        if matches!(self, Scene::LoftedDerived | Scene::ThinLofted | Scene::ThinLoftedOpen) {
+        if matches!(self, Scene::LoftedDerived | Scene::LoftedLeaning | Scene::ThinLofted | Scene::ThinLoftedOpen) {
             let open = matches!(self, Scene::ThinLoftedOpen);
-            // Two rings of one radius, level, a quarter of the cube apart in height and offset
+            // Two rings of one radius, a quarter of the cube apart in height and offset
             // sideways by nearly as much, so the centerline the loft derives is an S setting
-            // off square to each -- and the section is read in the S's own frame.
-            let ring = |centre: Point3<f64>, r: f64| -> Vec<Point3<f64>> {
+            // off square to each -- and the section is read in the S's own frame. The upper one
+            // is turned a little about Y, toward the lower: level, the two lie in parallel
+            // planes, and those are joined by a straight line with each held in its own plane,
+            // which is the one scene here that leaves them level.
+            let turn: f64 = if matches!(self, Scene::LoftedLeaning) { 0.0 } else { 0.15 };
+            let ring = |centre: Point3<f64>, r: f64, turn: f64| -> Vec<Point3<f64>> {
+                let across = |u: f64, v: f64| nalgebra::Vector3::new(u * turn.cos(), v, -u * turn.sin());
                 if open {
                     // Moved down by where a half-ring's points gather, 2r/π, so it is stationed
                     // where the closed ring is; and smaller, since its ends reach further from
@@ -2937,26 +3085,26 @@ impl Scene {
                     return (0..=32)
                         .map(|i| {
                             let a = std::f64::consts::PI * i as f64 / 32.0;
-                            centre + nalgebra::Vector3::new(r * a.cos(), r * a.sin() - lift, 0.0)
+                            centre + across(r * a.cos(), r * a.sin() - lift)
                         })
                         .collect();
                 }
                 (0..64)
                     .map(|i| {
                         let a = std::f64::consts::TAU * i as f64 / 64.0;
-                        centre + nalgebra::Vector3::new(r * a.cos(), r * a.sin(), 0.0)
+                        centre + across(r * a.cos(), r * a.sin())
                     })
                     .collect()
             };
             let (low, high) = (CurveId::new(), CurveId::new());
             doc.curves.insert(
                 low,
-                Curve::polyline(low, "Low", ring(Point3::new(-0.12 * s, 0.0, -0.25 * s), 0.10 * s), !open)
+                Curve::polyline(low, "Low", ring(Point3::new(-0.12 * s, 0.0, -0.25 * s), 0.10 * s, 0.0), !open)
                     .expect("drawn"),
             );
             doc.curves.insert(
                 high,
-                Curve::polyline(high, "High", ring(Point3::new(0.12 * s, 0.0, 0.25 * s), 0.10 * s), !open)
+                Curve::polyline(high, "High", ring(Point3::new(0.12 * s, 0.0, 0.25 * s), 0.10 * s, turn), !open)
                     .expect("drawn"),
             );
             use fieldform_scene::{Outline, WallEnds, WallSide};
@@ -2967,7 +3115,7 @@ impl Scene {
                 ends: WallEnds::Round,
             };
             let sections = match self {
-                Scene::LoftedDerived => vec![
+                Scene::LoftedDerived | Scene::LoftedLeaning => vec![
                     fieldform_scene::Outline::closed(low),
                     fieldform_scene::Outline::closed(high),
                 ],
@@ -2980,6 +3128,11 @@ impl Scene {
                 smooth: fieldform_scene::LoftSmooth::G1,
             });
             let built = loft_of(&doc, &graph, node);
+            assert_eq!(
+                built.lean().is_some(),
+                matches!(self, Scene::LoftedLeaning),
+                "the level rings lean and the turned ones are joined by an S"
+            );
             assert!(
                 built.bend_share() < 0.5,
                 "the S bends to {:.2} of its fold, which is not the gentle case this scene is for",
@@ -4948,6 +5101,8 @@ impl Scene {
             | Scene::BlendedTaperedSpokedPipes
             | Scene::DrilledBlock
             | Scene::PrimitiveRuns
+            | Scene::BlendedPrimitiveRuns
+            | Scene::BlendedCapsuleFrame
             | Scene::SpokedBlades
             | Scene::SpokedRibs
             // Each returned its twin's document before anything here was built.
@@ -5024,6 +5179,7 @@ impl Scene {
             | Scene::RimmedSweep
             | Scene::ChamferRimmedTaper
             | Scene::Revolved
+            | Scene::RevolvedSolid
             | Scene::ThinExtruded
             | Scene::ThinLeaning
             | Scene::ThinTube
@@ -5043,6 +5199,7 @@ impl Scene {
             | Scene::Lofted
             | Scene::LoftedG0
             | Scene::LoftedDerived
+            | Scene::LoftedLeaning
             | Scene::ThinLofted
             | Scene::ThinLoftedOpen
             | Scene::Hollow

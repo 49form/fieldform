@@ -40,6 +40,16 @@ pub struct SectionCut {
     /// Keeps the other half: the same plane facing the other way, which is not a rotation.
     #[serde(default)]
     pub flipped: bool,
+    /// Shows the field across the plane where it would have cut solid: bands of the field's own
+    /// reading, the part's inside one colour and the space about it another.
+    ///
+    /// **The section's own, and not the view's** (the owner, 2026-11-28: the box belongs in the
+    /// section's block, where the section is switched and placed, and not in a menu beside it). A
+    /// look like the cut itself, so it is saved and undone with it, and two sections of one part
+    /// can differ: one cutting the part open, one reading the field through a wall. Left out of
+    /// the file while it is off, so a section that never showed the field is written as it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub field: bool,
 }
 
 impl SectionCut {

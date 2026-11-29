@@ -1,0 +1,31 @@
+# Organic and fractal > Nautilus shell: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/organic-and-fractal/nautilus-shell.ffc" --exit
+#
+# A round tube wound on a logarithmic spiral, wider each turn, ending in a flat cut
+# at the opening: `size` overall, `growth` per turn, `tube` as a share of where the
+# turns would touch, `turns` shown. The two candidate turns either side are picked
+# from the nearest point on the spiral, so the pick never jumps. Safe by measurement:
+# the tube's rate peaks at 1.129 over the extremes and a grid of combinations, and the
+# divisor is 1.4. Out-of-range inputs are held inside the range by derived numbers.
+
+param name=size value=70
+param name=growth value=3
+param name=tube value=0.85
+param name=turns value=3
+number name=spread expr="clamp(growth, 1.5, 6)"
+number name=girth expr="clamp(tube, 0.1, 0.95) * (spread - 1) / (spread + 1)"
+number name=lean expr="sqrt(1 - girth^2)"
+number name=slope expr="girth / lean"
+number name=log_g expr="log(spread)"
+number name=whorl expr="size / ((1 + girth) * (1 + 1 / sqrt(spread)))"
+number name=gap expr="whorl * lean / sqrt(spread)"
+number name=seam expr="gap / (2 * sqrt(spread))"
+number name=core expr="whorl * (1 + girth) * spread^(-clamp(turns, 1, 8))"
+number name=sweep expr="1.4"
+number name=span_x expr="2 * whorl * (1 + girth) + 4"
+number name=span_y expr="2 * whorl * (1 + girth) * spread^(-0.2) + 4"
+number name=span_z expr="2 * whorl * girth + 4"
+expression text="min(max(min(sqrt((sqrt(x*x + y*y) - whorl * spread^(atan2(y, x) / 360 + floor(log(max(sqrt(x*x + y*y) + slope * abs(z), 0.000001) / whorl) / log_g - atan2(y, x) / 360)))^2 + z*z) - girth * whorl * spread^(atan2(y, x) / 360 + floor(log(max(sqrt(x*x + y*y) + slope * abs(z), 0.000001) / whorl) / log_g - atan2(y, x) / 360)), sqrt((sqrt(x*x + y*y) - spread * whorl * spread^(atan2(y, x) / 360 + floor(log(max(sqrt(x*x + y*y) + slope * abs(z), 0.000001) / whorl) / log_g - atan2(y, x) / 360)))^2 + z*z) - girth * spread * whorl * spread^(atan2(y, x) / 360 + floor(log(max(sqrt(x*x + y*y) + slope * abs(z), 0.000001) / whorl) / log_g - atan2(y, x) / 360))), sweep * (abs(z) * lean - girth * sqrt(x*x + y*y)), min(max(-x - seam, min(max(sqrt(x*x + y*y) - spread * gap * spread^(atan2(y, x) / 360), y), sqrt(x*x + y*y) - gap * spread^(atan2(y, x) / 360))), max(x - seam, sqrt(x*x + y*y) - gap * spread^(mod(atan2(y, x), 360) / 360)))), sweep * max((abs(z) * lean - girth * sqrt(x*x + y*y)), sqrt(x*x + y*y + z*z) - core))" size=span_x,span_y,span_z divisor=sweep claim=bound 'Nautilus'
+saveextension name="Nautilus shell" group="Organic and fractal" -replace

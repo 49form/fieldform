@@ -472,6 +472,17 @@ fn skip_ahead(origin: vec3<f32>, dir: vec3<f32>, start: f32, far: f32, epsilon: 
 // running close to something, and asking again at once is a reading wasted most of the time.
 const RELAX_REST: u32 = 3u;
 
+// How many times a ray that finds itself inside an outline, once it reads outlines, steps back
+// out: see where `backs` is counted in `march_ray`. The first step is by what it read, which is
+// no further than the surface is; each one after is by where its last two readings say the
+// reading comes to nought, which lands on a flat wall at once however slanted the ray.
+const EXACT_BACKS: u32 = 8u;
+
+// The most one such step is of the reading it was taken from. A wall met at a slant is further
+// back along the ray than it is deep, by one over the cosine; eight is a ray seven degrees off
+// the wall, and past that the steps that are left close the rest.
+const EXACT_BACK_MOST: f32 = 8.0;
+
 // How much of the reported distance to actually travel.
 //
 // The field never overestimates — that is the contract every source in fieldform holds to, and
@@ -873,6 +884,53 @@ struct Marched {
     t_normal: f32,
     here: f32,
     owner: u32,
+    // The ray came to rest on a section's field plane with nothing before it: `t` is the plane
+    // and `here` the field's reading there. Never a hit as well.
+    planar: bool,
+}
+
+// Where a ray first comes to a section plane that shows the field (`Camera.eye.w`), between
+// `enter` and `leave` along it: `x` the distance, negative for none, and `y` which way the ray
+// crosses -- negative from the side the section cuts away, where nothing stands before the plane.
+//
+// A plane is shown only where every other section keeps it, so two sections that make a corner
+// cutaway show the field on the corner's two faces and not across the piece cut out. The nearest
+// such crossing is the one a ray stops at.
+fn field_plane_ahead(origin: vec3<f32>, dir: vec3<f32>, enter: f32, leave: f32) -> vec2<f32> {
+    var found = vec2<f32>(-1.0, 0.0);
+    let showing = u32(camera.eye.w);
+    if showing == 0u {
+        return found;
+    }
+    for (var i = 0u; i < 8u; i++) {
+        let plane = camera.sections[i];
+        if dot(plane.xyz, plane.xyz) < 0.5 {
+            break;
+        }
+        let toward = dot(plane.xyz, dir);
+        if ((showing >> i) & 1u) == 0u || abs(toward) < 1e-9 {
+            continue;
+        }
+        let at = (plane.w - dot(plane.xyz, origin)) / toward;
+        if at < enter || at > leave || (found.x >= 0.0 && at >= found.x) {
+            continue;
+        }
+        let p = origin + dir * at;
+        var kept = true;
+        for (var j = 0u; j < 8u; j++) {
+            let other = camera.sections[j];
+            if dot(other.xyz, other.xyz) < 0.5 {
+                break;
+            }
+            if j != i && dot(p, other.xyz) - other.w > 0.0 {
+                kept = false;
+            }
+        }
+        if kept {
+            found = vec2<f32>(at, toward);
+        }
+    }
+    return found;
 }
 
 // **The one march loop**, for the primary ray and for a reflected one (backlog item 54; the
@@ -887,7 +945,19 @@ struct Marched {
 // primary ray, a few thresholds off the surface for a reflected one -- and `far` where it gives
 // up. The tile mask, `exact_reads` and `seam_scale` are the thread's own and are read here as
 // the loop always read them; a reflected ray marches with whatever its primary ray left.
-fn march_ray(origin: vec3<f32>, dir: vec3<f32>, start: f32, far: f32, epsilon: f32, budget: u32) -> Marched {
+//
+// `plane_at` is a section's field plane, when the caller found one ahead and put `far` there:
+// a ray that reaches it with nothing before it comes to rest on it, and its one reading there is
+// the field's own, read whole as a hit's is. Negative for none, which is every reflected ray.
+fn march_ray(
+    origin: vec3<f32>,
+    dir: vec3<f32>,
+    start: f32,
+    far: f32,
+    epsilon: f32,
+    budget: u32,
+    plane_at: f32,
+) -> Marched {
     var t = start;
     var hit = false;
     // See `RELAX_REST`. `reach` is the step that brought the ray here when it was a long one,
@@ -932,6 +1002,30 @@ fn march_ray(origin: vec3<f32>, dir: vec3<f32>, start: f32, far: f32, epsilon: f
     var here = 0.0;
     var owned = 0xffffffffu;
     var step = 0u;
+    // How many times the ray has backed out of an outline its bake let it into: `EXACT_BACKS`.
+    var backs = 0u;
+    // Resting on a section's field plane: a landing like a hit's, read by the same reading, so
+    // showing the field costs the compiled entry point no copy of the composition. A ray that
+    // starts on the plane, as one from the side the section cuts away does, rests there at once.
+    //
+    // **The tile's mask is put down before that reading.** A hit's reading may keep it: the mask
+    // rules out the bodies no ray of this tile can reach, and the body a ray reached is not one
+    // of them. A plane's reading is of the field wherever the plane happens to lie, and out there
+    // the nearest body is as often one off to the side that no ray of this tile comes to: read
+    // under the mask the plane answers the distance to the kept bodies only, and in a tile that
+    // keeps none it answers no distance at all -- 3.4e38 across the plane between six balls in a
+    // row, which is the test that holds this. Nothing marches after a landing, so nothing is
+    // lost by putting the mask down here.
+    var planar = plane_at >= 0.0 && t >= plane_at;
+    if planar {
+        t = plane_at;
+        landed = true;
+        tile_live = false;
+        if HAS_OUTLINES && camera.jitter.z > 0.5 {
+            exact_reads = true;
+            whole_reads = true;
+        }
+    }
     // A turn of the loop is one reading: a step, or a look or a landing, of which there is at
     // most one look a step and one landing a ray.
     for (var turn = 0u; turn < 2u * budget + 2u; turn = turn + 1u) {
@@ -949,7 +1043,10 @@ fn march_ray(origin: vec3<f32>, dir: vec3<f32>, start: f32, far: f32, epsilon: f
             } else {
                 step = step + 1u;
                 if t > far && !(SETTLES && settling) {
-                    break;
+                    if plane_at < 0.0 {
+                        break;
+                    }
+                    planar = true;
                 }
                 // **A long step is vouched before anything hops from where it landed.** The hop below
                 // used to run first and, finding the landing cell clear, carry the ray on with `reach`
@@ -974,7 +1071,7 @@ fn march_ray(origin: vec3<f32>, dir: vec3<f32>, start: f32, far: f32, epsilon: f
                     let known = cell_clearance(origin + dir * t, epsilon);
                     may_hop = (known + before) * STEP_SAFETY >= reach;
                 }
-                if may_hop {
+                if may_hop && !planar {
                     // The grid first: across the cells it knows to be empty there is nothing to read.
                     let hopped = skip_ahead(origin, dir, t, far, epsilon);
                     if hopped > t {
@@ -984,7 +1081,23 @@ fn march_ray(origin: vec3<f32>, dir: vec3<f32>, start: f32, far: f32, epsilon: f
                     }
                     t = hopped;
                     if t > far {
-                        break;
+                        if plane_at < 0.0 {
+                            break;
+                        }
+                        planar = true;
+                    }
+                }
+                if planar {
+                    // Nothing stood before the plane: a plain step's own ball reached it, or the
+                    // grid's empty cells did. The reading below is taken on it, from the outline
+                    // where the frame finishes on outlines, so the plane's nought is the surface
+                    // the bodies beside it are drawn with.
+                    t = plane_at;
+                    landed = true;
+                    tile_live = false;
+                    if HAS_OUTLINES && camera.jitter.z > 0.5 {
+                        exact_reads = true;
+                        whole_reads = true;
                     }
                 }
             }
@@ -1087,6 +1200,41 @@ fn march_ray(origin: vec3<f32>, dir: vec3<f32>, start: f32, far: f32, epsilon: f
             came_by = plain;
             continue;
         }
+        // **Inside, by the outline's own reading: back out by what it read.** A bake is read a
+        // margin short so that a body's surface stands proud and no ray oversteps it. Under a
+        // subtraction that margin is on the wrong side: the cut body's bake reads short, so the
+        // hollow it leaves reads *long*, and a ray crossing the hollow is not stopped until it
+        // is a margin deep in the wall. Its first candidate is there, and reading the outline
+        // from there settled it there -- every wall of a hollowed fuselage 0.30 mm deep on a
+        // bake 0.31 mm short and 1.25 mm on one 1.25 short, seen from inside, with the exact
+        // finish or without. So a ray that reads outlines and reads itself inside steps back by
+        // that reading, which is no further than the surface is, until it is out; then it
+        // marches on plainly and lands as a ray from outside does. From outside nothing changes:
+        // there the bake is proud and the outline's reading is never negative.
+        //
+        // **From the second step back it goes by the slope of the last two readings.** A wall met
+        // at a slant is further back along the ray than the reading is deep, and stepping by the
+        // reading alone left a ray at a shallow angle a fifth of the way in after eight steps.
+        // `came_by` is left negative for it, the way just come being backward: every other
+        // reader of `came_by` takes nought or less as "not known", which is what it is to them.
+        if HAS_OUTLINES && exact_reads && d < -epsilon && backs < EXACT_BACKS {
+            var back = -d;
+            if backs > 0u && came_by < 0.0 {
+                // How much the reading rose for each millimetre the last step went back.
+                let rise = (d - came_from) / -came_by;
+                if rise > 0.0 {
+                    back = clamp(-d / rise, -d, EXACT_BACK_MOST * -d);
+                }
+            }
+            backs = backs + 1u;
+            came_from = d;
+            came_by = -back;
+            t = max(t - back, start);
+            refused_at = -1.0;
+            reach = 0.0;
+            rest = RELAX_REST;
+            continue;
+        }
         if d < 0.0 && refused_at >= 0.0 {
             // **The ray has gone through what it refused.** A candidate is refused when the
             // value comes back up behind it, and the ray steps past; a negative reading
@@ -1133,7 +1281,12 @@ fn march_ray(origin: vec3<f32>, dir: vec3<f32>, start: f32, far: f32, epsilon: f
             continue;
         }
         came_from = d;
-        if relax > 1.0 && rest == 0u {
+        // **A long step is never taken across a field plane.** A long step is vouched by the
+        // reading where it lands, and one that lands past the plane is stopped at the plane
+        // instead and never vouched: whatever stood in its tail would be drawn over by the plane.
+        // The plain step needs no vouching, being inside the ball this reading cleared.
+        let crosses = plane_at >= 0.0 && t + max(d * relax, epsilon) >= plane_at;
+        if relax > 1.0 && rest == 0u && !crosses {
             reach = max(d * relax, epsilon);
             before = d;
             came_by = reach;
@@ -1149,7 +1302,7 @@ fn march_ray(origin: vec3<f32>, dir: vec3<f32>, start: f32, far: f32, epsilon: f
     if t_normal < 0.0 {
         t_normal = t;
     }
-    return Marched(hit, !hit && t <= far, t, t_normal, here, owned);
+    return Marched(hit, !hit && !planar && t <= far, t, t_normal, here, owned, planar);
 }
 
 // What the primary ray found, for whichever entry point asked.
@@ -1221,6 +1374,9 @@ fn trace_primary(gid: vec3<u32>) -> Primary {
     // them exactly. `max(.., 0)` keeps an eye inside the sphere where it is.
     var t = 0.0;
     var hit = false;
+    // Where the ray leaves the scene's sphere, which is as far as a field plane is drawn: the
+    // plane is shown as the disc the sphere cuts from it.
+    var leave = far;
     if camera.scene.w > 0.0 {
         let oc = origin - camera.scene.xyz;
         let b = dot(oc, dir);
@@ -1233,13 +1389,34 @@ fn trace_primary(gid: vec3<u32>) -> Primary {
             return Primary(true, false, index);
         }
         t = max(-b - sqrt(disc), 0.0);
+        leave = min(far, -b + sqrt(disc));
+    }
+
+    // A section that shows the field, if the ray comes to one: the march stops there. From the
+    // side the section cuts away there is nothing to march through first, so the ray starts on it.
+    let plane = field_plane_ahead(origin, dir, t, leave);
+    var stop = far;
+    if plane.x >= 0.0 {
+        stop = plane.x;
+        if plane.y < 0.0 {
+            t = plane.x;
+        }
     }
 
     // The loop itself, shared with a reflected ray: see `march_ray`.
-    let marched = march_ray(origin, dir, t, far, epsilon, budget);
+    let marched = march_ray(origin, dir, t, stop, epsilon, budget, plane.x);
     hit = marched.hit;
     t = marched.t;
     let t_normal = marched.t_normal;
+
+    if marched.planar {
+        // The field's reading where the normal would go, and an owner no body has: the lighting
+        // pass paints it, and every dispatch that reads a normal passes it over.
+        owners[index] = FIELD_PLANE;
+        output[index] = vec4<f32>(marched.here, 0.0, 0.0, t);
+        tile_live = false;
+        return Primary(true, true, index);
+    }
 
     if !hit {
         output[index] = vec4<f32>(0.0, 0.0, 0.0, -1.0);
@@ -1328,7 +1505,7 @@ fn hit_normals(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pixel = vec2<u32>(gid.x, row);
     let index = row * width + gid.x;
     let found = output[index];
-    if found.w < 0.0 {
+    if found.w < 0.0 || owners[index] == FIELD_PLANE {
         return;
     }
     let t = found.w;
@@ -1390,7 +1567,7 @@ fn reflect_march(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pixel = vec2<u32>(gid.x, row);
     let index = row * width + gid.x;
     let found = output[index];
-    if found.w < 0.0 {
+    if found.w < 0.0 || owners[index] == FIELD_PLANE {
         reflections[index] = vec4<f32>(0.0, 0.0, 0.0, -3.0);
         return;
     }
@@ -1409,7 +1586,7 @@ fn reflect_march(@builtin(global_invocation_id) gid: vec3<u32>) {
             far = min(far, max(-b + sqrt(disc), 0.0));
         }
     }
-    let marched = march_ray(origin, dir, 0.0, far, camera.lens.w, u32(camera.reflect.x));
+    let marched = march_ray(origin, dir, 0.0, far, camera.lens.w, u32(camera.reflect.x), -1.0);
     if !marched.hit {
         reflections[index] = vec4<f32>(0.0, 0.0, 0.0, select(-1.0, -2.0, marched.exhausted));
         return;
@@ -1564,7 +1741,7 @@ fn occlude(
     }
     let index = at.y * width + at.x;
     let found = output[index];
-    if found.w < 0.0 {
+    if found.w < 0.0 || owners[index] == FIELD_PLANE {
         return;
     }
     if !measuring && fillable(at, found, measured) {

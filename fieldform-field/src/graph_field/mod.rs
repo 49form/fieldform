@@ -55,7 +55,7 @@ pub use lipschitz::{
     value_scale_with,
 };
 pub use loft_sweep::{
-    LoftParts, LoftWall, loft_built, loft_section_inside, loft_parts, loft_stretch, sweep_axes, sweep_frame, sweep_law,
+    LoftParts, LoftWall, loft_built, loft_refusal, loft_section_inside, loft_parts, loft_stretch, sweep_axes, sweep_frame, sweep_law,
     sweep_cap_tube, sweep_lands_on_its_section, sweep_lean, sweep_leaning_rate, sweep_offset,
     sweep_reach, sweep_reads_true, sweep_stretch, sweep_tube,
     wall_bakes_under,
@@ -73,7 +73,7 @@ pub use resolve::{
 };
 pub use sections::{
     ExtrudeSection, block_wall, extrude_section, outline_miters, outline_wall, outline_wall_baked,
-    revolve_wedge, sweep_lean_degrees, sweep_outline_section,
+    revolve_is_whole, revolve_wedge, sweep_lean_degrees, sweep_outline_section,
 };
 pub(crate) use resolve::resolve_point;
 use blend::{blend, blend_divisor, pattern_join_divisor, smooth_min_interval, tapered};

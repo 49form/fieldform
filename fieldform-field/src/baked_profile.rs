@@ -96,11 +96,17 @@ const BLOCK: usize = 8;
 /// threshold, a margin outside the outline at most, and the interpolant is at most a margin off
 /// either way -- and its look-ahead and settle stay about as close. Listed to twice that, a block's
 /// list answers every one of them exactly: a point whose nearest listed segment is within this of
-/// it can have no nearer unlisted one, since everything unlisted is further than this from the
-/// whole block. Beyond it the baked reading stands, a bound where nothing is drawn. The shader
+/// it can have no nearer unlisted one, since everything unlisted is either further than this from
+/// the whole block or further from the block than any point of it is from the outline (see
+/// `index_segments`). Beyond it the baked reading stands, a bound where nothing is drawn. The shader
 /// is handed the reach this makes, per bake, rather than a copy of the number, and `cpu_march`
 /// pins the line that reads it.
 pub const LIST_REACH: f64 = 4.0;
+
+/// How many segments a list may hold where the outline passes, in the mean, before the lists
+/// are laid on a finer grid. Sixteen is a few more than a block of the settled bake lists on a
+/// smooth wall, so a settled bake keeps a block to a list and only a coarser one divides.
+const LIST_LENGTH: f64 = 16.0;
 
 /// No fine data for this block; read the coarse level instead.
 const NO_BLOCK: u32 = u32::MAX;
@@ -125,12 +131,16 @@ pub struct BakedProfile {
     fine: Vec<f32>,
     margin: f64,
     coarse_margin: f64,
-    /// For every block cell, where its segment list starts in `seglist` and how long it is,
-    /// interleaved: the outline's segments within [`LIST_REACH`] margins of the block, by which an
-    /// exact read inside the block walks a few segments rather than the whole outline. Empty for
-    /// a bake of anything that is not an outline, such as a wall's folded distance.
+    /// For every list cell, where its segment list starts in `seglist` and how long it is,
+    /// interleaved: the outline's segments that can be nearest to a point of the cell, by which
+    /// an exact read inside it walks a few segments rather than the whole outline. Empty for a
+    /// bake of anything that is not an outline, such as a wall's folded distance.
     segs: Vec<u32>,
     seglist: Vec<u32>,
+    /// Fine cells along the edge of one list cell: a block's [`BLOCK`], or a half, a quarter or
+    /// an eighth of it where a block is too wide for its lists to be short. See
+    /// [`Self::index_segments`].
+    list_cells: usize,
     /// How far from its block a segment is listed: [`LIST_REACH`] margins, and as far again as
     /// the bake is read off its outline -- a drafted wall or a fillet asks for contours
     /// millimetres away, and an exact read has to reach them. The shader reads to the same
@@ -139,7 +149,24 @@ pub struct BakedProfile {
     list_reach: f64,
     /// Whether the outline turns anticlockwise, which is what the exact read's sign is taken from.
     ccw: bool,
+    /// Where each block's crease weights start in `crease`, or [`NO_BLOCK`] for a block the
+    /// grid can be trusted across. Empty for a bake of anything that is not an outline.
+    crease_page: Vec<u32>,
+    /// `(BLOCK + 1)²` weights per marked block, laid out as `fine` is: how far the grid is to be
+    /// mistrusted at each sample, nought to one. See [`Self::mark_creases`].
+    crease: Vec<f32>,
 }
+
+/// How large a second difference of the samples marks a crease, in cells: a turn of the
+/// distance's gradient by about a fifth of a radian within two cells.
+///
+/// **Above a section's own joints and below anything a picture shows as an edge.** A profile is
+/// a polyline, and the distance turns at every joint by the joint's own angle: four degrees at
+/// the coarsest rung, 0.07, which must stay smooth -- reading those exactly is what bands a
+/// curved wall, a facet a joint. An edge somebody drew, or the ridge between two walls, turns it
+/// by a radian or more. A wall curved more tightly than ten cells' radius is marked too, which is
+/// right: there the grid is too coarse to carry the curve, and the outline is the better reading.
+const CREASE: f64 = 0.1;
 
 /// What can answer from a grid: a profile, and a wall.
 ///
@@ -226,8 +253,13 @@ pub struct ShaderBake<'a> {
     /// `(block + 1)²` signed samples per stored block, row by row within it and the blocks end
     /// to end, in millimetres before their margin.
     pub fine: &'a [f32],
-    /// Per block cell, (start, count) into `seglist`; see `BakedProfile::index_segments`.
+    /// Per list cell, (start, count) into `seglist`, row by row over a grid `list_cells` fine
+    /// cells to a side; see `BakedProfile::index_segments`.
     pub segs: &'a [u32],
+    /// Fine cells along the edge of one list cell: `block`, or a half, a quarter or an eighth of
+    /// it. The grid of lists is `blocks_wide · block / list_cells` across and as many up as the
+    /// blocks give.
+    pub list_cells: usize,
     /// The segment lists `segs` points into, end to end: each entry is the index `i` of the
     /// outline segment from point `i` to point `i + 1`, wrapping at the end. Empty for a bake
     /// of something that is not an outline.
@@ -239,6 +271,13 @@ pub struct ShaderBake<'a> {
     /// Whether the outline turns anticlockwise, which is what the exact read's sign is taken
     /// from.
     pub ccw: bool,
+    /// One entry per block, row by row: where its crease weights start in `crease`, or
+    /// `u32::MAX` for a block with none, whose weight is nought throughout. Empty for a bake
+    /// with no creases marked.
+    pub crease_page: &'a [u32],
+    /// `(block + 1)²` weights per marked block, row by row within it and the blocks end to end:
+    /// nought where the grid's reading is to be believed, one where the outline's is.
+    pub crease: &'a [f32],
 }
 
 /// The distance from the segment `a`-`b` to the box `lo`-`hi`: nought where they meet, and
@@ -383,13 +422,178 @@ impl BakedProfile {
     /// count to store contours nothing asks for. Zero for anything that only wants the
     /// boundary. `examples/draft_limits.rs` measures the cliff, the cure and what it costs.
     pub fn new(profile: &Profile, cells: usize, reads: (f64, f64)) -> Self {
+        Self::landing(profile, cells, reads, reads)
+    }
+
+    /// [`Self::new`], for a bake whose band is wider than anything lands in it.
+    ///
+    /// `reads` is how far off the outline the *grid* is read, and `lands` how far off it a ray
+    /// can come to rest: the contours a surface can lie on, which is what the field itself reads
+    /// ([`crate::profile_reads_out_to`]). They are one range for the field. A bake made for the
+    /// display has a wider band, because the occlusion samples the field out to a radius of its
+    /// own along every normal ([`crate::reads_widened`]) -- and no ray lands out there. The exact
+    /// read is for where a ray lands, so its lists are made to `lands`: made to `reads`, a
+    /// reflected ray crossing the open space about a part walked a list at every step of it, and
+    /// a still of a chrome aerofoil took 1.0 s on the card where to `lands` it takes 0.7, the
+    /// same picture (`fieldform-gpu/examples/drafted_knife.rs`).
+    pub fn landing(profile: &Profile, cells: usize, reads: (f64, f64), lands: (f64, f64)) -> Self {
         let mut baked = Self::of(profile.bounds(), |q| profile.walk(q), cells, reads);
-        baked.index_segments(profile.points(), reads);
+        baked.index_segments(profile.points(), lands);
+        baked.mark_creases();
         baked
     }
 
-    /// Lists, for each stored block, the outline's segments within [`LIST_REACH`] margins of it.
-    fn index_segments(&mut self, points: &[Point2<f64>], reads: (f64, f64)) {
+    /// Marks where the grid cannot be believed about the *direction* of the distance: within a
+    /// few samples of a crease in it.
+    ///
+    /// **A grid of samples holds a value across a crease and not a gradient.** The distance to an
+    /// outline turns sharply along the ridges between its walls -- the bisector inside a corner,
+    /// the middle of a thin section -- and a cell a ridge passes through is interpolated between
+    /// samples from both sides, so its gradient there is a mixture of two walls' and belongs to
+    /// neither. A surface's normal is that gradient. So a drafted aerofoil, whose trailing edge
+    /// is where its two walls' inner contours meet on such a ridge, was shaded along that edge by
+    /// a normal that was no wall's: a dark strip on chrome, two cells of the grid wide and nine
+    /// times that along the chord (`fieldform-gpu/examples/drafted_knife.rs`).
+    ///
+    /// The samples themselves say where: across a crease their second difference is the turn of
+    /// the gradient times the cell, where on a smooth stretch it is the curvature times the cell
+    /// squared. Every sample whose second difference along a row or a column exceeds [`CREASE`]
+    /// cells is a crease's, and the weight is one within a sample of it, a half at two and nought
+    /// from three. A reader mixes the outline's own reading in by that weight
+    /// ([`Self::crease_weight`]), so the mixture is continuous, and where the weight is changing
+    /// the two readings already agree: the grid is only wrong in the cells a crease crosses, and
+    /// those are a sample from a marked one.
+    ///
+    /// Read off the stored samples and nothing else, so it costs the bake no walk: a pass over
+    /// the blocks, and a splat a marked sample.
+    fn mark_creases(&mut self) {
+        if self.segs.is_empty() {
+            return;
+        }
+        let stride = BLOCK + 1;
+        let per_block = stride * stride;
+        let limit = (CREASE * self.cell) as f32;
+        let mut marked: Vec<(usize, usize)> = Vec::new();
+        for (k, start) in self.page.iter().enumerate() {
+            if *start == NO_BLOCK {
+                continue;
+            }
+            let (bi, bj) = (k % self.blocks_wide, k / self.blocks_wide);
+            let at = |i: usize, j: usize| self.fine[*start as usize + j * stride + i];
+            for j in 0..=BLOCK {
+                for i in 0..=BLOCK {
+                    let across = i > 0 && i < BLOCK && (at(i - 1, j) - 2.0 * at(i, j) + at(i + 1, j)).abs() > limit;
+                    let up = j > 0 && j < BLOCK && (at(i, j - 1) - 2.0 * at(i, j) + at(i, j + 1)).abs() > limit;
+                    if across || up {
+                        marked.push((bi * BLOCK + i, bj * BLOCK + j));
+                    }
+                }
+            }
+        }
+        if marked.is_empty() {
+            return;
+        }
+        let mut page = vec![NO_BLOCK; self.page.len()];
+        let mut crease: Vec<f32> = Vec::new();
+        let (wide, high) = (self.wide as i64, self.high as i64);
+        for (gi, gj) in marked {
+            for dj in -2i64..=2 {
+                for di in -2i64..=2 {
+                    let (i, j) = (gi as i64 + di, gj as i64 + dj);
+                    if i < 0 || j < 0 || i >= wide || j >= high {
+                        continue;
+                    }
+                    let weight = if di.abs().max(dj.abs()) <= 1 { 1.0 } else { 0.5 };
+                    let (i, j) = (i as usize, j as usize);
+                    // A sample on a block's edge is its neighbour's too, and both must say the same.
+                    let blocks_i = [Some(i / BLOCK), (i % BLOCK == 0 && i > 0).then(|| i / BLOCK - 1)];
+                    let blocks_j = [Some(j / BLOCK), (j % BLOCK == 0 && j > 0).then(|| j / BLOCK - 1)];
+                    for bj in blocks_j.into_iter().flatten() {
+                        for bi in blocks_i.into_iter().flatten() {
+                            if bi >= self.blocks_wide || bj >= self.blocks_high {
+                                continue;
+                            }
+                            let k = bj * self.blocks_wide + bi;
+                            if self.page[k] == NO_BLOCK {
+                                continue;
+                            }
+                            if page[k] == NO_BLOCK {
+                                page[k] = crease.len() as u32;
+                                crease.resize(crease.len() + per_block, 0.0);
+                            }
+                            let slot = &mut crease[page[k] as usize + (j - bj * BLOCK) * stride + (i - bi * BLOCK)];
+                            *slot = slot.max(weight);
+                        }
+                    }
+                }
+            }
+        }
+        self.crease_page = page;
+        self.crease = crease;
+    }
+
+    /// How far the grid is to be mistrusted about the distance's direction at `q`: nought where
+    /// its reading stands, one where the outline's own does, and between them near a crease's
+    /// edge. Bilinear over the weights [`Self::mark_creases`] left, as the shader reads them.
+    pub fn crease_weight(&self, q: Point2<f64>) -> f64 {
+        if self.crease_page.is_empty() {
+            return 0.0;
+        }
+        let x = (q.x - self.lo.x) / self.cell;
+        let y = (q.y - self.lo.y) / self.cell;
+        if x < 0.0 || y < 0.0 || x >= (self.wide - 1) as f64 || y >= (self.high - 1) as f64 {
+            return 0.0;
+        }
+        let bi = ((x / BLOCK as f64).floor() as usize).min(self.blocks_wide - 1);
+        let bj = ((y / BLOCK as f64).floor() as usize).min(self.blocks_high - 1);
+        let start = self.crease_page[bj * self.blocks_wide + bi];
+        if start == NO_BLOCK {
+            return 0.0;
+        }
+        let (lx, ly) = (x - (bi * BLOCK) as f64, y - (bj * BLOCK) as f64);
+        let (i, j) = ((lx.floor() as usize).min(BLOCK - 1), (ly.floor() as usize).min(BLOCK - 1));
+        let stride = BLOCK + 1;
+        let base = start as usize + j * stride + i;
+        let read = |k: usize| f64::from(self.crease[k]);
+        let (fx, fy) = (lx - i as f64, ly - j as f64);
+        let top = read(base) * (1.0 - fx) + read(base + 1) * fx;
+        let bottom = read(base + stride) * (1.0 - fx) + read(base + stride + 1) * fx;
+        top * (1.0 - fy) + bottom * fy
+    }
+
+    /// How many blocks carry crease weights, against how many are stored.
+    pub fn creased_blocks(&self) -> (usize, usize) {
+        (self.crease_page.iter().filter(|p| **p != NO_BLOCK).count(), self.stored_blocks().0)
+    }
+
+    /// Lists, for each cell of a grid over the stored blocks, the outline's segments that can be
+    /// the nearest to a point of the cell lying within the reach of the outline.
+    ///
+    /// **Not every segment within the reach of the cell, which is what this listed at first.**
+    /// The reach runs as far as a ray can land off the outline, and a fillet reads tens of
+    /// millimetres off: on an aerofoil 250 mm long under a 25 mm fillet a block listed 161 of the
+    /// outline's 278 segments where its walls are, every exact read walked them all, and a still
+    /// that finishes on the outline took 3.5 s on the card where the same still from the grid
+    /// took 0.3 (`fieldform-gpu/examples/drafted_knife.rs`). So the sharp picture arrived seconds
+    /// after the view stopped, and what was looked at meanwhile was the grid's.
+    ///
+    /// A segment further from the cell than any point of the cell can be from the outline is
+    /// never the nearest to a point of it, and is left out; the read's answer is the same number,
+    /// since the nearest segment to a point within the reach is still listed and anything listed
+    /// is no nearer than the nearest. How far a point of the cell can be from the outline is
+    /// bounded twice: by the cell's corners, whose distances the fine level already holds
+    /// exactly, plus a diagonal; and by the furthest corner from whichever listed segment keeps
+    /// all four nearest. That took the same lists to 12.
+    ///
+    /// **And the cells are as fine as the outline needs, not as coarse as the bake is.** A list's
+    /// length is how many segments lie within about a cell of the cell, so a list on a grid made
+    /// for a picture in flight -- four times the settled tolerance, a block 37 mm wide on that
+    /// aerofoil -- was 102 segments again, and finishing a moving frame on the outline cost three
+    /// times the frame. The lists are therefore laid on a grid of their own: a block to a cell
+    /// where that keeps a list on the outline to [`LIST_LENGTH`] segments, and otherwise a half,
+    /// a quarter or an eighth of one. A list cell's corners are fine samples either way, so the
+    /// bound is the same arithmetic.
+    fn index_segments(&mut self, points: &[Point2<f64>], lands: (f64, f64)) {
         let n = points.len();
         if n < 3 {
             return;
@@ -399,58 +603,145 @@ impl BakedProfile {
             a.x * b.y - b.x * a.y
         }).sum();
         self.ccw = area > 0.0;
-        let reach = LIST_REACH * self.margin + reads.0.abs().max(reads.1.abs());
+        let reach = LIST_REACH * self.margin + lands.0.abs().max(lands.1.abs());
         self.list_reach = reach;
-        let side = BLOCK as f64 * self.cell;
-        // Each segment against the few blocks its own box, widened by the reach, covers -- not
-        // every stored block against every segment, which cost the lens's bake sixty times itself
-        // (3.2 to 195 ms at Full, `knife_scale`): a segment is about a cell long and the reach a
-        // few cells, so this is a handful of box tests a segment, in the same order as before.
-        let mut lists: Vec<Vec<u32>> = vec![Vec::new(); self.page.len()];
-        let (wide, high) = (self.blocks_wide as i64, self.blocks_high as i64);
-        let block_of = |v: f64, origin: f64| ((v - origin) / side).floor() as i64;
+        let mut per = BLOCK;
+        loop {
+            let (segs, seglist, on_the_outline) = self.lists_at(points, reach, per);
+            if on_the_outline <= LIST_LENGTH || per == 1 {
+                self.segs = segs;
+                self.seglist = seglist;
+                self.list_cells = per;
+                return;
+            }
+            per /= 2;
+        }
+    }
+
+    /// The lists on a grid of cells `per` fine cells to a side, as `segs` and `seglist` hold
+    /// them, and how long a list is where the outline passes, in the mean.
+    fn lists_at(&self, points: &[Point2<f64>], reach: f64, per: usize) -> (Vec<u32>, Vec<u32>, f64) {
+        let n = points.len();
+        let side = per as f64 * self.cell;
+        let stride = BLOCK + 1;
+        let to_block = BLOCK / per;
+        let (lists_wide, lists_high) = (self.blocks_wide * to_block, self.blocks_high * to_block);
+        let (wide, high) = (lists_wide as i64, lists_high as i64);
+        let corner_of = |k: usize| {
+            Point2::new(self.lo.x + (k % lists_wide) as f64 * side, self.lo.y + (k / lists_wide) as f64 * side)
+        };
+        // How far a segment may stand from each cell and still be listed: the reach, or how far
+        // any point of the cell can be from the outline, whichever is less -- and nothing, for a
+        // cell of a block that stores no samples. A point is no further from the outline than a
+        // corner of its cell is, plus the way to that corner; the corners' own distances are fine
+        // samples, kept as `f32`, which the hair added covers.
+        let diagonal = side * std::f64::consts::SQRT_2;
+        let mut nearest = vec![f64::INFINITY; lists_wide * lists_high];
+        let mut limits: Vec<f64> = (0..lists_wide * lists_high)
+            .map(|k| {
+                let (ci, cj) = (k % lists_wide, k / lists_wide);
+                let start = self.page[(cj / to_block) * self.blocks_wide + ci / to_block];
+                if start == NO_BLOCK {
+                    return -1.0;
+                }
+                let (i, j) = ((ci % to_block) * per, (cj % to_block) * per);
+                let at = |i: usize, j: usize| f64::from(self.fine[start as usize + j * stride + i]).abs();
+                let least = at(i, j).min(at(i + per, j)).min(at(i, j + per)).min(at(i + per, j + per));
+                nearest[k] = least;
+                reach.min(least * (1.0 + 1e-6) + diagonal + 1e-6)
+            })
+            .collect();
+        // Each segment against the cells its own box, widened by the reach, covers -- not every
+        // cell against every segment, which cost the lens's bake sixty times itself (3.2 to
+        // 195 ms at Full, `knife_scale`) -- and against most of those only box to box, which is a
+        // few comparisons where the distance to the segment itself is a search.
+        let mut lists: Vec<Vec<(u32, f64)>> = vec![Vec::new(); lists_wide * lists_high];
+        let cell_of = |v: f64, origin: f64| ((v - origin) / side).floor() as i64;
         for i in 0..n {
             let (a, b) = (points[i], points[(i + 1) % n]);
             if (b - a).norm_squared() == 0.0 {
                 continue;
             }
-            let (bi0, bi1) = (block_of(a.x.min(b.x) - reach, self.lo.x).max(0), block_of(a.x.max(b.x) + reach, self.lo.x).min(wide - 1));
-            let (bj0, bj1) = (block_of(a.y.min(b.y) - reach, self.lo.y).max(0), block_of(a.y.max(b.y) + reach, self.lo.y).min(high - 1));
-            for bj in bj0..=bj1 {
-                for bi in bi0..=bi1 {
-                    let k = (bj * wide + bi) as usize;
-                    if self.page[k] == NO_BLOCK {
+            let (alo, ahi) = (Point2::new(a.x.min(b.x), a.y.min(b.y)), Point2::new(a.x.max(b.x), a.y.max(b.y)));
+            let (ci0, ci1) = (cell_of(alo.x - reach, self.lo.x).max(0), cell_of(ahi.x + reach, self.lo.x).min(wide - 1));
+            let (cj0, cj1) = (cell_of(alo.y - reach, self.lo.y).max(0), cell_of(ahi.y + reach, self.lo.y).min(high - 1));
+            for cj in cj0..=cj1 {
+                for ci in ci0..=ci1 {
+                    let k = (cj * wide + ci) as usize;
+                    if limits[k] < 0.0 {
                         continue;
                     }
-                    let lo = Point2::new(self.lo.x + bi as f64 * side, self.lo.y + bj as f64 * side);
+                    let lo = corner_of(k);
                     let hi = Point2::new(lo.x + side, lo.y + side);
-                    if segment_box_distance(a, b, lo, hi) <= reach {
-                        lists[k].push(i as u32);
+                    let dx = (lo.x - ahi.x).max(alo.x - hi.x).max(0.0);
+                    let dy = (lo.y - ahi.y).max(alo.y - hi.y).max(0.0);
+                    if dx.hypot(dy) > limits[k] {
+                        continue;
+                    }
+                    let away = segment_box_distance(a, b, lo, hi);
+                    if away <= limits[k] {
+                        lists[k].push((i as u32, away));
                     }
                 }
             }
         }
-        let mut segs = vec![0u32; 2 * self.page.len()];
+        // And then by the listed segment that keeps the whole cell nearest: no point of the cell
+        // is further from the outline than the cell's furthest corner is from that one segment,
+        // the distance to a segment being greatest at a corner of a box.
+        let to_segment = |p: Point2<f64>, i: usize| {
+            let (a, b) = (points[i], points[(i + 1) % n]);
+            let ab = b - a;
+            let t = ((p - a).dot(&ab) / ab.norm_squared()).clamp(0.0, 1.0);
+            (p - (a + ab * t)).norm()
+        };
+        let (mut on_the_outline, mut cells_on_it) = (0usize, 0usize);
+        for (k, list) in lists.iter_mut().enumerate() {
+            if list.is_empty() {
+                continue;
+            }
+            let lo = corner_of(k);
+            let corners = [lo, Point2::new(lo.x + side, lo.y), Point2::new(lo.x + side, lo.y + side), Point2::new(lo.x, lo.y + side)];
+            let held = list
+                .iter()
+                .map(|(i, _)| corners.iter().map(|c| to_segment(*c, *i as usize)).fold(0.0f64, f64::max))
+                .fold(f64::INFINITY, f64::min);
+            limits[k] = limits[k].min(held * (1.0 + 1e-9) + 1e-9);
+            list.retain(|(_, away)| *away <= limits[k]);
+            if nearest[k] <= side {
+                on_the_outline += list.len();
+                cells_on_it += 1;
+            }
+        }
+        let mut segs = vec![0u32; 2 * lists.len()];
         let mut seglist: Vec<u32> = Vec::new();
         for (k, list) in lists.iter().enumerate() {
             segs[2 * k] = seglist.len() as u32;
             segs[2 * k + 1] = list.len() as u32;
-            seglist.extend_from_slice(list);
+            seglist.extend(list.iter().map(|(i, _)| *i));
         }
-        self.segs = segs;
-        self.seglist = seglist;
+        (segs, seglist, on_the_outline as f64 / cells_on_it.max(1) as f64)
     }
 
-    /// The segment lists, for a test that holds them to the outline.
-    pub fn listed_for_block(&self, bi: usize, bj: usize) -> &[u32] {
-        let k = bj * self.blocks_wide + bi;
+    /// The segments one list cell lists, for a test that holds the lists to the outline.
+    pub fn listed_in(&self, ci: usize, cj: usize) -> &[u32] {
+        let k = cj * self.lists().0 + ci;
         let (start, count) = (self.segs[2 * k] as usize, self.segs[2 * k + 1] as usize);
         &self.seglist[start..start + count]
     }
 
-    /// The block grid, as (blocks wide, blocks high, the block's side in mm, the grid's corner).
-    pub fn blocks(&self) -> (usize, usize, f64, Point2<f64>) {
-        (self.blocks_wide, self.blocks_high, BLOCK as f64 * self.cell, self.lo)
+    /// The grid the lists are laid on, as (cells wide, cells high, a cell's side in mm, the
+    /// grid's corner). Nothing wide for a bake that lists nothing.
+    pub fn lists(&self) -> (usize, usize, f64, Point2<f64>) {
+        if self.segs.is_empty() {
+            return (0, 0, self.list_cells as f64 * self.cell, self.lo);
+        }
+        let to_block = BLOCK / self.list_cells;
+        (self.blocks_wide * to_block, self.blocks_high * to_block, self.list_cells as f64 * self.cell, self.lo)
+    }
+
+    /// Whether the block `(bi, bj)` stores fine samples.
+    pub fn stores(&self, bi: usize, bj: usize) -> bool {
+        self.page[bj * self.blocks_wide + bi] != NO_BLOCK
     }
 
     /// The same grid over any exact distance in a plane, of which a profile's is the first and
@@ -503,9 +794,10 @@ impl BakedProfile {
         if x < 0.0 || y < 0.0 || x >= (self.wide - 1) as f64 || y >= (self.high - 1) as f64 {
             return None;
         }
-        let bi = ((x / BLOCK as f64).floor() as usize).min(self.blocks_wide - 1);
-        let bj = ((y / BLOCK as f64).floor() as usize).min(self.blocks_high - 1);
-        let k = bj * self.blocks_wide + bi;
+        let (lists_wide, lists_high, _, _) = self.lists();
+        let ci = ((x / self.list_cells as f64).floor() as usize).min(lists_wide - 1);
+        let cj = ((y / self.list_cells as f64).floor() as usize).min(lists_high - 1);
+        let k = cj * lists_wide + ci;
         let (first, count) = (self.segs[2 * k] as usize, self.segs[2 * k + 1] as usize);
         let next = |i: usize| if i + 1 == n { 0 } else { i + 1 };
         let mut best = (f64::INFINITY, 0usize, 0.0f64);
@@ -583,9 +875,12 @@ impl BakedProfile {
             page: &self.page,
             fine: &self.fine,
             segs: &self.segs,
+            list_cells: self.list_cells,
             seglist: &self.seglist,
             list_reach: self.list_reach,
             ccw: self.ccw,
+            crease_page: &self.crease_page,
+            crease: &self.crease,
         }
     }
 
@@ -828,8 +1123,11 @@ impl Plan {
             fine,
             segs: Vec::new(),
             seglist: Vec::new(),
+            list_cells: BLOCK,
             list_reach: 0.0,
             ccw: true,
+            crease_page: Vec::new(),
+            crease: Vec::new(),
             margin: self.margin,
             coarse_margin: self.coarse_margin,
         }
@@ -872,15 +1170,9 @@ mod tests {
         assert!(short > 0.01, "the grid alone should be short somewhere, and was short by at most {short}");
     }
 
-    /// **Every segment within reach of a block is in that block's list, and the lists are short**
-    /// (backlog item 115). The lens of the owner's wing, with its three sharp corners, at the bake
-    /// Full gives it: for every stored block, every segment of the outline within `LIST_REACH`
-    /// margins of the block's box is listed -- checked against a brute-force distance from each
-    /// segment to the box -- and no block lists more than a few dozen, which is what makes the
-    /// exact read cheap. The outline's turn is read as anticlockwise, which is how it was drawn.
-    #[test]
-    fn every_segment_within_reach_of_a_block_is_in_its_list() {
-        let lens = Profile::new(vec![
+    /// The lens of the owner's wing, with its three sharp corners, drawn anticlockwise.
+    fn lens() -> Profile {
+        Profile::new(vec![
             Point2::new(-20.0, 0.0),
             Point2::new(0.0, -4.35),
             Point2::new(20.0, 0.0),
@@ -888,45 +1180,232 @@ mod tests {
             Point2::new(0.0, 12.3),
             Point2::new(-10.0, 5.0),
         ])
-        .unwrap();
+        .unwrap()
+    }
+
+    /// An aerofoil of `n` segments, 250 mm long: blunt at one end and drawn to a thin wedge at
+    /// the other, its walls smooth between.
+    fn aerofoil(n: usize) -> Profile {
+        Profile::new(
+            (0..n)
+                .map(|i| {
+                    let a = i as f64 / n as f64 * std::f64::consts::TAU;
+                    let taper = 0.5 * (1.0 + a.cos());
+                    Point2::new(125.0 * a.cos(), 15.0 * a.sin() * (0.15 + 0.85 * taper))
+                })
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    /// **The nearest segment to any point within reach of the outline is in its cell's list, and
+    /// the lists are short** (backlog item 115). The lens at the bake Full gives it: over a
+    /// lattice of points in every cell of a stored block, the segment a walk of the whole outline
+    /// finds nearest is listed wherever it is within the reach, which is all the exact read asks
+    /// of a list -- and no cell lists more than a handful, which is what makes that read cheap.
+    /// The outline's turn is read as anticlockwise, which is how it was drawn.
+    #[test]
+    fn the_nearest_segment_to_a_point_within_reach_is_in_its_cells_list() {
+        let lens = lens();
         let baked = BakedProfile::new(&lens, 1765, (0.0, 3.0));
         assert!(baked.ccw, "drawn anticlockwise");
-        let (wide, high, side, lo) = baked.blocks();
+        let (stored, longest) = nearest_is_listed(&baked, lens.points());
+        assert!(stored > 100, "{stored} cells in stored blocks");
+        assert!(longest <= 6, "the longest list is {longest} segments of six");
+    }
+
+    /// **A reach of tens of millimetres does not make the lists long** -- the fault this listing
+    /// had. A fillet reads a section far off its outline, the reach follows it, and a list of
+    /// everything within the reach of a block was most of the outline: on an aerofoil of 240
+    /// segments read 90 mm off, 133 a block where the walls are. Listed by what can be nearest it
+    /// is 8.5, and still every point's nearest segment.
+    #[test]
+    fn a_long_reach_does_not_make_the_lists_long() {
+        let n = 240;
+        let profile = aerofoil(n);
+        let reads = (-90.0, 90.0);
+        let cells = bake_cells(250.0, 1.6, reads).expect("bakes");
+        let baked = BakedProfile::new(&profile, cells, reads);
+        assert!(baked.list_reach > 90.0, "the reach follows what is read: {}", baked.list_reach);
+        nearest_is_listed(&baked, profile.points());
+        let (mean, was, on_walls) = lists_on_the_walls(&baked, &profile);
+        assert!(on_walls > 100, "{on_walls} cells on the walls");
+        assert!(was > 100.0, "the premise: within the reach of a cell on a wall lie {was:.0} segments of {n}");
+        assert!(mean < 16.0, "a cell on a wall lists {mean:.0} segments of {n}, where the reach holds {was:.0}");
+    }
+
+    /// **A coarse bake's lists are as short as a fine one's.** A list is as long as the segments
+    /// within about a cell of its cell, so on the grid a picture in flight is drawn from -- four
+    /// times the settled tolerance -- a list a block was most of a wall again, and the exact read
+    /// cost a moving frame three times itself. The lists take a grid of their own, finer than the
+    /// blocks where the blocks are wide: the same aerofoil at four times the tolerance lists
+    /// what the settled one does, where a block to a list would hold several times that.
+    #[test]
+    fn a_coarse_bakes_lists_are_as_short_as_a_fine_ones() {
+        let n = 240;
+        let profile = aerofoil(n);
+        let reads = (-30.0, 30.0);
+        let settled = BakedProfile::new(&profile, bake_cells(250.0, 1.6, reads).expect("bakes"), reads);
+        let in_flight = BakedProfile::new(&profile, bake_cells(250.0, 12.8, reads).expect("bakes"), reads);
+        assert_eq!(settled.list_cells, BLOCK, "a settled bake keeps a block to a list");
+        assert!(in_flight.list_cells < BLOCK, "a coarse one divides its blocks: {}", in_flight.list_cells);
+        nearest_is_listed(&in_flight, profile.points());
+        let (fine, _, _) = lists_on_the_walls(&settled, &profile);
+        let (coarse, _, on_walls) = lists_on_the_walls(&in_flight, &profile);
+        assert!(on_walls > 20, "{on_walls} cells on the walls");
+        // The control: the same bake with a block to a list, which is what it was.
+        let (_, _, a_block) = in_flight.lists_at(profile.points(), in_flight.list_reach, BLOCK);
+        assert!(a_block > 40.0, "the premise: a block of the coarse bake lists {a_block:.0} segments on the outline");
+        assert!(coarse < 2.0 * fine + 4.0, "the coarse bake lists {coarse:.0} a cell on a wall and the settled one {fine:.0}");
+    }
+
+    /// **The lists reach as far as a ray lands and no further.** A bake made for the display is
+    /// read 60 mm and more off its outline by the occlusion, and nothing lands out there: listed
+    /// to that, every step of a reflected ray through the open space about a part walked a list.
+    /// Made to where a ray lands, a cell beyond it lists nothing, and within it every point's
+    /// nearest segment is still listed.
+    #[test]
+    fn the_lists_reach_as_far_as_a_ray_lands_and_no_further() {
+        let profile = aerofoil(240);
+        let (reads, lands) = ((-90.0, 90.0), (-8.0, 0.0));
+        let cells = bake_cells(250.0, 1.6, reads).expect("bakes");
+        let display = BakedProfile::landing(&profile, cells, reads, lands);
+        let field = BakedProfile::new(&profile, cells, reads);
+        assert!((display.list_reach - (8.0 + LIST_REACH * display.margin())).abs() < 1e-9);
+        assert_eq!(display.stored_blocks(), field.stored_blocks(), "the band is the display's either way");
+        nearest_is_listed(&display, profile.points());
+        let (wide, high, side, lo) = display.lists();
+        let (mut beyond, mut listing) = (0, 0);
+        for cj in 0..high {
+            for ci in 0..wide {
+                let centre = Point2::new(lo.x + (ci as f64 + 0.5) * side, lo.y + (cj as f64 + 0.5) * side);
+                if profile.walk(centre).abs() > display.list_reach + side {
+                    beyond += 1;
+                    listing += usize::from(!display.listed_in(ci, cj).is_empty());
+                }
+            }
+        }
+        assert!(beyond > 1000, "{beyond} cells beyond the reach");
+        assert_eq!(listing, 0, "of {beyond} cells beyond where a ray lands, {listing} list segments");
+        assert!(display.seglist.len() * 4 < field.seglist.len(), "{} entries against {}", display.seglist.len(), field.seglist.len());
+    }
+
+    /// **A crease in the distance is marked, and a smooth wall is not.** The lens's three corners
+    /// each send a ridge inward along their bisector, where the grid's gradient is a mixture of
+    /// two walls'; those are marked whole. Its straight walls, and an ellipse's curved one with a
+    /// joint every degree and a half, are not: the grid's gradient is right there, and reading a
+    /// polyline's own facets instead is what bands a curved wall.
+    #[test]
+    fn a_crease_in_the_distance_is_marked_and_a_smooth_wall_is_not() {
+        let lens = lens();
+        let baked = BakedProfile::new(&lens, 1765, (-3.0, 3.0));
+        let (creased, stored) = baked.creased_blocks();
+        assert!(creased > 0 && creased < stored, "{creased} of {stored} blocks carry a crease");
+        // Along the bisector in from the corner at (-20, 0), between the walls to (0, -4.35)
+        // and (-10, 5): equally far from both, which is where the ridge is.
+        let toward = |p: (f64, f64)| (Point2::new(p.0, p.1) - Point2::new(-20.0, 0.0)).normalize();
+        let bisector = (toward((0.0, -4.35)) + toward((-10.0, 5.0))).normalize();
+        for along in [0.5, 1.0, 2.0, 4.0] {
+            let q = Point2::new(-20.0, 0.0) + bisector * along;
+            assert!(lens.walk(q) < 0.0, "the premise: {q:?} is inside");
+            assert_eq!(baked.crease_weight(q), 1.0, "on the ridge {along} mm in from the corner");
+        }
+        // The middle of each straight wall, on it and a millimetre either side.
         let points = lens.points();
+        for i in 0..points.len() {
+            let (a, b) = (points[i], points[(i + 1) % points.len()]);
+            let normal = nalgebra::Vector2::new((b - a).y, -(b - a).x).normalize();
+            for off in [-1.0, 0.0, 1.0] {
+                let q = a + (b - a) * 0.5 + normal * off;
+                assert_eq!(baked.crease_weight(q), 0.0, "the middle of wall {i}, {off} mm off it");
+            }
+        }
+        // A curved wall, a joint every degree and a half: nothing on it is a crease.
+        let ring = Profile::new(
+            (0..240)
+                .map(|i| {
+                    let a = i as f64 / 240.0 * std::f64::consts::TAU;
+                    Point2::new(20.0 * a.cos(), 13.0 * a.sin())
+                })
+                .collect(),
+        )
+        .unwrap();
+        let reads = (-1.0, 1.0);
+        let baked = BakedProfile::new(&ring, bake_cells(40.0, 0.8, reads).expect("bakes"), reads);
+        for i in 0..997 {
+            let a = i as f64 * 0.0063;
+            for off in [-0.5, 0.0, 0.5] {
+                let q = Point2::new((20.0 + off) * a.cos(), (13.0 + off) * a.sin());
+                assert_eq!(baked.crease_weight(q), 0.0, "the ellipse's wall at {q:?}");
+            }
+        }
+    }
+
+    /// How long a list is where the walls are -- the cells a ray lands in -- and how many
+    /// segments lie within the reach of such a cell, which is what a list was: the means, and
+    /// over how many cells.
+    fn lists_on_the_walls(baked: &BakedProfile, profile: &Profile) -> (f64, f64, usize) {
+        let points = profile.points();
         let n = points.len();
-        let reach = LIST_REACH * baked.margin();
-        let mut stored = 0;
-        let mut longest = 0;
-        for bj in 0..high {
-            for bi in 0..wide {
-                if baked.page[bj * wide + bi] == NO_BLOCK {
-                    assert!(baked.listed_for_block(bi, bj).is_empty());
+        let (wide, high, side, lo) = baked.lists();
+        let (mut on_walls, mut listed, mut in_reach) = (0usize, 0usize, 0usize);
+        for cj in 0..high {
+            for ci in 0..wide {
+                let clo = Point2::new(lo.x + ci as f64 * side, lo.y + cj as f64 * side);
+                let chi = Point2::new(clo.x + side, clo.y + side);
+                let centre = Point2::new(clo.x + 0.5 * side, clo.y + 0.5 * side);
+                if !baked.listed_in(ci, cj).is_empty() && profile.walk(centre).abs() <= side {
+                    on_walls += 1;
+                    listed += baked.listed_in(ci, cj).len();
+                    in_reach += (0..n)
+                        .filter(|i| segment_box_distance(points[*i], points[(*i + 1) % n], clo, chi) <= baked.list_reach)
+                        .count();
+                }
+            }
+        }
+        (listed as f64 / on_walls.max(1) as f64, in_reach as f64 / on_walls.max(1) as f64, on_walls)
+    }
+
+    /// Over a lattice of points in every list cell of a stored block: the segment nearest each,
+    /// by a walk of the whole outline, is in the cell's list wherever it is within the bake's
+    /// reach. Returns how many such cells there are and the longest list.
+    fn nearest_is_listed(baked: &BakedProfile, points: &[Point2<f64>]) -> (usize, usize) {
+        let (wide, high, side, lo) = baked.lists();
+        let per_block = BLOCK / baked.list_cells;
+        let n = points.len();
+        let (mut stored, mut longest) = (0, 0);
+        for cj in 0..high {
+            for ci in 0..wide {
+                let listed = baked.listed_in(ci, cj);
+                if !baked.stores(ci / per_block, cj / per_block) {
+                    assert!(listed.is_empty());
                     continue;
                 }
                 stored += 1;
-                let listed = baked.listed_for_block(bi, bj);
                 longest = longest.max(listed.len());
-                let blo = Point2::new(lo.x + bi as f64 * side, lo.y + bj as f64 * side);
-                let bhi = Point2::new(blo.x + side, blo.y + side);
-                for i in 0..n {
-                    let (a, b) = (points[i], points[(i + 1) % n]);
-                    // Brute force: the least distance from the box to the segment over a fine
-                    // sampling of both, which can only overstate the true distance.
-                    let mut least = f64::INFINITY;
-                    for s in 0..=64 {
-                        let q = a + (b - a) * (s as f64 / 64.0);
-                        let dx = (blo.x - q.x).max(0.0).max(q.x - bhi.x);
-                        let dy = (blo.y - q.y).max(0.0).max(q.y - bhi.y);
-                        least = least.min((dx * dx + dy * dy).sqrt());
-                    }
-                    if least <= reach {
-                        assert!(listed.contains(&(i as u32)), "block ({bi}, {bj}) misses segment {i} at {least:.3} mm");
+                for s in 0..=6 {
+                    for t in 0..=6 {
+                        let q = Point2::new(lo.x + (ci as f64 + s as f64 / 6.0) * side, lo.y + (cj as f64 + t as f64 / 6.0) * side);
+                        let to = |i: usize| {
+                            let (a, b) = (points[i], points[(i + 1) % n]);
+                            let ab = b - a;
+                            let along = ((q - a).dot(&ab) / ab.norm_squared()).clamp(0.0, 1.0);
+                            (q - (a + ab * along)).norm()
+                        };
+                        let nearest = (0..n).map(to).fold(f64::INFINITY, f64::min);
+                        if nearest > baked.list_reach {
+                            continue;
+                        }
+                        let found = listed.iter().map(|i| to(*i as usize)).fold(f64::INFINITY, f64::min);
+                        assert!(
+                            found <= nearest + 1e-9,
+                            "cell ({ci}, {cj}) at {q:?}: the nearest segment is {nearest:.4} mm off and the nearest listed {found:.4}",
+                        );
                     }
                 }
             }
         }
-        assert!(stored > 100, "{stored} blocks stored");
-        assert!(longest <= 48, "the longest list is {longest} segments");
+        (stored, longest)
     }
 
     fn square(half: f64) -> Profile {

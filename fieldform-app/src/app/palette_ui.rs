@@ -47,7 +47,18 @@ impl App {
         if let Some(only) = &state.only {
             hits.retain(|h| only.contains(&h.command.id));
         }
-        state.highlight = state.highlight.min(hits.len().saturating_sub(1));
+        // The library's entries, after the commands, as *Group › Name* (backlog item 168). Not
+        // in a palette narrowed to a list of commands, which is the marking menu's More….
+        let extension_hits = if state.only.is_some() {
+            Vec::new()
+        } else {
+            palette::ranked_extensions(
+                &state.query,
+                crate::extensions::rows::palette_entries(self.extensions.library.as_ref()),
+            )
+        };
+        let total = hits.len() + extension_hits.len();
+        state.highlight = state.highlight.min(total.saturating_sub(1));
         let screen = ctx.content_rect();
         let width = 560.0_f32.min(screen.width() - 32.0);
         let at = egui::pos2(screen.center().x - width / 2.0, screen.top() + screen.height() * 0.18);
@@ -84,8 +95,8 @@ impl App {
                             i.key_pressed(egui::Key::Escape),
                         )
                     });
-                    if down && !hits.is_empty() {
-                        state.highlight = (state.highlight + 1).min(hits.len() - 1);
+                    if down && total > 0 {
+                        state.highlight = (state.highlight + 1).min(total - 1);
                     }
                     if up {
                         state.highlight = state.highlight.saturating_sub(1);
@@ -128,7 +139,24 @@ impl App {
                             run = Some(c);
                         }
                     }
-                    if hits.is_empty() && !console_line {
+                    for (j, (label, line)) in extension_hits.iter().enumerate() {
+                        let i = hits.len() + j;
+                        if i < first || i >= first + ROWS {
+                            continue;
+                        }
+                        let highlighted = i == state.highlight && !console_line;
+                        let row = ui.add(
+                            egui::Button::selectable(
+                                highlighted,
+                                (egui::RichText::new(label.as_str()), egui::RichText::new("  Extensions").weak().small()),
+                            )
+                            .shortcut_text(egui::RichText::new(line.as_str()).weak()),
+                        );
+                        if row.clicked() {
+                            passthrough = Some(line.clone());
+                        }
+                    }
+                    if total == 0 && !console_line {
                         ui.label(egui::RichText::new("No command matches").weak());
                     }
                     // Enter in a single-line field gives its focus up, so the key is read here.
@@ -139,6 +167,8 @@ impl App {
                             && hit.available.is_ok()
                         {
                             run = Some(hit.command);
+                        } else if let Some((_, line)) = state.highlight.checked_sub(hits.len()).and_then(|j| extension_hits.get(j)) {
+                            passthrough = Some(line.clone());
                         }
                     }
                     if escape {

@@ -232,6 +232,14 @@ impl TracedView {
         // frame's half-texel line is a faint one rather than none.
         look.line_width = fieldform_gpu::Paint::SCREEN_WIDTH * shrink;
         let accumulated = if still { self.accumulated } else { 0 };
+        if !still {
+            // A draft finishes on the outline while that fits its budget (`DraftFinish`), on a
+            // rung that asks, and never under the switch that holds a still to its bake.
+            camera.exact_finish = self.draft_finish.exact
+                && self.draft_rung == 0
+                && view.exact_finish
+                && std::env::var_os("FIELDFORM_BAKE_FINISH").is_none();
+        }
         if still {
             offscreen::still_frame(&mut camera, &look, &snapshot, accumulated);
             // **And not drawn until the pipelines it asks for are made, off this thread.** The

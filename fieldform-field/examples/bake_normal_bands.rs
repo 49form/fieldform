@@ -104,7 +104,7 @@ fn main() {
     let bake_with = |reads: (f64, f64), what: &str| {
         let world = fieldform_field::profile_loop(&doc, id, None).expect("a loop").points;
         let profile =
-            fieldform_field::Profile::about_axis(&world, |p| p).expect("a section about z");
+            fieldform_field::Profile::about_axis(&world, |p| p, true).expect("a section about z");
         let (lo, hi) = profile.bounds();
         let started = std::time::Instant::now();
         let cells = fieldform_field::bake_cells((hi - lo).max(), tolerance, reads).expect("bakes");

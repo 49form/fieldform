@@ -170,7 +170,7 @@ pub struct Wall {
     thickness: f64,
     side: WallSide,
     /// The wall's own distance on a grid, when one has been asked for. See [`Wall::baked`].
-    baked: Option<crate::BakedProfile>,
+    baked: Option<Box<crate::BakedProfile>>,
 }
 
 impl Wall {
@@ -420,20 +420,20 @@ impl Wall {
     /// baked profile does.
     pub(crate) fn baked(mut self, cells: usize, reads: (f64, f64)) -> Self {
         let grid = crate::BakedProfile::of(self.bounds(), |q| self.walk(q), cells, reads);
-        self.baked = Some(grid);
+        self.baked = Some(Box::new(grid));
         self
     }
 
     /// The same wall, answering from a grid somebody else already built for it. For a cache,
     /// which keys a grid by [`fingerprint`](Self::fingerprint) and by how it was laid out.
     pub(crate) fn with_bake(mut self, bake: crate::BakedProfile) -> Self {
-        self.baked = Some(bake);
+        self.baked = Some(Box::new(bake));
         self
     }
 
     /// The grid, for a caller that has to hand it to a shader.
     pub fn bake(&self) -> Option<&crate::BakedProfile> {
-        self.baked.as_ref()
+        self.baked.as_deref()
     }
 
     /// Whether this wall answers from a grid.

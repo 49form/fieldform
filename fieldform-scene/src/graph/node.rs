@@ -495,6 +495,12 @@ pub enum Node {
     /// (`fieldform_field::derived_centerline`), so there is no second description of where the
     /// sections are to drift.
     ///
+    /// **Sections that all lie in parallel planes are joined by a straight line, and each is held
+    /// in its own plane along it** (`fieldform_field::Lean`, 2026-11-28): a wing's root and its
+    /// swept tip loft as a straight wing whose ends are those two sections, with no centerline
+    /// named or with a straight one. Nothing is stored for it either; it is read off the sections
+    /// and the path each time, as the centerline is.
+    ///
     /// `sections` are listed in the order the solid passes through them, and each must station
     /// after the last along the centerline or the block is refused naming the two that crossed.
     /// Closed outlines only in V1; a wall as a section is refused by name.

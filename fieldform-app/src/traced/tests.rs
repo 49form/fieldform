@@ -398,6 +398,45 @@
         assert_eq!(next_rung(0, 9, 5.0), (0, 10));
     }
 
+    /// **Finishing on the outline is the rung above the top**: given up before a pixel is, earned
+    /// back by the run of cheap frames a larger picture waits for, and after three misses left
+    /// off -- so a document whose bake draft is cheap and whose outline draft is over the budget
+    /// settles on the bake rather than swapping the two every few frames.
+    #[test]
+    fn a_draft_finishes_on_the_outline_while_that_fits_and_gives_it_up_before_a_pixel() {
+        let on = DraftFinish::default();
+        assert!(on.exact, "a new shader starts on the outline, as it starts at the top rung");
+        let off = |refused| DraftFinish { exact: false, refused };
+        // A miss on the outline gives the outline up and keeps the size.
+        assert_eq!(next_draft(0, on, 3, 80.0), (0, off(1), 0));
+        // A miss from the bake is the ladder's own: down a rung, the finish as it was.
+        assert_eq!(next_draft(0, off(1), 0, 80.0), (1, off(1), 0));
+        // Inside the budget on the outline, nothing changes; between the thresholds the run restarts.
+        assert_eq!(next_draft(0, on, 2, 30.0), (0, on, 0));
+        assert_eq!(next_draft(0, on, 2, 5.0), (0, on, 3));
+        // Below the top a run of cheap frames climbs the ladder, not onto the outline.
+        let mut state = (1, off(1), 0);
+        for _ in 0..DRAFT_CLIMB_STREAK {
+            state = next_draft(state.0, state.1, state.2, 5.0);
+        }
+        assert_eq!(state, (0, off(1), 0));
+        // At the top, the same run from the bake earns the outline back.
+        for _ in 0..DRAFT_CLIMB_STREAK - 1 {
+            state = next_draft(state.0, state.1, state.2, 5.0);
+            assert!(!state.1.exact);
+        }
+        state = next_draft(state.0, state.1, state.2, 5.0);
+        assert_eq!(state, (0, DraftFinish { exact: true, refused: 1 }, 0));
+        // And after the third miss it is not tried again, however cheap the bake's drafts are.
+        let mut state = (0, DraftFinish { exact: true, refused: EXACT_DRAFT_TRIES - 1 }, 0);
+        state = next_draft(state.0, state.1, state.2, 80.0);
+        assert_eq!(state.1, off(EXACT_DRAFT_TRIES));
+        for _ in 0..4 * DRAFT_CLIMB_STREAK {
+            state = next_draft(state.0, state.1, state.2, 5.0);
+            assert_eq!((state.0, state.1), (0, off(EXACT_DRAFT_TRIES)));
+        }
+    }
+
     /// The tiers are what the plan's table says, and the bottom rung exists.
     #[test]
     fn the_ladder_runs_from_the_drag_size_down_to_a_rung_under_the_z840() {
@@ -711,6 +750,7 @@
             occlusion: true,
             reflections: true,
             exact_finish: false,
+            section_field: None,
             environment: EnvironmentChoice::Studio,
             paints: Vec::new(),
             max_pixels: 0,
@@ -799,6 +839,7 @@
             occlusion: _,
             reflections: _,
             exact_finish: _,
+            section_field: _,
             environment: _,
             paints: _,
             max_pixels: _,
@@ -823,6 +864,21 @@
             ("the material", finish(0.65), finish(0.3)),
             ("occlusion", base(), View { occlusion: false, ..base() }),
             ("reflections", base(), View { reflections: false, ..base() }),
+            (
+                "the field shown on a section",
+                cut(x, 0.0),
+                View { section_field: Some(SectionField { planes: 1, step: 5.0 }), ..cut(x, 0.0) },
+            ),
+            (
+                "which section shows the field",
+                View { section_field: Some(SectionField { planes: 1, step: 5.0 }), ..cut(x, 0.0) },
+                View { section_field: Some(SectionField { planes: 2, step: 5.0 }), ..cut(x, 0.0) },
+            ),
+            (
+                "how far apart a field's bands are",
+                View { section_field: Some(SectionField { planes: 1, step: 5.0 }), ..cut(x, 0.0) },
+                View { section_field: Some(SectionField { planes: 1, step: 2.0 }), ..cut(x, 0.0) },
+            ),
             ("the environment", base(), View { environment: EnvironmentChoice::Zebra, ..base() }),
             ("a draft read", base(), pulled(1.0)),
             ("the draft angle", pulled(1.0), pulled(2.0)),
@@ -1343,6 +1399,7 @@
         let learned = |source: &str| LearnedCosts {
             source: source_identity(source),
             draft_rung: DRAFT_LADDER.len() - 1,
+            draft_finish: DraftFinish { exact: false, refused: 1 },
             draft_fast_streak: 2,
             draft_ms_per_pixel: Some(55.0 / (240.0 * 240.0)),
             draft_ms_per_row: Some((240, 240, 0.9)),

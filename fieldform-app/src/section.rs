@@ -42,6 +42,8 @@ pub(crate) struct Section {
     /// facing the other way — so spending 180 degrees of the frame on it would fight the
     /// manipulator for one control. Same reasoning as `Node::Plane`.
     pub(crate) flipped: bool,
+    /// Whether its plane shows the field rather than a solid cut: the record's own `field`.
+    pub(crate) field: bool,
 }
 
 impl Section {

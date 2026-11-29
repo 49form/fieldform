@@ -30,6 +30,8 @@ pub type V3 = Vector3<f32>;
 pub(crate) const TILE: u32 = 8;
 pub(crate) const STEP_SAFETY: f32 = 0.9;
 pub(crate) const RELAX_REST: u32 = 3;
+pub(crate) const EXACT_BACKS: u32 = 8;
+pub(crate) const EXACT_BACK_MOST: f32 = 8.0;
 pub(crate) const CONFIRM: f32 = 4.0;
 pub(crate) const CONFIRM_REACH: f32 = 256.0;
 pub(crate) const SKIP_HOPS: u32 = 96;
@@ -294,6 +296,8 @@ pub fn march(arm: &Arm, origin: V3, dir: V3, start: f32, far: f32, epsilon: f32,
     let mut unvouched = Vec::new();
     // `exact_reads`: flipped at the first confirmed candidate when the arm has an exact field.
     let mut exact_reads = false;
+    // `backs`: how many times the ray has stepped back out of an outline its bake let it into.
+    let mut backs = 0u32;
     let read = |p: V3, readings: &mut u32, exact: bool| {
         *readings += 1;
         match (exact, arm.exact) {
@@ -367,6 +371,26 @@ pub fn march(arm: &Arm, origin: V3, dir: V3, start: f32, far: f32, epsilon: f32,
             rest = RELAX_REST;
             came_from = before;
             came_by = plain;
+            continue;
+        }
+        if arm.exact.is_some() && exact_reads && d < -epsilon && backs < EXACT_BACKS {
+            let mut back = -d;
+            if backs > 0 && came_by < 0.0 {
+                let rise = (d - came_from) / -came_by;
+                if rise > 0.0 {
+                    back = (-d / rise).clamp(-d, EXACT_BACK_MOST * -d);
+                }
+            }
+            if log {
+                println!("    step {step:3}: t={t:.3} d={d:.3} inside by the outline's reading: back to t={:.3}", (t - back).max(start));
+            }
+            backs += 1;
+            came_from = d;
+            came_by = -back;
+            t = (t - back).max(start);
+            refused_at = -1.0;
+            reach = 0.0;
+            rest = RELAX_REST;
             continue;
         }
         if d < 0.0 && refused_at >= 0.0 {
@@ -588,6 +612,22 @@ mod tests {
         // Compared in the shader's own width: `0.9` widened from `f32` is not the `f64` 0.9.
         assert_eq!(pinned("STEP_SAFETY", "f32") as f32, STEP_SAFETY);
         assert_eq!(pinned("RELAX_REST", "u32") as u32, RELAX_REST);
+        assert_eq!(pinned("EXACT_BACKS", "u32") as u32, EXACT_BACKS);
+        assert!(
+            MARCH.contains("if HAS_OUTLINES && exact_reads && d < -epsilon && backs < EXACT_BACKS {"),
+            "a ray its bake let into an outline backs out by the outline's reading"
+        );
+        assert_eq!(pinned("EXACT_BACK_MOST", "f32") as f32, EXACT_BACK_MOST);
+        for (line, what) in [
+            ("var back = -d;", "by what it read, at first"),
+            ("if backs > 0u && came_by < 0.0 {", "then by the last two readings"),
+            ("let rise = (d - came_from) / -came_by;", "the slope between them"),
+            ("back = clamp(-d / rise, -d, EXACT_BACK_MOST * -d);", "held between the reading and a multiple of it"),
+            ("came_by = -back;", "the way just come, which was backward"),
+            ("t = max(t - back, start);", "and no further than the ray began"),
+        ] {
+            assert!(MARCH.contains(line), "{what}: `{line}`");
+        }
         assert_eq!(pinned("CONFIRM", "f32") as f32, CONFIRM);
         assert_eq!(pinned("CONFIRM_REACH", "f32") as f32, CONFIRM_REACH);
         assert_eq!(pinned("SKIP_HOPS", "u32") as u32, SKIP_HOPS);

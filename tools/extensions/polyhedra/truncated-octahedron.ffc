@@ -1,0 +1,13 @@
+# Polyhedra > Truncated octahedron: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/polyhedra/truncated-octahedron.ffc" --exit
+#
+# The Kelvin cell: eight hexagons and six squares, `width` between opposite squares,
+# which is also the spacing when copies of it fill space. The larger of a cube's and
+# an octahedron's plane distances: exact inside, short outside the edges.
+
+param name=width value=50
+number name=span expr="1.05 * width + 4"
+expression text="max(max(abs(x), abs(y), abs(z)) - width / 2, (abs(x) + abs(y) + abs(z) - 0.75 * width) * 0.5773502691896258)" size=span,span,span divisor=1 claim=bound 'Kelvin'
+saveextension name="Truncated octahedron" group="Polyhedra" -replace

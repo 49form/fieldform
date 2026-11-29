@@ -2514,7 +2514,8 @@ impl GraphField {
                             starts_at = crate::Profile::azimuth(&world, into);
                             // The profile's radial footprint, whether or not it lies in the
                             // axis's plane -- `about_axis` says why that is no longer refused.
-                            let built = crate::Profile::about_axis(&world, into)
+                            let whole = super::revolve_is_whole(document, angle, sides);
+                            let built = crate::Profile::about_axis(&world, into, whole)
                                 .map_err(|e| CompileError::BadProfile(*profile, e))?;
                             // A revolve reads its profile's own boundary, plus whatever
                             // consumes it.

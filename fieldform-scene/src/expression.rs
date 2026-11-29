@@ -327,7 +327,11 @@ impl Expression {
 
     /// The tree written out with the names `names` gives, parenthesised where the tree needs
     /// it and nowhere else. Parsing the result gives the same tree back.
-    pub(crate) fn rendered(&self, names: &dyn Fn(ParamId) -> String) -> String {
+    ///
+    /// Public for a copy between documents, where the ids change as well as the names: the text
+    /// is rendered with the names the copies will have and parsed again among them, which is the
+    /// one way to point a tree at new ids without a second walk over it.
+    pub fn rendered(&self, names: &dyn Fn(ParamId) -> String) -> String {
         self.expr.render(names)
     }
 

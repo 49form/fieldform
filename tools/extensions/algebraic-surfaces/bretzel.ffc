@@ -1,0 +1,21 @@
+# Algebraic surfaces > Bretzel: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/algebraic-surfaces/bretzel.ffc" --exit
+#
+# The two-holed pretzel (x^2 (1 - x^2) - y^2)^2 + z^2 / 2 = r^2, `size` long, dough
+# `tube` thick: fat where the strands cross, as the classic surface is. Proved lower
+# bound, measured rate, divisor 1.15.
+# Every typed input is held inside the range verified by a derived number.
+
+param name=size value=70
+param name=tube value=3.5
+number name=held_size expr="clamp(size, 40, 160)"
+number name=held_tube expr="clamp(tube, 0.02 * held_size, 0.1 * held_size)"
+number name=unit expr="held_size / 2"
+number name=unit_sq expr="unit * unit"
+number name=span_x expr="(held_size + 2 * held_tube) * 1.05 + 4"
+number name=span_y expr="(held_size / 2 + 2 * held_tube) * 1.05 + 4"
+number name=span_z expr="3 * held_tube * 1.05 + 4"
+expression text="2 * ((x*x * (unit_sq - x*x) - unit_sq * y*y)^2 + unit_sq^3 * (z*z / 2 - held_tube*held_tube)) / (sqrt((4 * (x*x * (unit_sq - x*x) - unit_sq * y*y) * x * (unit_sq - 2*x*x))^2 + (4 * (x*x * (unit_sq - x*x) - unit_sq * y*y) * unit_sq * y)^2 + (unit_sq^3 * z)^2) + sqrt((4 * (x*x * (unit_sq - x*x) - unit_sq * y*y) * x * (unit_sq - 2*x*x))^2 + (4 * (x*x * (unit_sq - x*x) - unit_sq * y*y) * unit_sq * y)^2 + (unit_sq^3 * z)^2 + 2 * (2 * sqrt((2 * x * (unit_sq - 2*x*x))^2 + 4 * unit_sq^2 * y*y)^2 + 2 * abs((x*x * (unit_sq - x*x) - unit_sq * y*y)) * max(abs(2 * unit_sq - 12*x*x), 2 * unit_sq) + unit_sq^3 + max(6 * sqrt((2 * x * (unit_sq - 2*x*x))^2 + 4 * unit_sq^2 * y*y) * max(abs(2 * unit_sq - 12*x*x), 2 * unit_sq) + 48 * abs((x*x * (unit_sq - x*x) - unit_sq * y*y)) * abs(x), unit^5) * (6 * abs((x*x * (unit_sq - x*x) - unit_sq * y*y)^2 + unit_sq^3 * (z*z / 2 - held_tube*held_tube)) / max(6 * sqrt((2 * x * (unit_sq - 2*x*x))^2 + 4 * unit_sq^2 * y*y) * max(abs(2 * unit_sq - 12*x*x), 2 * unit_sq) + 48 * abs((x*x * (unit_sq - x*x) - unit_sq * y*y)) * abs(x), unit^5))^(1/3) / 3) * abs((x*x * (unit_sq - x*x) - unit_sq * y*y)^2 + unit_sq^3 * (z*z / 2 - held_tube*held_tube))))" size=span_x,span_y,span_z divisor=1.15 claim=bound 'Bretzel'
+saveextension name="Bretzel" group="Algebraic surfaces" -replace

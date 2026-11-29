@@ -32,6 +32,17 @@
 // the bake. Off, nothing changes anywhere.
 var<private> exact_reads: bool = false;
 
+// Whether a profile is read from its outline whole, every segment walked, and never from its
+// bake: set for the one reading a ray takes resting on a section's field plane, in a frame
+// that finishes on outlines.
+//
+// **A field plane is looked at far from any surface, which is where a bake is least.** Past its
+// band a bake answers from its coarse level, a block at a time, and a slice through a part showed
+// it: bands that stepped at every block of every section's bake, finer on a finer rung, out
+// where the field is smooth. `exact_reads` does not mend that -- its lists reach only as far as
+// a ray lands. One reading a pixel can afford the whole walk, where a march's hundred cannot.
+var<private> whole_reads: bool = false;
+
 // Where one curve's points sit, and — for a profile — the grid its distance was baked onto.
 //
 // The bake rides along with the span rather than in a table of its own because it is indexed by
@@ -70,6 +81,14 @@ struct CurveSpan {
     // bake's own number rather than four margins worked out here, which stopped short of a
     // drafted wall's contours and left a still drawing them from the grid.
     reach: f32,
+    // The bake's crease weights: a page of one entry a block from here, and straight after it the
+    // weights the page points into, laid out as the fine samples are. Nought when the bake marks
+    // no crease. See `crease_weight`.
+    crease_start: u32,
+    // Fine cells along the edge of one list cell: a block's eight, or four, two or one where the
+    // bake is coarse and a block would list too much of the outline. The lists are laid row by
+    // row on that grid, `blocks_wide * 8 / list_cells` across.
+    list_cells: u32,
 }
 @group(0) @binding(2) var<storage, read> curve_spans: array<CurveSpan>;
 
@@ -2799,7 +2818,7 @@ fn profile_distance(index: u32, q: vec2<f32>) -> f32 {
     // boundary. See `baked_profile.rs` for why it never overstates and what the margin is. A
     // ray finishing on the outline (`exact_reads`) reads it from the block's own few segments
     // where it is near enough for those to be the answer, and the grid where it is not.
-    if (span.bake_wide > 0u) {
+    if (span.bake_wide > 0u && !whole_reads) {
         if (exact_reads) {
             let local = outline_distance_local(span, q);
             if (local.x > 0.5) {
@@ -2844,12 +2863,109 @@ fn profile_distance(index: u32, q: vec2<f32>) -> f32 {
 // and cuts it to `return 1e30;` otherwise, so the normal pass of every other document compiles
 // without a loop in it. That edit is the one place the source the driver sees differs from the
 // generator's, and the renderer's pipeline cache compares the edited text.
+//
+// **For a ray that finished on the outline, two things are read differently, and both were
+// faults a still showed.**
+//
+// *The margin is put back.* The grid is read a margin down so a march never oversteps, and a ray
+// that finished on the outline stands on the true surface, a margin inside the grid's. Read with
+// the margin there, every baked body is a margin deep in itself at its own hit -- and a boolean
+// gives the normal to whichever operand the values say owns the point. A shell made by cutting a
+// body's own inward offset out of it handed its outer face to the cutter wherever the margin
+// passed half the wall: every normal of a 5 mm shell turned about on a grid 3.3 mm short, and a
+// baked body flush with a primitive took the seam's normals a margin's width into its neighbour.
+// So in a block that lists segments, which is where the value pass read the outline, the normal
+// pass reads the grid's samples as they are.
+//
+// *And near a crease the outline is read.* The grid holds a value across a crease in the distance
+// and not a gradient: a cell the ridge between two walls passes through is interpolated from both
+// sides, and its gradient is neither wall's. A drafted aerofoil's trailing edge lies along such a
+// ridge, and its shading there was a mixture of its two faces' for two cells of the grid either
+// side, nine times that along the chord. So where the bake has marked a crease (`crease_weight`)
+// the block's own segments are read and mixed in by the mark. The mixture is continuous, and
+// where the mark is changing the two readings already agree, so its slope is the grid's on one
+// side and the outline's on the other with nothing between. Away from a crease the weight is
+// nought and nothing is walked: a wall keeps the grid's smooth gradient, which is what hides the
+// section's joints, and pays two reads more than it did.
 fn profile_distance_bake(index: u32, q: vec2<f32>) -> f32 {
     let span = curve_spans[index];
     if (span.bake_wide > 0u) {
-        return baked_profile_distance(span, q);
+        let grid = baked_profile_distance(span, q);
+        if (exact_reads && block_lists_segments(span, q)) {
+            let samples = grid + span.margin;
+            if (span.crease_start > 0u) {
+                let weight = crease_weight(span, q);
+                if (weight > 0.0) {
+                    let local = outline_distance_local(span, q);
+                    if (local.x > 0.5) {
+                        return mix(samples, local.y, weight);
+                    }
+                }
+            }
+            return samples;
+        }
+        return grid;
     }
     return profile_distance(index, q); // unbaked-section-walk
+}
+
+// Whether `q` lies in a block of the bake that lists segments of the outline: a stored block
+// near enough the outline for the exact read to answer in, which is where a ray finishing on the
+// outline read it. Never, for a bake that lists none -- a wall's, whose lists would start where
+// they end.
+fn block_lists_segments(span: CurveSpan, q: vec2<f32>) -> bool {
+    if (span.seglist_start <= span.segs_start) {
+        return false;
+    }
+    let x = (q.x - span.lo_x) / span.cell;
+    let y = (q.y - span.lo_y) / span.cell;
+    if (x < 0.0 || y < 0.0 || x >= f32(span.bake_wide - 1u) || y >= f32(span.bake_high - 1u)) {
+        return false;
+    }
+    return profile_bakes[span.segs_start + 2u * list_cell(span, x, y) + 1u] > 0.5;
+}
+
+// Which list cell the grid position `(x, y)`, in fine cells, falls in: the lists' own grid,
+// `list_cells` fine cells to a side, row by row.
+fn list_cell(span: CurveSpan, x: f32, y: f32) -> u32 {
+    let per = f32(span.list_cells);
+    let to_block = 8u / span.list_cells;
+    let wide = span.blocks_wide * to_block;
+    let ci = min(u32(floor(x / per)), wide - 1u);
+    let cj = min(u32(floor(y / per)), span.blocks_high * to_block - 1u);
+    return cj * wide + ci;
+}
+
+// How far the grid is to be mistrusted about the distance's direction at `q`: nought where its
+// reading stands, one within a sample of a crease, and falling between them over the two samples
+// beyond. Bilinear over the weights the bake left (`BakedProfile::mark_creases`), a block's from
+// its own page entry and nought where it has none or `q` is off the grid; the same arithmetic as
+// `BakedProfile::crease_weight`.
+fn crease_weight(span: CurveSpan, q: vec2<f32>) -> f32 {
+    let x = (q.x - span.lo_x) / span.cell;
+    let y = (q.y - span.lo_y) / span.cell;
+    if (x < 0.0 || y < 0.0 || x >= f32(span.bake_wide - 1u) || y >= f32(span.bake_high - 1u)) {
+        return 0.0;
+    }
+    let block = 8.0;
+    let bi = min(u32(floor(x / block)), span.blocks_wide - 1u);
+    let bj = min(u32(floor(y / block)), span.blocks_high - 1u);
+    let page = profile_bakes[span.crease_start + bj * span.blocks_wide + bi];
+    if (page < 0.0) {
+        return 0.0;
+    }
+    let start = span.crease_start + span.blocks_wide * span.blocks_high + u32(page);
+    let lx = x - f32(bi) * block;
+    let ly = y - f32(bj) * block;
+    let i = min(u32(floor(lx)), 7u);
+    let j = min(u32(floor(ly)), 7u);
+    let stride = 9u;
+    let base = start + j * stride + i;
+    let fx = lx - f32(i);
+    let fy = ly - f32(j);
+    let top = mix(profile_bakes[base], profile_bakes[base + 1u], fx);
+    let bottom = mix(profile_bakes[base + stride], profile_bakes[base + stride + 1u], fx);
+    return mix(top, bottom, fy);
 }
 
 // The section offset outward by `t` with its corners **mitred**: the same walk, over a
@@ -2928,9 +3044,7 @@ fn outline_distance_local(span: CurveSpan, q: vec2<f32>) -> vec2<f32> {
     if (x < 0.0 || y < 0.0 || x >= f32(span.bake_wide - 1u) || y >= f32(span.bake_high - 1u)) {
         return none;
     }
-    let bi = min(u32(floor(x / 8.0)), span.blocks_wide - 1u);
-    let bj = min(u32(floor(y / 8.0)), span.blocks_high - 1u);
-    let k = bj * span.blocks_wide + bi;
+    let k = list_cell(span, x, y);
     let first = u32(profile_bakes[span.segs_start + 2u * k]);
     let count = u32(profile_bakes[span.segs_start + 2u * k + 1u]);
     if (count == 0u) {
@@ -6897,6 +7011,32 @@ fn sweep_rim_value_normal(
 // own again at G0, where no slope is read -- and a thin loft's band, its two offsets across the
 // curve (nought and nought for a solid loft). And one slot after the last section's: the most
 // any section's curve stands off the polygon of its vertices (`Lofted::curve_reach`).
+// A leaning loft's point, slid back to where it stands in the upright loft its sections and
+// its path were built as: `Lean::upright` on the other side, from the nine slots at `at` -- a
+// point of the path, the sections' common normal, and how far a plane slides along itself for
+// each millimetre it stands along that normal. Written into the call of a loft that leans and of
+// no other, so a loft read square to its path compiles as it did.
+fn loft_upright(p: vec3<f32>, at: u32) -> vec3<f32> {
+    let origin = vec3<f32>(params[at], params[at + 1u], params[at + 2u]);
+    let normal = vec3<f32>(params[at + 3u], params[at + 4u], params[at + 5u]);
+    let slide = vec3<f32>(params[at + 6u], params[at + 7u], params[at + 8u]);
+    return p - slide * dot(normal, p - origin);
+}
+
+// The upright loft's value and normal, as the leaning loft's are at the point slid from: the
+// value as it is, its divisor being in the bound already, and the normal through the transpose
+// of the slide back (`Lean::leant`), made a unit again.
+fn loft_leant(reading: vec4<f32>, at: u32) -> vec4<f32> {
+    let normal = vec3<f32>(params[at + 3u], params[at + 4u], params[at + 5u]);
+    let slide = vec3<f32>(params[at + 6u], params[at + 7u], params[at + 8u]);
+    let g = reading.xyz - normal * dot(slide, reading.xyz);
+    let l = length(g);
+    if l < 1e-12 {
+        return reading;
+    }
+    return vec4<f32>(g / l, reading.w);
+}
+
 fn loft_station(table: u32, k: u32) -> f32 {
     return params[table + 5u * k];
 }
@@ -7876,6 +8016,212 @@ fn torus_run_nearest(first: u32, slot: u32, count: u32, p: vec3<f32>) -> vec4<f3
         }
     }
     return best;
+}
+
+// **A run of primitives one blend joins, walked rather than written out** -- `pipe_blend_run`'s
+// fix carried to the blocks that are only numbers. A frame of bones is as often capsules as pipes,
+// and a blend of capsules written out was a call a member and a join a link, each inlined at every
+// place the field is read: a chair of twenty-seven capsules in one G2 blend, mirrored, gave the
+// driver 4.4 s of work on its normal pass alone, where its four expression blocks cost 0.12.
+//
+// The chain to the letter, as the pipes' is: `acc` is what was made before the run (`1e30` where
+// the run starts the list) and each member joins it in list order, so a run stands wherever its
+// first member stood. Each walk steps its table by the slots `Primitive::slots` gives, as the
+// union's walks above do, and takes `first` only so that every run is called alike.
+//
+// **A member more than the radius beyond what the chain has made is passed over**, and the answer
+// is the same bits: `blend_bound` is the nearer operand itself once the other is a radius clear
+// (`a_blend_is_its_nearer_operand_once_the_other_is_a_radius_clear` in fieldform-field). Here it
+// saves the join's arithmetic, and on the normal's walk the member's gradient, rather than a spine
+// walk. Only at the exponents with a closed form, for the pipes' reason; and at a radius of nought
+// or less the test is against nought, where `blend_bound` is `min` and a member further out than
+// the chain changes nothing.
+fn blend_run_passes_over(acc: f32, v: f32, k: f32, n: f32) -> bool {
+    return (has_closed_form(n) || k <= 0.0) && v - acc > max(k, 0.0);
+}
+
+// One join of a walked chain. Nothing made yet: the member is the chain's first operand, itself --
+// said rather than left to `blend_bound`, whose divided fallback would scale it.
+fn blend_run_join(acc: f32, v: f32, k: f32, n: f32) -> f32 {
+    if (acc >= 1e29) {
+        return v;
+    }
+    return blend_bound(acc, v, k, n);
+}
+
+// The same join carrying the chain's gradient in `xyz` beside its value in `w` -- the pair of calls
+// the normal pass folds a written-out chain by, `blend_bound_normal` and `blend_bound`.
+fn blend_run_join_nearest(acc: vec4<f32>, v: f32, g: vec3<f32>, k: f32, n: f32) -> vec4<f32> {
+    if (acc.w >= 1e29) {
+        return vec4<f32>(g, v);
+    }
+    return vec4<f32>(blend_bound_normal(acc.w, v, acc.xyz, g, k, n), blend_bound(acc.w, v, k, n));
+}
+
+fn cylinder_blend_run(first: u32, slot: u32, count: u32, p: vec3<f32>, acc_in: f32, k: f32, n: f32) -> f32 {
+    var acc = acc_in;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let s = slot + i * 7u;
+        let v = cylinder_distance(p, slot_vec3(s), slot_vec3(s + 3u), params[s + 6u]);
+        if (!blend_run_passes_over(acc, v, k, n)) {
+            acc = blend_run_join(acc, v, k, n);
+        }
+    }
+    return acc;
+}
+
+fn cylinder_blend_run_nearest(
+    first: u32, slot: u32, count: u32, p: vec3<f32>, acc_in: vec4<f32>, k: f32, n: f32,
+) -> vec4<f32> {
+    var acc = acc_in;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let s = slot + i * 7u;
+        let a = slot_vec3(s);
+        let b = slot_vec3(s + 3u);
+        let v = cylinder_distance(p, a, b, params[s + 6u]);
+        if (!blend_run_passes_over(acc.w, v, k, n)) {
+            acc = blend_run_join_nearest(acc, v, cylinder_normal(p, a, b, params[s + 6u]), k, n);
+        }
+    }
+    return acc;
+}
+
+fn cone_blend_run(first: u32, slot: u32, count: u32, p: vec3<f32>, acc_in: f32, k: f32, n: f32) -> f32 {
+    var acc = acc_in;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let s = slot + i * 8u;
+        let v = cone_distance(p, slot_vec3(s), slot_vec3(s + 3u), params[s + 6u], params[s + 7u]);
+        if (!blend_run_passes_over(acc, v, k, n)) {
+            acc = blend_run_join(acc, v, k, n);
+        }
+    }
+    return acc;
+}
+
+fn cone_blend_run_nearest(
+    first: u32, slot: u32, count: u32, p: vec3<f32>, acc_in: vec4<f32>, k: f32, n: f32,
+) -> vec4<f32> {
+    var acc = acc_in;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let s = slot + i * 8u;
+        let a = slot_vec3(s);
+        let b = slot_vec3(s + 3u);
+        let v = cone_distance(p, a, b, params[s + 6u], params[s + 7u]);
+        if (!blend_run_passes_over(acc.w, v, k, n)) {
+            acc = blend_run_join_nearest(acc, v, cone_normal(p, a, b, params[s + 6u], params[s + 7u]), k, n);
+        }
+    }
+    return acc;
+}
+
+fn capsule_blend_run(first: u32, slot: u32, count: u32, p: vec3<f32>, acc_in: f32, k: f32, n: f32) -> f32 {
+    var acc = acc_in;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let s = slot + i * 8u;
+        let v = capsule_distance(p, slot_vec3(s), slot_vec3(s + 3u), params[s + 6u], params[s + 7u]);
+        if (!blend_run_passes_over(acc, v, k, n)) {
+            acc = blend_run_join(acc, v, k, n);
+        }
+    }
+    return acc;
+}
+
+fn capsule_blend_run_nearest(
+    first: u32, slot: u32, count: u32, p: vec3<f32>, acc_in: vec4<f32>, k: f32, n: f32,
+) -> vec4<f32> {
+    var acc = acc_in;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let s = slot + i * 8u;
+        let a = slot_vec3(s);
+        let b = slot_vec3(s + 3u);
+        let v = capsule_distance(p, a, b, params[s + 6u], params[s + 7u]);
+        if (!blend_run_passes_over(acc.w, v, k, n)) {
+            acc = blend_run_join_nearest(acc, v, capsule_normal(p, a, b, params[s + 6u], params[s + 7u]), k, n);
+        }
+    }
+    return acc;
+}
+
+fn sphere_blend_run(first: u32, slot: u32, count: u32, p: vec3<f32>, acc_in: f32, k: f32, n: f32) -> f32 {
+    var acc = acc_in;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let s = slot + i * 4u;
+        let v = sphere_distance(p, slot_vec3(s), params[s + 3u]);
+        if (!blend_run_passes_over(acc, v, k, n)) {
+            acc = blend_run_join(acc, v, k, n);
+        }
+    }
+    return acc;
+}
+
+fn sphere_blend_run_nearest(
+    first: u32, slot: u32, count: u32, p: vec3<f32>, acc_in: vec4<f32>, k: f32, n: f32,
+) -> vec4<f32> {
+    var acc = acc_in;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let s = slot + i * 4u;
+        let c = slot_vec3(s);
+        let v = sphere_distance(p, c, params[s + 3u]);
+        if (!blend_run_passes_over(acc.w, v, k, n)) {
+            acc = blend_run_join_nearest(acc, v, sphere_normal(p, c), k, n);
+        }
+    }
+    return acc;
+}
+
+fn cuboid_blend_run(first: u32, slot: u32, count: u32, p: vec3<f32>, acc_in: f32, k: f32, n: f32) -> f32 {
+    var acc = acc_in;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let s = slot + i * 6u;
+        let v = cuboid_distance(p, slot_vec3(s), slot_vec3(s + 3u));
+        if (!blend_run_passes_over(acc, v, k, n)) {
+            acc = blend_run_join(acc, v, k, n);
+        }
+    }
+    return acc;
+}
+
+fn cuboid_blend_run_nearest(
+    first: u32, slot: u32, count: u32, p: vec3<f32>, acc_in: vec4<f32>, k: f32, n: f32,
+) -> vec4<f32> {
+    var acc = acc_in;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let s = slot + i * 6u;
+        let c = slot_vec3(s);
+        let size = slot_vec3(s + 3u);
+        let v = cuboid_distance(p, c, size);
+        if (!blend_run_passes_over(acc.w, v, k, n)) {
+            acc = blend_run_join_nearest(acc, v, cuboid_normal(p, c, size), k, n);
+        }
+    }
+    return acc;
+}
+
+fn torus_blend_run(first: u32, slot: u32, count: u32, p: vec3<f32>, acc_in: f32, k: f32, n: f32) -> f32 {
+    var acc = acc_in;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let s = slot + i * 5u;
+        let v = torus_distance(p, slot_vec3(s), params[s + 3u], params[s + 4u]);
+        if (!blend_run_passes_over(acc, v, k, n)) {
+            acc = blend_run_join(acc, v, k, n);
+        }
+    }
+    return acc;
+}
+
+fn torus_blend_run_nearest(
+    first: u32, slot: u32, count: u32, p: vec3<f32>, acc_in: vec4<f32>, k: f32, n: f32,
+) -> vec4<f32> {
+    var acc = acc_in;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let s = slot + i * 5u;
+        let c = slot_vec3(s);
+        let v = torus_distance(p, c, params[s + 3u], params[s + 4u]);
+        if (!blend_run_passes_over(acc.w, v, k, n)) {
+            acc = blend_run_join_nearest(acc, v, torus_normal(p, c, params[s + 3u], params[s + 4u]), k, n);
+        }
+    }
+    return acc;
 }
 
 // **A run of extrudes one union takes, walked rather than written out** -- the pipe run's

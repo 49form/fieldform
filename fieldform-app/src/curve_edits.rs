@@ -1339,7 +1339,7 @@ pub(crate) fn duplicate_profile_commands(
 }
 
 /// A relation moved onto the copies, or `None` when it names a curve the copy does not have.
-fn remapped(
+pub(crate) fn remapped(
     relation: &fieldform_scene::Relation,
     map: &std::collections::HashMap<CurveId, CurveId>,
 ) -> Option<fieldform_scene::Relation> {

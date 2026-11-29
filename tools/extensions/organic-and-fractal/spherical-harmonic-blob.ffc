@@ -1,0 +1,20 @@
+# Organic and fractal > Spherical harmonic blob: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/organic-and-fractal/spherical-harmonic-blob.ffc" --exit
+#
+# A ball whose radius swells and dips with one real spherical harmonic: `lobes` round
+# the middle, `amplitude` how deep. The divisor is the exact peak rate, worked out from
+# the inputs as a derived number, so deep lobes draw slowly because they are steep.
+
+param name=size value=30
+param name=lobes value=3
+param name=amplitude value=0.3
+number name=order expr="max(round(lobes), 1)"
+number name=swell expr="clamp(amplitude, 0, 0.9)"
+number name=peak expr="clamp((3 + sqrt(9 - 8 * (1 - swell^2) * (1 - 1 / order^2))) / (4 * (1 - swell^2)), 1 / (1 + swell), 1 / (1 - swell))"
+number name=rate expr="peak * sqrt(1 + order^2 * (swell^2 * peak^2 - (1 - peak)^2))"
+number name=span_xy expr="2 * size * (1 + swell) + 4"
+number name=span_z expr="2 * size * (1 + swell / 4) + 4"
+expression text="sqrt(x*x + y*y + z*z) / (1 + swell * (sqrt(x*x + y*y) / max(sqrt(x*x + y*y + z*z), 0.000001))^order * cos(order * atan2(y, x))) - size" size=span_xy,span_xy,span_z divisor=rate claim=bound 'Blob'
+saveextension name="Spherical harmonic blob" group="Organic and fractal" -replace

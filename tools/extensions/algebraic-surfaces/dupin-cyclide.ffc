@@ -1,0 +1,25 @@
+# Algebraic surfaces > Dupin cyclide: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/algebraic-surfaces/dupin-cyclide.ffc" --exit
+#
+# A torus whose tube swells on one side and thins on the other: `ring` centre to the
+# tube's middle, `tube` its mean radius, `swell` how much it changes. The quartic is
+# normalised by its own gradient on the surface; measured rate 1.12, divisor 1.3.
+# Every typed input is held inside the range verified by a derived number.
+
+param name=ring value=22
+param name=tube value=9
+param name=swell value=4
+number name=held_ring expr="clamp(ring, 12, 60)"
+number name=held_tube expr="clamp(tube, 5, min(18, 0.85 * held_ring))"
+number name=held_swell expr="clamp(swell, 0, min(8, 0.85 * held_tube))"
+number name=b_sq expr="held_ring*held_ring - held_swell*held_swell"
+number name=shift expr="held_ring * held_swell / held_tube"
+number name=gap expr="(held_tube*held_tube - held_swell*held_swell) * (held_ring*held_ring - held_tube*held_tube) / (held_tube*held_tube)"
+number name=reach expr="min(held_tube - held_swell, held_ring - held_tube)"
+number name=span_x expr="2 * (held_ring + held_swell + held_tube) * 1.05 + 4"
+number name=span_y expr="2 * (held_ring + held_tube) * 1.05 + 4"
+number name=span_z expr="2 * (held_swell + held_tube) * 1.05 + 4"
+expression text="((x*x + y*y + z*z + b_sq - held_tube*held_tube)^2 - 4 * (held_ring * x - held_swell * held_tube)^2 - 4 * b_sq * y*y) / sqrt((4 * held_tube * ((x - shift)^2 + y*y + z*z + gap))^2 + (((x*x + y*y + z*z + b_sq - held_tube*held_tube)^2 - 4 * (held_ring * x - held_swell * held_tube)^2 - 4 * b_sq * y*y) / reach)^2)" size=span_x,span_y,span_z divisor=1.3 claim=bound 'Cyclide'
+saveextension name="Dupin cyclide" group="Algebraic surfaces" -replace

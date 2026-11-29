@@ -157,7 +157,9 @@ impl DisplayQuality {
     /// the 720 still by `traced_cost`, 6.4 to 6.5 ms on an extruded profile, 5.8 to 6.2 on a
     /// revolve, 119 to 160 on a hundred patterned and 565 to 761 on five hundred, and a gyroid
     /// untouched; the whole outline walked had been 51 ms and 4.4 s. A rung that cannot pay a
-    /// third more on a pattern's still is pulled back to its bake here. The draft never asks.
+    /// third more on a pattern's still is pulled back to its bake here. A draft finishes on the
+    /// outline too while that fits its budget, as the rung above its ladder's top
+    /// (`traced::DraftFinish`), and never on a rung that says no here.
     pub(crate) fn exact_finish(self) -> bool {
         true
     }

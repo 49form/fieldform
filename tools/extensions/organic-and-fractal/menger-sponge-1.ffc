@@ -1,0 +1,13 @@
+# Organic and fractal > Menger sponge 1: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/organic-and-fractal/menger-sponge-1.ffc" --exit
+#
+# A cube of `size` with the first level of square tunnels. The cube's exact distance
+# against the complement of each level's cross, every tunnel the one in the point's
+# own cell: each term changes no faster than one, so divisor one.
+
+param name=size value=60
+number name=span expr="size + 4"
+expression text="max(sqrt(max(abs(x) - size/2, 0)^2 + max(abs(y) - size/2, 0)^2 + max(abs(z) - size/2, 0)^2) + min(max(abs(x), abs(y), abs(z)) - size/2, 0), size/6 - min(max(abs(x), abs(y)), max(abs(y), abs(z)), max(abs(z), abs(x))))" size=span,span,span divisor=1 claim=bound 'Menger'
+saveextension name="Menger sponge 1" group="Organic and fractal" -replace

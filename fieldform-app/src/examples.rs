@@ -123,6 +123,7 @@ selectshrink"),
     ("saveas", "sphere radius=10 'ball'\nsaveas file=ball.fform"),
     ("saveimage", "sphere radius=10 'ball'\nsaveimage name=hero view=iso width=800 height=600 file=hero.png"),
     ("section", "sphere radius=10 'ball'\nsection"),
+    ("sectionfield", "sphere radius=10 'ball'\naddsection origin=0,0,0 turn=90,0,0\nsectionfield on=true"),
     ("selectgrow", "cage 'shell'\nselectgrow"),
     ("set", "curve p=0,0,0;10,10,0;20,10,0;30,0,0 'arch'\nset arch.p1=10,12,0"),
     ("setpositions", "cage 'shell'\nsetpositions cage=shell vertices=0 to=-60,-60,-60"),
@@ -149,6 +150,10 @@ selectshrink"),
     ("viewcube", "viewcube"),
     ("degrees", "curve p=0,0,0;10,10,0;20,10,0;30,0,0 'arch'\ndegrees"),
     ("save", "sphere radius=10 'ball'\nsaveas file=ball.fform\nsave"),
+    // Bundled with every build, so a new document can always insert it (backlog item 168).
+    ("extension", "extension name=\"Algebraic surfaces/Superellipsoid\" 'egg'"),
+    ("extensions", "extensions"),
+    ("saveextension", "expression text=\"sqrt(x*x + y*y + z*z) - 10\" size=30,30,30 claim=distance 'ball'\nsaveextension name=\"Written ball\" group=\"Examples\" -replace"),
 ];
 
 /// `(verb, why)`: the verbs with no example, each with the reason a new document cannot show one.

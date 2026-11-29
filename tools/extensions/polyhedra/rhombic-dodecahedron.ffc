@@ -1,0 +1,12 @@
+# Polyhedra > Rhombic dodecahedron: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/polyhedra/rhombic-dodecahedron.ffc" --exit
+#
+# Twelve rhombi, centre to face `inradius`; copies of it fill space with no gaps.
+# The largest of twelve plane distances: exact inside, short outside the edges.
+
+param name=inradius value=22
+number name=span expr="2.97 * inradius + 4"
+expression text="max(abs(x) + abs(y), abs(y) + abs(z), abs(x) + abs(z)) * 0.7071067811865476 - inradius" size=span,span,span divisor=1 claim=bound 'Rhombic'
+saveextension name="Rhombic dodecahedron" group="Polyhedra" -replace

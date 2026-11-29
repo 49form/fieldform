@@ -124,6 +124,72 @@ fn framed_box(
     Extent::around(corners, 0.0)
 }
 
+/// The box a twist carries `untwisted` into: wound about the line through `origin` along
+/// `axis`, by `rate` radians for every millimetre along it.
+///
+/// **By the turn the twist makes, not by every turn it could.** This was a ball about the
+/// frame's origin reaching the box's furthest corner, on the ground that turning cannot carry a
+/// point further from the axis than it was. True, and a bound for any rate at all -- which is
+/// what was wrong with it: a wing 577 by 323 by 34 mm, wound 6.5 degrees over its length, was
+/// boxed as a cube of 1153, the part it belongs to as 1273 where 935 holds it, and everything
+/// the viewport sizes from that box was a third off with it: the tolerance its sections are
+/// baked to, the reach of its occlusion, the cells of its skip grid, and how large it stands in
+/// a frame fitted to it.
+///
+/// A point of the body `s` along the axis is turned by `rate * s` and by nothing else, and `s`
+/// over the box runs between its corners' own. So the wound body lies in the box turned by
+/// every angle in that range -- each turned box being the hull of its eight turned corners --
+/// and the bound is the box of those corners over the range. A corner traces an arc; the arc is
+/// stepped, and what it bulges past its chords, the reach times one less the cosine of half a
+/// step, is added all round.
+///
+/// **And never looser than the cylinder**, which is what a full turn sweeps: the axis's own
+/// span over the box, as far across as its furthest corner. Past a whole turn that is the
+/// answer; short of one, each of the two holds the body, so the box inside both does.
+fn twisted_box(
+    (lo, hi): (Point3<f64>, Point3<f64>),
+    origin: Vector3<f64>,
+    axis: Vector3<f64>,
+    rate: f64,
+) -> Extent {
+    /// The most a corner's arc is stepped by, in radians: five degrees, whose chord stands a
+    /// thousandth of the reach inside its arc.
+    const STEP: f64 = 0.087_266_462_599_716_48;
+    let Some(axis) = nalgebra::Unit::try_new(axis, 1e-12) else {
+        return Extent::around([lo, hi], 0.0);
+    };
+    let corners: [Vector3<f64>; 8] = std::array::from_fn(|i| {
+        let pick = |bit: usize, a: f64, b: f64| if i >> bit & 1 == 1 { b } else { a };
+        Vector3::new(pick(0, lo.x, hi.x), pick(1, lo.y, hi.y), pick(2, lo.z, hi.z)) - origin
+    });
+    let along = corners.iter().map(|c| c.dot(&axis));
+    let (from, to) = along.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), s| (a.min(s), b.max(s)));
+    let reach = corners.iter().map(|c| (c - axis.into_inner() * c.dot(&axis)).norm()).fold(0.0f64, f64::max);
+
+    // The cylinder: the axis's span, and the reach across it in each direction it is not along.
+    let (near, far) = (origin + axis.into_inner() * from, origin + axis.into_inner() * to);
+    let across = |i: usize| reach * (1.0 - axis[i] * axis[i]).max(0.0).sqrt();
+    let cylinder = Extent::Bounded {
+        lo: Point3::from(Vector3::from_fn(|i, _| near[i].min(far[i]) - across(i))),
+        hi: Point3::from(Vector3::from_fn(|i, _| near[i].max(far[i]) + across(i))),
+    };
+
+    let (first, last) = ((rate * from).min(rate * to), (rate * from).max(rate * to));
+    let swept = last - first;
+    if !swept.is_finite() || swept >= std::f64::consts::TAU {
+        return cylinder;
+    }
+    let steps = ((swept / STEP).ceil() as usize).max(1);
+    let bulge = reach * (1.0 - (0.5 * swept / steps as f64).cos());
+    let turned = corners.iter().flat_map(|corner| {
+        (0..=steps).map(move |k| {
+            let angle = first + swept * k as f64 / steps as f64;
+            Point3::from(origin + nalgebra::Rotation3::from_axis_angle(&axis, angle) * corner)
+        })
+    });
+    Extent::around(turned, bulge).intersection(cylinder)
+}
+
 fn extent_of(
     document: &Document,
     graph: &Graph,
@@ -784,35 +850,15 @@ fn extent_of(
             return below(input, g * divisor)
                 .grown(crate::attract::max_pull(resolve(strength), resolve(falloff)));
         }
-        // The cylinder the winding sweeps the body through: the same height, and a radius that
-        // covers every corner of the untwisted box. Turning cannot carry a point further from
-        // the axis than it already was, so this holds whatever the rate is.
+        // The untwisted box, turned through the angles the winding actually reaches over it.
         // The threshold crosses the twist's own division first — `twist_stretch`, which is the
         // number this walk had no way to ask for until `own_divisor` existed.
-        Node::Twist { input, frame, .. } => match below(input, g * divisor).as_box() {
-            Some((lo, hi)) => {
-                // A sphere about the frame's origin rather than a cylinder about one of three
-                // axes. Turning cannot carry a point further from the axis than it already was,
-                // so a ball containing the untwisted box contains the twisted one — true for
-                // any axis, where the cylinder had to know which of three it was.
-                //
-                // Looser than the cylinder was, by the box's half-extent along the axis. That
-                // is the price of an axis that can point anywhere, and it is a bound rather
-                // than a shape: nothing is drawn from it, only sized.
-                let Ok((origin, _)) = resolve_frame(document, graph, frame, &numbers) else {
+        Node::Twist { input, degrees_per_mm, frame } => match below(input, g * divisor).as_box() {
+            Some(untwisted) => {
+                let Ok((origin, rotation)) = resolve_frame(document, graph, frame, &numbers) else {
                     return Extent::Empty;
                 };
-                let c = Point3::from(origin);
-                let across =
-                    |i: usize| (lo[i] - c[i]).abs().max((hi[i] - c[i]).abs());
-                let r = (across(0).powi(2) + across(1).powi(2) + across(2).powi(2)).sqrt();
-                Extent::around(
-                    [
-                        Point3::new(c.x - r, c.y - r, c.z - r),
-                        Point3::new(c.x + r, c.y + r, c.z + r),
-                    ],
-                    0.0,
-                )
+                twisted_box(untwisted, origin, rotation * Vector3::z(), resolve(degrees_per_mm).to_radians())
             }
             // Unbounded stays unbounded, and the twist itself refuses to compile against one.
             // An empty slot arrives here too, having answered `Empty` rather than a box, and

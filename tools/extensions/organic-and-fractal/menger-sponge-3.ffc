@@ -1,0 +1,12 @@
+# Organic and fractal > Menger sponge 3: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/organic-and-fractal/menger-sponge-3.ffc" --exit
+#
+# A cube of `size` with three levels of square tunnels; see Menger sponge 1. A level
+# is a file rather than an input, so each draws only the levels it has.
+
+param name=size value=60
+number name=span expr="size + 4"
+expression text="max(sqrt(max(abs(x) - size/2, 0)^2 + max(abs(y) - size/2, 0)^2 + max(abs(z) - size/2, 0)^2) + min(max(abs(x), abs(y), abs(z)) - size/2, 0), size/6 - min(max(abs(x), abs(y)), max(abs(y), abs(z)), max(abs(z), abs(x))), size/18 - min(max(abs(mod(x + size/6, size/3) - size/6), abs(mod(y + size/6, size/3) - size/6)), max(abs(mod(y + size/6, size/3) - size/6), abs(mod(z + size/6, size/3) - size/6)), max(abs(mod(z + size/6, size/3) - size/6), abs(mod(x + size/6, size/3) - size/6))), size/54 - min(max(abs(mod(x + size/18, size/9) - size/18), abs(mod(y + size/18, size/9) - size/18)), max(abs(mod(y + size/18, size/9) - size/18), abs(mod(z + size/18, size/9) - size/18)), max(abs(mod(z + size/18, size/9) - size/18), abs(mod(x + size/18, size/9) - size/18))))" size=span,span,span divisor=1 claim=bound 'Menger'
+saveextension name="Menger sponge 3" group="Organic and fractal" -replace

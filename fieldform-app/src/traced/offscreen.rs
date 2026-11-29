@@ -65,6 +65,9 @@ pub struct ViewSnapshot {
     pub occlusion: bool,
     pub reflections: bool,
     pub exact_finish: bool,
+    /// The sections that show the field across their planes, and its bands' spacing. Part of
+    /// the picture, as the sections are, so a saved image draws it.
+    pub section_field: Option<super::SectionField>,
     pub environment: EnvironmentChoice,
     /// The bodies painted with a surface read. Blocks of the document rather than interface, so
     /// a saved image shows them as the viewport does.
@@ -88,6 +91,7 @@ impl View<'_> {
             occlusion: self.occlusion,
             reflections: self.reflections,
             exact_finish: self.exact_finish,
+            section_field: self.section_field,
             environment: self.environment,
             paints: self.paints.clone(),
             still_frames: self.still_frames,
@@ -119,6 +123,12 @@ pub(super) fn frame_camera(
         width as f64 / height.max(1) as f64,
     );
     camera.sections = fieldform_gpu::Sections::of(&view.sections);
+    // The sections whose own box is ticked, a bit each in the order the planes above are in. The
+    // bands' spacing is the view's, which is the one the console said.
+    if let Some(field) = view.section_field {
+        camera.field_planes = field.planes;
+        camera.field_step = field.step;
+    }
     // The app's sphere is the union of every bounded body's extent, so it encloses all of
     // them exactly when there is no unbounded one -- which the rebuild checked.
     camera.start_at_scene = scene_bounded;

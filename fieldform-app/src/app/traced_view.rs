@@ -200,6 +200,7 @@ impl App {
             occlusion: self.view.idle_occlusion && self.view.quality.occlusion(),
             reflections: self.view.idle_reflections && self.view.quality.reflections(),
             exact_finish: self.view.quality.exact_finish(),
+            section_field: self.section_field(),
             environment: self.view.environment,
             paints,
             max_pixels: self.view.quality.still_pixels(),

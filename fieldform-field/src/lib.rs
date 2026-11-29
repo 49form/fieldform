@@ -94,7 +94,7 @@ pub use graph_field::{
     AXIS_FLOOR, CompileError, GraphField, LeafCache, approximate_blends,
     carries_true_distance, driven_blend_divisor, driven_lattice_divisor, driven_morph_divisor,
     driven_offset_divisor, driven_pipe_divisor, fillet_reach, graph_extent, graph_lipschitz,
-    levels_for_tolerance, loft_built, loft_parts, loft_stretch, loft_section_inside, LoftParts, LoftWall, mirror_one_side,
+    levels_for_tolerance, loft_built, loft_parts, loft_refusal, loft_stretch, loft_section_inside, LoftParts, LoftWall, mirror_one_side,
     mirror_reaches_its_plane,
     operand_carries_true_distance, operand_extent, operand_lipschitz,
     outline_miters, packed_surfaces, part_extent, pattern_grid_anchor_in,
@@ -108,7 +108,7 @@ pub use graph_field::{
     body_frame, ends_at, placement_above, turn_rotation, with_turns_flattened,
     may_divide, step_multiplier, step_multiplier_with, sweep_direction, sweep_lean_degrees,
     value_scale_with,
-    revolve_wedge,
+    revolve_is_whole, revolve_wedge,
     coil_of, helical_bound, helical_divisor, thread_major_and_pitch, thread_of,
     drill_point_depth, hole_of, hole_section,
     ExtrudeSection, block_wall, extrude_section, outline_wall, outline_wall_baked,
@@ -173,7 +173,7 @@ pub use tessellate::{
 };
 pub use sdf::{CageField, ClosestPoint, MeshError, MeshField};
 pub use spine::{Nearest, Spine};
-pub use lofted::{derived_centerline_cubic, LoftError, LoftWallKind, Lofted};
+pub use lofted::{derived_centerline_cubic, Lean, LoftError, LoftWallKind, Lofted};
 pub(crate) use lofted::{derived_centerline, Smooth};
 pub use swept::{Held, SectionLaw, SpineFrame, SweepError, Swept, Taper};
 pub(crate) use swept::max_curvature;

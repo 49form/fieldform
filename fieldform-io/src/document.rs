@@ -972,10 +972,17 @@ mod tests {
                 fieldform_scene::ParamRef::Literal(30.0),
             ]),
             flipped: true,
+            field: true,
         };
         doc.sections = vec![cut];
-        let back = from_archive(&to_archive(&doc).expect("writes")).expect("reads");
+        let archive = to_archive(&doc).expect("writes");
+        let back = from_archive(&archive).expect("reads");
         assert_eq!(back.sections, vec![cut]);
+        // One that cuts solid is written as it was before a section could show the field: the
+        // key is not there, so a build that does not know it still reads the file.
+        let solid = fieldform_scene::SectionCut { field: false, ..cut };
+        let written = serde_json::to_value(solid).expect("writes");
+        assert!(written.get("field").is_none(), "left out while it is off: {written}");
         let archive = to_archive(&Document::new()).expect("writes");
         assert!(archive.paths_under("view/").next().is_none());
     }

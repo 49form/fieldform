@@ -76,6 +76,10 @@ pub struct LoftParts {
     /// For a thin loft, each section's band and what kind of curve they all are; `None` for a
     /// solid loft.
     pub wall: Option<LoftWall>,
+    /// How the loft leans, where its sections lie in parallel planes along a straight path that
+    /// is not square to them: each is then held in its own plane ([`crate::Lean`]). The sections
+    /// and the path above are where they were drawn either way; the build slides them back.
+    pub lean: Option<crate::Lean>,
 }
 
 /// A thin loft's sections, read: where each one's material lies across its curve, and whether
@@ -257,7 +261,8 @@ pub fn loft_parts(
         .and_then(|first| crate::plane_of(first))
         .map(|(_, normal)| rotation_from_z(normal) * Vector3::x())
         .unwrap_or_else(Vector3::x);
-    let parts = LoftParts { sections: walked, spine: path, spine_corners, seed, derived, wall };
+    let lean = crate::Lean::of(&walked, &path);
+    let parts = LoftParts { sections: walked, spine: path, spine_corners, seed, derived, wall, lean };
     if let Ok(mut kept) = WALKED.lock() {
         kept.insert(0, (key, parts.clone()));
         kept.truncate(8);
@@ -332,6 +337,27 @@ pub fn loft_stretch(
     loft_built(document, sections, spine, smooth).map(|lofted| lofted.stretch()).unwrap_or(1.0)
 }
 
+/// Why a loft cannot be built, or `None` for one that can: the compile's own refusal, asked of
+/// the graph, for a reader that has only been told there is no loft ([`loft_built`]) and has to
+/// say why. The shader generator is one, and what it said instead -- that the loft "cannot be
+/// built from its sections and centerline" -- named none of the reasons this does.
+pub fn loft_refusal(
+    document: &Document,
+    sections: &[fieldform_scene::Outline],
+    spine: Option<fieldform_scene::CurveId>,
+    smooth: fieldform_scene::LoftSmooth,
+) -> Option<CompileError> {
+    loft_parts(
+        document,
+        sections,
+        spine,
+        crate::profile::PROFILE_TURN_DEGREES,
+        crate::DEFAULT_TOLERANCE_MM,
+    )
+    .and_then(|parts| build_loft(&parts, smooth))
+    .err()
+}
+
 /// A loft built the one way every reader builds it: at the default tolerance, by angle.
 ///
 /// **The single build behind the field, the shader's numbers and the shader's polylines**, so
@@ -379,19 +405,32 @@ pub(crate) fn build_loft(
     {
         return Ok(built.clone());
     }
-    let built = std::sync::Arc::new(
-        crate::Lofted::walled(
-            &parts.sections,
-            crate::Spine::with_corners(parts.spine.clone(), parts.spine_corners.clone()),
-            parts.seed,
-            match smooth {
-                fieldform_scene::LoftSmooth::G0 => crate::Smooth::Linear,
-                fieldform_scene::LoftSmooth::G1 => crate::Smooth::Hermite,
-            },
-            parts.wall.as_ref().map(|w| (w.bands.as_slice(), w.kind)),
-        )
-        .map_err(CompileError::BadLoft)?,
-    );
+    // **A leaning loft is built upright**: its sections and its path slid back, each in its
+    // own plane, to where the path stands square to them ([`crate::Lean`]), and the loft that
+    // makes told to read every point slid back the same way. The seed lies in the sections'
+    // plane, which the slide leaves alone.
+    let slid = |points: &Vec<Point3<f64>>| -> Vec<Point3<f64>> {
+        match parts.lean {
+            Some(lean) => points.iter().map(|p| lean.upright(*p)).collect(),
+            None => points.clone(),
+        }
+    };
+    let sections: Vec<Vec<Point3<f64>>> = parts.sections.iter().map(slid).collect();
+    let upright = crate::Lofted::walled(
+        &sections,
+        crate::Spine::with_corners(slid(&parts.spine), parts.spine_corners.clone()),
+        parts.seed,
+        match smooth {
+            fieldform_scene::LoftSmooth::G0 => crate::Smooth::Linear,
+            fieldform_scene::LoftSmooth::G1 => crate::Smooth::Hermite,
+        },
+        parts.wall.as_ref().map(|w| (w.bands.as_slice(), w.kind)),
+    )
+    .map_err(CompileError::BadLoft)?;
+    let built = std::sync::Arc::new(match parts.lean {
+        Some(lean) => upright.leaning(lean),
+        None => upright,
+    });
     if let Ok(mut kept) = BUILT.lock() {
         kept.insert(0, (parts.clone(), smooth, built.clone()));
         kept.truncate(8);

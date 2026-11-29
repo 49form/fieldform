@@ -50,7 +50,10 @@ pub struct Profile {
     /// holding a `Profile` and keep calling `distance`, and what changed is how it answers. The
     /// boundary is kept beside it because the shader still has to be handed the polyline, and
     /// because a bake is a display convenience that export undoes by simply not asking for one.
-    baked: Option<crate::BakedProfile>,
+    ///
+    /// Boxed, because a bake's own record is a dozen vectors' worth of headers and a profile is
+    /// held by value in everything built on one.
+    baked: Option<Box<crate::BakedProfile>>,
     /// The boundary's segments laid out for searching, when there are enough of them to be
     /// worth it. What [`Profile::walk`] reads through, and reads the same number through: see
     /// [`crate::outline_index`]. Shared, because a profile is copied and its boundary is not
@@ -1451,14 +1454,25 @@ impl Profile {
     /// So the span is no longer a refusal. [`azimuth_span`] still measures it, and the panel
     /// reports it, because "your profile is not in the axis's plane" is worth knowing and is not
     /// worth stopping for.
+    ///
+    /// **`whole` is whether the revolve goes all the way round, and then the part of the profile
+    /// that lies along the axis is not a wall** ([`open_on_the_axis`]). A profile closed by a
+    /// line down the axis is how a solid of revolution is drawn, and that line is inside the
+    /// solid it makes: nothing is there. Read as a wall, the solid's depth was measured to it,
+    /// so the field read nought all along the axis of a solid ball -- and an inward offset, which
+    /// is where a shell and a hollowed part come from, kept a rod of the offset's radius down the
+    /// middle of the hollow. The owner found one in a fuselage (2026-11-27). A revolve through
+    /// less than a turn keeps the line, since there the axis is an edge of the wedge.
     pub fn about_axis(
         world: &[Point3<f64>],
         into_frame: impl Fn(Point3<f64>) -> Point3<f64>,
+        whole: bool,
     ) -> Result<Self, ProfileError> {
         if world.len() < 2 {
             return Err(ProfileError::TooFewPoints(world.len()));
         }
-        Self::new(Self::radial_footprint(world, true, into_frame))
+        let footprint = Self::radial_footprint(world, true, into_frame);
+        Self::new(if whole { open_on_the_axis(footprint) } else { footprint })
     }
 
     /// A polyline's points read as `(r, z)` about the frame's axis: the map
@@ -1607,7 +1621,16 @@ impl Profile {
     /// it where the answer *is* the output. `cells` is chosen from the tolerance being worked to
     /// — see [`bake_cells`] — and a caller that asks for nothing keeps the exact boundary.
     pub fn baked(mut self, cells: usize, reads: (f64, f64)) -> Self {
-        self.baked = Some(crate::BakedProfile::new(&self, cells, reads));
+        self.baked = Some(Box::new(crate::BakedProfile::new(&self, cells, reads)));
+        self
+    }
+
+    /// [`Self::baked`], for a grid read further off the outline than a ray can land: a bake made
+    /// for the display, whose band is widened by the occlusion's reach. `lands` is what the field
+    /// itself reads, and the exact read's lists are made to it. See
+    /// [`crate::BakedProfile::landing`].
+    pub fn baked_landing(mut self, cells: usize, reads: (f64, f64), lands: (f64, f64)) -> Self {
+        self.baked = Some(Box::new(crate::BakedProfile::landing(&self, cells, reads, lands)));
         self
     }
 
@@ -1645,13 +1668,13 @@ impl Profile {
     /// For a cache: the bake is a pure function of the points, the cell count and the band, so a
     /// bake taken under an equal key is *this* profile's bake, not a near one.
     pub(crate) fn with_bake(mut self, bake: crate::BakedProfile) -> Self {
-        self.baked = Some(bake);
+        self.baked = Some(Box::new(bake));
         self
     }
 
     /// The grid, for a caller that has to hand it to a shader.
     pub fn bake(&self) -> Option<&crate::BakedProfile> {
-        self.baked.as_ref()
+        self.baked.as_deref()
     }
 
     /// The distance to the boundary, as walking every segment of it gives it.
@@ -1671,6 +1694,59 @@ impl Profile {
             None => walk_points(self.points.iter().copied(), self.points.len(), q),
         }
     }
+}
+
+/// How near the axis a footprint's point is on it, in millimetres: a profile's end snapped to
+/// the axis is on it to rounding, and one a micron off was drawn off it.
+const ON_AXIS_MM: f64 = 1e-6;
+
+/// A revolve's footprint with the run that lies along its axis taken out, by closing the rest
+/// with its own mirror image across the axis instead.
+///
+/// **So that the axis is not a wall, without any reader learning a new rule.** The part of a
+/// profile that lies along the axis of a whole revolve is inside the solid, and the distance
+/// that is wanted is to the rest of the boundary alone. The rest, an open chain from the axis
+/// back to the axis, closed by its reflection, is an ordinary closed polygon whose distance in
+/// the half-plane the revolve reads -- nought and up from the axis -- is exactly that: a point
+/// on this side is nearer the chain than its reflection, and it is inside the one where it was
+/// inside the other. Every reader of a profile -- the walk, the bake, the exact read's lists, the
+/// shader's own walk -- then reads the right thing by reading what it always read.
+///
+/// Only where exactly one run of the boundary lies along the axis, which is a profile closed
+/// by a line down it. None is a ring, left as it is. Two or more is a profile that leaves the
+/// axis and comes back to it twice, whose pieces are separate solids; it is left as it was,
+/// reading short beside the axis as every such profile did.
+fn open_on_the_axis(points: Vec<Point2<f64>>) -> Vec<Point2<f64>> {
+    let n = points.len();
+    let on = |i: usize| points[i % n].x.abs() <= ON_AXIS_MM;
+    // Where a run along the axis ends: a point on it whose next is on it and whose one after
+    // that is not, or the run is the whole boundary.
+    let ends: Vec<usize> = (0..n).filter(|i| on(*i) && on(i + n - 1) && !on(i + 1)).collect();
+    let [last] = ends[..] else { return points };
+    // Round from the run's last point to its first, which is the chain.
+    let mut chain: Vec<Point2<f64>> = Vec::with_capacity(n);
+    let mut i = last;
+    loop {
+        chain.push(points[i % n]);
+        // The run's first point: on the axis, the next on it too, and the chain has left it.
+        if chain.len() > 1 && on(i) && on(i + 1) {
+            break;
+        }
+        i += 1;
+        if chain.len() > n {
+            return points;
+        }
+    }
+    if chain.len() < 3 {
+        return points;
+    }
+    let (first, end) = (chain[0], chain[chain.len() - 1]);
+    let mut opened = Vec::with_capacity(2 * chain.len());
+    opened.push(Point2::new(0.0, first.y));
+    opened.extend_from_slice(&chain[1..chain.len() - 1]);
+    opened.push(Point2::new(0.0, end.y));
+    opened.extend(chain[1..chain.len() - 1].iter().rev().map(|p| Point2::new(-p.x, p.y)));
+    opened
 }
 
 /// The signed distance to a closed polygon, negative inside: nearest point and crossing parity,
@@ -2446,7 +2522,43 @@ mod tests {
             Profile::azimuth_span(&world, into) < 1e-6,
             "the fitted axis leaves the profile in one half-plane"
         );
-        Profile::about_axis(&world, into).expect("and it builds");
+        Profile::about_axis(&world, into, true).expect("and it builds");
+    }
+
+    /// **A footprint is opened along the axis where one run of it lies there, and nowhere
+    /// else.** The run goes and the rest is closed by its own reflection, so the boundary is
+    /// twice the chain less the two points on the axis it shares; a ring has no run and is left;
+    /// a boundary with two runs is two solids and is left as it was.
+    #[test]
+    fn a_footprint_is_opened_on_the_axis_where_one_run_of_it_lies_there() {
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        // A triangle with one side down the axis: the side goes, the apex is mirrored.
+        let cone = vec![p(0.0, 0.0), p(10.0, 5.0), p(0.0, 10.0)];
+        let opened = open_on_the_axis(cone);
+        assert_eq!(opened, vec![p(0.0, 0.0), p(10.0, 5.0), p(0.0, 10.0), p(-10.0, 5.0)]);
+        // A run of several points is one run.
+        let stepped = vec![p(0.0, 0.0), p(0.0, 4.0), p(0.0, 10.0), p(6.0, 10.0), p(6.0, 0.0)];
+        let opened = open_on_the_axis(stepped);
+        assert_eq!(opened.len(), 6, "{opened:?}");
+        assert!(opened.iter().filter(|q| q.x < 0.0).count() == 2 && opened.iter().filter(|q| q.x > 0.0).count() == 2);
+        assert!(!opened.contains(&p(0.0, 4.0)), "the point within the run is gone with it: {opened:?}");
+        // No run: a ring is left as it is, and so is a shape that only touches the axis.
+        let ring = vec![p(10.0, -4.0), p(20.0, -4.0), p(20.0, 4.0), p(10.0, 4.0)];
+        assert_eq!(open_on_the_axis(ring.clone()), ring);
+        let kite = vec![p(0.0, 0.0), p(5.0, 5.0), p(0.0, 10.0), p(8.0, 5.0)];
+        assert_eq!(open_on_the_axis(kite.clone()), kite, "two touches, and no segment along it");
+        // Two runs: left as it was.
+        let two = vec![
+            p(0.0, 0.0),
+            p(0.0, 4.0),
+            p(5.0, 4.0),
+            p(5.0, 6.0),
+            p(0.0, 6.0),
+            p(0.0, 10.0),
+            p(9.0, 10.0),
+            p(9.0, 0.0),
+        ];
+        assert_eq!(open_on_the_axis(two.clone()), two);
     }
 
     /// A square of four lines, a triangle of three, a closed polyline and a stray line, in a

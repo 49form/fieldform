@@ -80,6 +80,7 @@ mod drawing_plane;
 mod placement;
 mod view_keys;
 mod verification;
+mod extensions;
 mod pick_trace;
 
 use app_state::*;
@@ -631,6 +632,8 @@ struct App {
     /// The handle under the cursor, for the hover highlight.
     gizmo_hover: Option<gizmo::Handle>,
     clipboard: Option<Clipboard>,
+    /// The extensions library: the last scan of the two folders, and one in flight.
+    extensions: app::extensions::ExtensionsState,
     /// The agent endpoint: whether one is published, who is listening, and the session attached to it.
     agent_link: AgentLink,
     /// A script being run, and what its `expect` lines have found.
@@ -937,6 +940,7 @@ impl eframe::App for App {
         self.guard_close(ui.ctx());
         self.show_discard_prompt(ui.ctx());
         self.show_file_picker_wait(ui.ctx());
+        self.drive_extensions(ui.ctx());
         // An experiment, off unless asked for: `FIELDFORM_KEEP_AWAKE=1` draws a frame every two
         // seconds while nothing else does, so a discrete card that powers down when unused never
         // gets the chance. It is here to find out whether the run of frames the display refuses

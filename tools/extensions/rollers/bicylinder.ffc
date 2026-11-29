@@ -1,0 +1,12 @@
+# Rollers > Bicylinder: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/rollers/bicylinder.ffc" --exit
+#
+# The Steinmetz solid where two cylinders of `radius` cross at right angles. The
+# larger of two cylinder distances: exact inside, short outside at the creases.
+
+param name=radius value=25
+number name=span expr="2.1 * radius + 4"
+expression text="max(sqrt(y*y + z*z), sqrt(x*x + z*z)) - radius" size=span,span,span divisor=1 claim=bound 'Bicylinder'
+saveextension name="Bicylinder" group="Rollers" -replace

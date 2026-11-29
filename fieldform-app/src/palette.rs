@@ -77,6 +77,21 @@ pub fn ranked(query: &str, recent: &[&str], ctx: &Ctx) -> Vec<Hit> {
     scored.into_iter().map(|(_, hit)| hit).collect()
 }
 
+/// The library's entries that match `query`, best first: `(Group › Name, the line that inserts
+/// it)`. Matched on the label, which holds both words, so *super* and *algebraic* both find
+/// *Algebraic surfaces › Superellipsoid*. Ranked below the commands, which is where the palette
+/// puts them: an entry is a thing to insert, not a thing the application does.
+pub fn ranked_extensions(query: &str, entries: Vec<(String, String)>) -> Vec<(String, String)> {
+    let q = query.trim().to_lowercase();
+    let mut scored: Vec<(i32, usize, (String, String))> = entries
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, entry)| Some((-fuzzy(&q, &entry.0)?, index, entry)))
+        .collect();
+    scored.sort_by_key(|(fit, index, _)| (*fit, *index));
+    scored.into_iter().map(|(_, _, entry)| entry).collect()
+}
+
 /// Whether `query` is a whole console line with arguments, which Enter runs as typed (§5.5): a
 /// verb the console knows, something after it, and an argument grammar the console reads.
 pub fn is_console_line(query: &str) -> bool {

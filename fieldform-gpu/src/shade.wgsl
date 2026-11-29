@@ -511,6 +511,56 @@ fn draft_tint(n: vec3<f32>, e: u32) -> vec3<f32> {
     return mix(read.origin.rgb, read.across.rgb, enough);
 }
 
+// A field plane's two sides, display values: the part's inside warm and the space about it cool,
+// which is the pair every reader of a signed value already expects, and far enough apart in
+// lightness to tell by that alone.
+const FIELD_INSIDE: vec3<f32> = vec3<f32>(0.93, 0.58, 0.26);
+const FIELD_OUTSIDE: vec3<f32> = vec3<f32>(0.30, 0.55, 0.86);
+
+// A section's field plane at one pixel: the field's reading there as bands.
+//
+// **Bands of the reading, not of distance**, which is the point of looking: a band is
+// `Camera.forward.w` millimetres of whatever the field says, so where the field is a true
+// distance the bands are evenly that far apart, and where a body's value is divided to stay a
+// lower bound they stand further apart by the divisor -- the understatement, seen. Alternate
+// bands are a shade apart, every band has a line and every fifth a heavier one, and nought, the
+// surface, is white.
+//
+// The lines are a pixel or two wide whatever the view, from how fast the reading changes between
+// this pixel and its neighbours on the plane; where bands crowd to under a few pixels the lines
+// fade out and leave the shades, rather than turning to noise.
+fn field_slice(pixel: vec2<u32>, index: u32, g: vec4<f32>) -> vec3<f32> {
+    let width = camera.frame.x;
+    let height = camera.frame.y;
+    let value = g.x;
+    let spacing = max(camera.forward.w, 1e-6);
+    var across = 0.0;
+    var down = 0.0;
+    if pixel.x + 1u < width && owners[index + 1u] == FIELD_PLANE {
+        across = gbuffer[index + 1u].x - value;
+    } else if pixel.x > 0u && owners[index - 1u] == FIELD_PLANE {
+        across = value - gbuffer[index - 1u].x;
+    }
+    if pixel.y + 1u < height && owners[index + width] == FIELD_PLANE {
+        down = gbuffer[index + width].x - value;
+    } else if pixel.y > 0u && owners[index - width] == FIELD_PLANE {
+        down = value - gbuffer[index - width].x;
+    }
+    // Millimetres of reading a pixel, and so pixels a band.
+    let rate = max(length(vec2<f32>(across, down)), spacing * 1e-4);
+    let bands = value / spacing;
+    let band = floor(bands);
+    let odd = band - 2.0 * floor(band * 0.5) > 0.5;
+    var color = select(FIELD_OUTSIDE, FIELD_INSIDE, value < 0.0) * select(1.0, 0.9, odd);
+    let to_line = abs(fract(bands + 0.5) - 0.5) * spacing / rate;
+    let to_fifth = abs(fract(bands / 5.0 + 0.5) - 0.5) * 5.0 * spacing / rate;
+    let line = (1.0 - smoothstep(0.5, 1.5, to_line)) * smoothstep(3.0, 6.0, spacing / rate);
+    let fifth = (1.0 - smoothstep(1.0, 2.0, to_fifth)) * smoothstep(3.0, 6.0, 5.0 * spacing / rate);
+    color = mix(color, color * 0.74, line);
+    color = mix(color, color * 0.46, fifth);
+    return mix(color, vec3<f32>(1.0), 1.0 - smoothstep(1.25, 2.25, abs(value) / rate));
+}
+
 const MAX_PAINTS: u32 = 8u;
 const PAINT_ISOPHOTES: u32 = 1u;
 const PAINT_HIGHLIGHTS: u32 = 2u;
@@ -874,6 +924,9 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     // was asked for over whatever room was chosen. Both are data rather than light, so from here
     // on the two share every path a painted pixel takes past exposure and the tonemap. Per pixel,
     // since a read paints one body and the rest are lit.
+    // A section's field plane, where the march left the field's reading in place of a normal:
+    // data, like a read, and painted before anything that would take that word for a normal.
+    let slice = hit && owners[index] == FIELD_PLANE;
     let read = select(-1, paint_of(owners[index]), hit);
     // **A draft read is laid over the body's light, not painted in its place**: the finish reads
     // through it, as it did when it was an overlay of the whole view. So its body is lit, and
@@ -881,7 +934,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     let draft = read >= 0 && shading.paints[u32(max(read, 0))].head.x == PAINT_DRAFT;
     let tint = select(-1, read, draft);
     let paint = select(read, -1, draft);
-    let painted = normals || paint >= 0;
+    let painted = normals || paint >= 0 || slice;
     // A saved image placed on another background later: a miss adds no colour and no coverage,
     // so what accumulates is premultiplied by coverage and is un-premultiplied at the end. The
     // lighting is untouched -- the dome still lights and reflects in the part; only the backdrop
@@ -889,7 +942,9 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     let transparent = shading.background.w > 0.5;
     var color = select(shading.background.rgb, vec3<f32>(0.0), transparent);
     if hit {
-        if paint >= 0 {
+        if slice {
+            color = field_slice(pixel, index, g);
+        } else if paint >= 0 {
             color = paint_body(pixel, index, g, u32(paint));
         } else if normals {
             // The ordinary mapping, so +Z reads mid-blue and a face turning away darkens: the

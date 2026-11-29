@@ -9,7 +9,12 @@
 // flat face and a seam on every curved one.
 
 struct Camera {
+    // xyz: where rays start under perspective. w: which of the section planes show the field
+    // across them rather than a solid cut, one bit a plane in the order of `sections`, as a whole
+    // number. Nought is none, which is every frame until somebody asks. See `FIELD_PLANE`.
     eye: vec4<f32>,
+    // xyz: the direction the camera looks along. w: how far apart a field plane's bands are, in
+    // millimetres of the field's own reading.
     forward: vec4<f32>,
     right: vec4<f32>,
     up: vec4<f32>,
@@ -85,6 +90,14 @@ struct Camera {
     // is shader text, so a roughness slider never costs a recompile.
     reflect: vec4<f32>,
 }
+
+// **The owner a pixel is written with where its ray came to rest on a section's field plane**
+// rather than on a body: the march leaves the field's own reading there in place of a normal, and
+// the lighting pass paints it. A section cuts a part to show what is inside it; a field plane
+// shows what the kernel holds across the same cut -- the value everything here is made of, inside
+// the part and out, which is the first thing to look at when a shape is not the shape expected.
+// One below the owner of a miss, so no body can have it.
+const FIELD_PLANE: u32 = 0xfffffffeu;
 
 struct Ray {
     origin: vec3<f32>,

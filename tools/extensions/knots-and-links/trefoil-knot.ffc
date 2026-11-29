@@ -1,0 +1,25 @@
+# Knots and links > Trefoil knot: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/knots-and-links/trefoil-knot.ffc" --exit
+#
+# A round tube of `wire` along a (2,3) torus knot reaching `radius` from its axis.
+# Each strand's nearest point is found by one Newton step, then measured exactly, so
+# the tube is round to within two percent and never fatter than `wire`. Safe by
+# measurement: the divisor is 1.15 times the densest measured rate for the wire's
+# share of the radius, held to a fifth (the knot touches itself near 0.3).
+# Every typed input is held inside the range where that holds by a derived number, so no
+# value typed breaks it; at the far ends of those ranges it draws slower.
+
+param name=radius value=25
+param name=wire value=4
+number name=held_radius expr="max(radius, 1)"
+number name=held_wire expr="clamp(wire, 0.01 * held_radius, 0.2 * held_radius)"
+number name=major expr="held_radius * 0.7"
+number name=minor expr="held_radius * 0.3"
+number name=shell_cap expr="1.25 * held_wire + 0.015 * held_radius"
+number name=rate expr="1.15 * (1 + 3 * (held_wire / held_radius)^2 + (4 * held_wire / held_radius)^8.5)"
+number name=span_xy expr="2 * (held_radius + held_wire) + 4"
+number name=span_z expr="2 * (minor + held_wire) + 4"
+expression text="max(min(sqrt(max(min((sqrt(x*x + y*y) - major)^2 + z*z + minor * minor - 2 * minor * (((sqrt(x*x + y*y) - major) * cos(atan2(y, x) * 1.5) + z * sin(atan2(y, x) * 1.5)) * cos((128.91550390443524 * minor * (z * cos(atan2(y, x) * 1.5) - (sqrt(x*x + y*y) - major) * sin(atan2(y, x) * 1.5)) / max(2.25 * minor * ((sqrt(x*x + y*y) - major) * cos(atan2(y, x) * 1.5) + z * sin(atan2(y, x) * 1.5)) + sqrt(x*x + y*y) * (major + minor * cos(atan2(y, x) * 1.5)), minor * minor))) + (z * cos(atan2(y, x) * 1.5) - (sqrt(x*x + y*y) - major) * sin(atan2(y, x) * 1.5)) * sin((128.91550390443524 * minor * (z * cos(atan2(y, x) * 1.5) - (sqrt(x*x + y*y) - major) * sin(atan2(y, x) * 1.5)) / max(2.25 * minor * ((sqrt(x*x + y*y) - major) * cos(atan2(y, x) * 1.5) + z * sin(atan2(y, x) * 1.5)) + sqrt(x*x + y*y) * (major + minor * cos(atan2(y, x) * 1.5)), minor * minor)))) + 4 * sqrt(x*x + y*y) * (major + minor * cos(atan2(y, x) * 1.5 + (128.91550390443524 * minor * (z * cos(atan2(y, x) * 1.5) - (sqrt(x*x + y*y) - major) * sin(atan2(y, x) * 1.5)) / max(2.25 * minor * ((sqrt(x*x + y*y) - major) * cos(atan2(y, x) * 1.5) + z * sin(atan2(y, x) * 1.5)) + sqrt(x*x + y*y) * (major + minor * cos(atan2(y, x) * 1.5)), minor * minor)))) * sin((128.91550390443524 * minor * (z * cos(atan2(y, x) * 1.5) - (sqrt(x*x + y*y) - major) * sin(atan2(y, x) * 1.5)) / max(2.25 * minor * ((sqrt(x*x + y*y) - major) * cos(atan2(y, x) * 1.5) + z * sin(atan2(y, x) * 1.5)) + sqrt(x*x + y*y) * (major + minor * cos(atan2(y, x) * 1.5)), minor * minor)) / 3)^2, (sqrt(x*x + y*y) - major)^2 + z*z + minor * minor + 2 * minor * (((sqrt(x*x + y*y) - major) * cos(atan2(y, x) * 1.5) + z * sin(atan2(y, x) * 1.5)) * cos((-128.91550390443524 * minor * (z * cos(atan2(y, x) * 1.5) - (sqrt(x*x + y*y) - major) * sin(atan2(y, x) * 1.5)) / max(-2.25 * minor * ((sqrt(x*x + y*y) - major) * cos(atan2(y, x) * 1.5) + z * sin(atan2(y, x) * 1.5)) + sqrt(x*x + y*y) * (major - minor * cos(atan2(y, x) * 1.5)), minor * minor))) + (z * cos(atan2(y, x) * 1.5) - (sqrt(x*x + y*y) - major) * sin(atan2(y, x) * 1.5)) * sin((-128.91550390443524 * minor * (z * cos(atan2(y, x) * 1.5) - (sqrt(x*x + y*y) - major) * sin(atan2(y, x) * 1.5)) / max(-2.25 * minor * ((sqrt(x*x + y*y) - major) * cos(atan2(y, x) * 1.5) + z * sin(atan2(y, x) * 1.5)) + sqrt(x*x + y*y) * (major - minor * cos(atan2(y, x) * 1.5)), minor * minor)))) + 4 * sqrt(x*x + y*y) * (major - minor * cos(atan2(y, x) * 1.5 + (-128.91550390443524 * minor * (z * cos(atan2(y, x) * 1.5) - (sqrt(x*x + y*y) - major) * sin(atan2(y, x) * 1.5)) / max(-2.25 * minor * ((sqrt(x*x + y*y) - major) * cos(atan2(y, x) * 1.5) + z * sin(atan2(y, x) * 1.5)) + sqrt(x*x + y*y) * (major - minor * cos(atan2(y, x) * 1.5)), minor * minor)))) * sin((-128.91550390443524 * minor * (z * cos(atan2(y, x) * 1.5) - (sqrt(x*x + y*y) - major) * sin(atan2(y, x) * 1.5)) / max(-2.25 * minor * ((sqrt(x*x + y*y) - major) * cos(atan2(y, x) * 1.5) + z * sin(atan2(y, x) * 1.5)) + sqrt(x*x + y*y) * (major - minor * cos(atan2(y, x) * 1.5)), minor * minor)) / 3)^2), 0)) - held_wire, 0.35 * (shell_cap - abs(sqrt((sqrt(x*x + y*y) - major)^2 + z*z) - minor))), rate * (abs(sqrt((sqrt(x*x + y*y) - major)^2 + z*z) - minor) - held_wire))" size=span_xy,span_xy,span_z divisor=rate claim=bound 'Trefoil'
+saveextension name="Trefoil knot" group="Knots and links" -replace

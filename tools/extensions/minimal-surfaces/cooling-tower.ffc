@@ -1,0 +1,24 @@
+# Minimal surfaces > Cooling tower: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/minimal-surfaces/cooling-tower.ffc" --exit
+#
+# A hyperboloid of one sheet: radius `waist` at the middle, `top` at the ends,
+# `height` tall, a skin of `thickness`. Made entirely of straight lines. Proved to
+# change no faster than one while the flare is moderate; the top is held so it is.
+# Every typed input is held inside the range verified by a derived number.
+
+param name=waist value=15
+param name=top value=25
+param name=height value=60
+param name=thickness value=2.5
+number name=held_waist expr="clamp(waist, 5, 24)"
+number name=held_height expr="clamp(height, 25, 120)"
+number name=held_top expr="clamp(top, held_waist, min(50, sqrt(held_waist^2 + (0.8 * held_height)^2)))"
+number name=held_thickness expr="clamp(thickness, 0.6, 8)"
+number name=slope expr="2 * sqrt(max(held_top*held_top - held_waist*held_waist, 0)) / held_height"
+number name=safety expr="max(1, slope*slope - 1)"
+number name=span_xy expr="2 * (held_top + held_thickness / 2 * sqrt(1 + slope*slope)) * 1.05 + 4"
+number name=span_z expr="held_height + 4"
+expression text="max(max((held_waist*held_waist + (slope*z)^2 - sqrt(x*x + y*y) * sqrt(held_waist*held_waist + (slope*z)^2)) / sqrt(held_waist*held_waist + (slope*z)^2 * (1 + slope*slope)), max(sqrt(x*x + y*y) - sqrt(held_waist*held_waist + (slope*z)^2), 0) * max(sqrt(max(x*x + y*y - held_waist*held_waist, 0)) - slope * abs(z), 0) / sqrt(max((slope * max(sqrt(x*x + y*y) - sqrt(held_waist*held_waist + (slope*z)^2), 0))^2 + max(sqrt(max(x*x + y*y - held_waist*held_waist, 0)) - slope * abs(z), 0)^2, 0.0000000001))) - held_thickness / 2, abs(z) - held_height / 2)" size=span_xy,span_xy,span_z divisor=safety claim=bound 'Tower'
+saveextension name="Cooling tower" group="Minimal surfaces" -replace

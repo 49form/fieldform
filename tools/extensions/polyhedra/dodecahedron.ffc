@@ -1,0 +1,12 @@
+# Polyhedra > Dodecahedron: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/polyhedra/dodecahedron.ffc" --exit
+#
+# Regular, twelve pentagons, centre to face `inradius`. The largest of twelve plane
+# distances: exact inside and over each face, short outside the edges.
+
+param name=inradius value=25
+number name=span expr="2.45 * inradius + 4"
+expression text="max(abs(y) + 1.618033988749895 * abs(z), abs(z) + 1.618033988749895 * abs(x), abs(x) + 1.618033988749895 * abs(y)) * 0.5257311121191336 - inradius" size=span,span,span divisor=1 claim=bound 'Dodecahedron'
+saveextension name="Dodecahedron" group="Polyhedra" -replace

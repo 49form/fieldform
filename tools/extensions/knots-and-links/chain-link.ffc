@@ -1,0 +1,16 @@
+# Knots and links > Chain link: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/knots-and-links/chain-link.ffc" --exit
+#
+# A ring of centreline radius `ring` stretched by `straight` either side along y, of
+# round wire `wire`: the distance to a stadium curve in a plane, less the wire. Exact.
+
+param name=straight value=15
+param name=ring value=12
+param name=wire value=4
+number name=span_x expr="2 * (ring + wire) + 4"
+number name=span_y expr="2 * (straight + ring + wire) + 4"
+number name=span_z expr="2 * wire + 4"
+expression text="sqrt((sqrt(x*x + max(abs(y) - straight, 0)^2) - ring)^2 + z*z) - wire" size=span_x,span_y,span_z divisor=1 claim=distance 'Link'
+saveextension name="Chain link" group="Knots and links" -replace

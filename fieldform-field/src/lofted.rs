@@ -221,6 +221,112 @@ pub enum LoftWallKind {
     },
 }
 
+/// A loft whose sections are held as they were drawn, in planes that lean to its path, rather
+/// than square to it: a straight path through sections that lie in parallel planes, such as a
+/// swept wing's root and tip.
+///
+/// **A shear, and nothing else.** Slide every plane parallel to the sections along itself, in
+/// proportion to how far it stands along their normal, and the leaning path stands upright with
+/// every section square to it -- each still in its own plane and its own shape. That upright
+/// loft is the one this file already builds. So a leaning loft is that one read at the point
+/// slid back ([`Lean::upright`]) and divided by the most the slide lengthens anything
+/// ([`Lean::stretch`]). Its ends are the sections' own planes, which is what lofting two parallel
+/// sections means; read square to a path they lean to, each end was cut across its section at the
+/// path's angle instead.
+///
+/// The owner, 2026-11-28, of the root and the tip section of one wing, the tip swept back: "it
+/// should be able to do that". It could not: with no centerline named the path was the cubic that
+/// leaves each section along its normal, which between two parallel sections set 45 degrees
+/// apart is an S tighter than the sections are wide, and was refused as folding through itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lean {
+    /// A point of the path, which the slide leaves where it is.
+    pub origin: Point3<f64>,
+    /// The sections' common normal, a unit vector pointing the way the path runs.
+    pub normal: Vector3<f64>,
+    /// How far a plane slides, along itself, for each millimetre it stands along `normal` from
+    /// `origin`: the path's direction over its part along the normal, less the normal. Square
+    /// to `normal`, and as long as the tangent of the lean.
+    pub slide: Vector3<f64>,
+}
+
+/// The sine of the angle under which two sections' planes count as parallel and a path as
+/// straight: a twentieth of a degree. Sections copied and moved are parallel exactly; this is for
+/// the ones placed by numbers that round.
+const PARALLEL: f64 = 1e-3;
+
+/// Whether every section lies in a plane parallel to the first's, and that plane's normal.
+/// `None` for a section too thin to have a plane, which is parallel to nothing.
+fn common_normal(sections: &[Vec<Point3<f64>>]) -> Option<Vector3<f64>> {
+    let mut normal: Option<Vector3<f64>> = None;
+    for points in sections {
+        let (_, n) = crate::plane_of(without_seam(points))?;
+        match normal {
+            None => normal = Some(n),
+            Some(first) if first.cross(&n).norm() > PARALLEL => return None,
+            Some(_) => {}
+        }
+    }
+    normal
+}
+
+impl Lean {
+    /// The lean of a straight `path` through `sections` that all lie in parallel planes, or
+    /// `None` where there is none to hold: sections not parallel, a path that bends, a path
+    /// lying in the sections' planes, or one already square to them.
+    pub fn of(sections: &[Vec<Point3<f64>>], path: &[Point3<f64>]) -> Option<Self> {
+        let (first, last) = (*path.first()?, *path.last()?);
+        let run = last - first;
+        let length = run.norm();
+        if length <= 1e-9 {
+            return None;
+        }
+        let along = run / length;
+        // Straight: no point of the walk further off its chord than rounding puts one.
+        if path.iter().any(|p| (p - first).cross(&along).norm() > PARALLEL * length) {
+            return None;
+        }
+        let normal = common_normal(sections)?;
+        let rise = normal.dot(&along);
+        // A path within the sections' own planes has no height to slide by.
+        if rise.abs() < PARALLEL {
+            return None;
+        }
+        let normal = if rise < 0.0 { -normal } else { normal };
+        let slide = along / rise.abs() - normal;
+        (slide.norm() > PARALLEL).then_some(Lean { origin: first, normal, slide })
+    }
+
+    /// `p` slid back to where it stands in the upright loft.
+    pub fn upright(&self, p: Point3<f64>) -> Point3<f64> {
+        p - self.slide * self.normal.dot(&(p - self.origin))
+    }
+
+    /// A point of the upright loft, slid out to where the leaning loft has it: [`Lean::upright`]
+    /// undone.
+    pub fn slid(&self, q: Point3<f64>) -> Point3<f64> {
+        q + self.slide * self.normal.dot(&(q - self.origin))
+    }
+
+    /// A gradient of the upright loft's field, as the leaning loft's is at the point slid from:
+    /// the transpose of the slide back. Not a unit vector.
+    pub fn leant(&self, gradient: Vector3<f64>) -> Vector3<f64> {
+        gradient - self.normal * self.slide.dot(&gradient)
+    }
+
+    /// What a reading of the upright loft is divided by to stay a lower bound once it is read
+    /// at a point slid back: the most the slide lengthens anything, which is the larger
+    /// singular value of a shear by `k`, `(k + sqrt(k^2 + 4)) / 2`.
+    ///
+    /// A plain wall owes only `sqrt(1 + k^2)`, as a leaning extrude's does. A section that
+    /// changes along the path, or a rim, has a slope along the normal too, and the larger figure
+    /// is the one that covers every direction a reading can change in.
+    pub fn stretch(&self) -> f64 {
+        let k = self.slide.norm();
+        0.5 * (k + (k * k + 4.0).sqrt())
+    }
+}
+
 /// Sections passed through in turn along a centerline.
 #[derive(Clone, Debug)]
 pub struct Lofted {
@@ -249,10 +355,21 @@ pub struct Lofted {
     rims: crate::graph_field::Rim,
     /// What a thin loft's sections are, or `None` for a solid one.
     wall: Option<LoftWallKind>,
+    /// How the loft leans, where its sections are held as drawn rather than square to its path:
+    /// everything above is then the upright loft's, and a point is slid back before it is read.
+    /// See [`Lean`].
+    lean: Option<Lean>,
 }
 
 /// The centerline a loft builds for itself when it is given none: a cubic from the first
 /// section's centroid to the last's, setting off along each one's own plane normal.
+///
+/// **Unless the sections all lie in parallel planes, and then it is the straight line between
+/// those two centroids** (2026-11-28), each section held in its own plane along it ([`Lean`]).
+/// Setting off along the normals of two parallel sections that are not in line makes an S, and
+/// nobody lofting a wing's root to its swept tip means an S: they mean the straight wing, and
+/// the S between sections wider than it is long folds and was refused. Sections in line are
+/// joined by the same straight line either way.
 ///
 /// **Derived at compile from the sections, and never stored.** A stored spine would be a
 /// second description of where the sections are, and the two would drift the moment one was
@@ -299,6 +416,10 @@ pub fn derived_centerline_cubic(sections: &[Vec<Point3<f64>>]) -> Option<[Point3
         return None;
     }
     let along = chord / span;
+    if common_normal(sections).is_some() {
+        let handle = along * (span / 3.0);
+        return Some([a, a + handle, b - handle, b]);
+    }
     // Each end's own plane normal, turned to point the way the path travels. A section whose
     // normal is square to the chord says nothing about direction, so the chord answers.
     let facing = |points: &Vec<Point3<f64>>| {
@@ -1481,6 +1602,7 @@ impl Lofted {
             curve_reach,
             rims: crate::graph_field::Rim::default(),
             wall: wall.map(|(_, kind)| kind),
+            lean: None,
         })
     }
 
@@ -1508,6 +1630,31 @@ impl Lofted {
     /// one every reader of these sections shares (`build_loft`'s memo), and rims are the block's.
     pub fn with_rims(&self, rims: crate::graph_field::Rim) -> Self {
         Lofted { rims, ..self.clone() }
+    }
+
+    /// The same loft read leaning: one built upright, from sections and a path slid back
+    /// ([`Lean::upright`]), and read at each point slid back the same way. Its bound takes what
+    /// the slide can lengthen, so it is asked once, of the upright build.
+    pub fn leaning(&self, lean: Lean) -> Self {
+        Lofted { lean: Some(lean), stretch: self.stretch * lean.stretch(), ..self.clone() }
+    }
+
+    /// How the loft leans, or `None` for one read square to its path. Every polyline and number
+    /// this hands out -- the path, the frame, the sections, the stations -- is the upright
+    /// loft's, and a reader that takes them reads at the point slid back, as the shader does.
+    pub fn lean(&self) -> Option<Lean> {
+        self.lean
+    }
+
+    /// The centerline where it was drawn or derived, in world millimetres: [`Lofted::spine`]
+    /// itself for a loft read square to its path, and slid out to where it leans for one that
+    /// leans. What a reader draws. The shader is handed `spine`, the upright one, and slides its
+    /// point back to it.
+    pub fn path_as_drawn(&self) -> Vec<Point3<f64>> {
+        match self.lean {
+            Some(lean) => self.spine.points().iter().map(|p| lean.slid(*p)).collect(),
+            None => self.spine.points().to_vec(),
+        }
     }
 
     /// How deep the material goes in the first and the last section, the shallower of the two --
@@ -1847,6 +1994,9 @@ impl Lofted {
 
 impl ScalarField for Lofted {
     fn distance(&self, p: Point3<f64>) -> f64 {
+        // A leaning loft is the upright one read at the point slid back; its divisor is in the
+        // stretch already (`Lofted::leaning`).
+        let p = self.lean.map_or(p, |lean| lean.upright(p));
         let Some(near) = self.spine.nearest(p) else {
             return f64::INFINITY;
         };
@@ -2599,31 +2749,55 @@ mod tests {
     }
 
     /// **The derived centerline sets off along each end section's own normal**, which is what
-    /// makes two parallel circles offset sideways produce an S rather than a straight line
+    /// makes two circles that face different ways produce a bend rather than a straight line
     /// through them. The loft spec §3's acceptance.
+    ///
+    /// **And two in parallel planes are joined by the straight line**, each held in its own
+    /// plane along it (§16): that was this test's own case, an S between two level circles set
+    /// apart sideways, until the owner lofted a wing's root to its swept tip and the S between
+    /// those was refused as folding.
     #[test]
     fn a_derived_centerline_leaves_each_section_along_its_own_normal() {
-        // Two circles in parallel planes (both normal to +z), offset in x: the path has to
-        // leave the first going up, bend across, and arrive at the second going up.
+        // Two circles offset in x and z, the second turned a quarter of a radian about Y: the
+        // path has to leave the first going up and arrive at the second the way it faces.
         let a = circle(10.0, 0.0, 64);
-        let b: Vec<Point3<f64>> =
-            circle(10.0, 60.0, 64).iter().map(|p| p + Vector3::new(40.0, 0.0, 0.0)).collect();
-        let path = derived_centerline(&[a, b], 48).expect("two sections give a path");
+        let turn = 0.25f64;
+        let facing = Vector3::new(turn.sin(), 0.0, turn.cos());
+        let b: Vec<Point3<f64>> = circle(10.0, 0.0, 64)
+            .iter()
+            .map(|p| Point3::new(40.0 + p.x * turn.cos(), p.y, 60.0 - p.x * turn.sin()))
+            .collect();
+        let path = derived_centerline(&[a.clone(), b], 48).expect("two sections give a path");
         let n = path.len();
         let start = (path[1] - path[0]).normalize();
         let end = (path[n - 1] - path[n - 2]).normalize();
-        // Both ends run along the sections' own normal, +z, to within the sampling.
+        // Both ends run along the sections' own normals, to within the sampling.
         assert!(start.dot(&Vector3::z()) > 0.999, "it leaves along the first normal: {start:?}");
-        assert!(end.dot(&Vector3::z()) > 0.999, "and arrives along the last: {end:?}");
-        // And it is an S: the middle has crossed most of the way in x while the ends have not.
-        let middle = path[n / 2];
-        assert!(
-            middle.x > 15.0 && middle.x < 25.0,
-            "the path should cross in the middle, not at an end: {middle:?}"
-        );
+        assert!(end.dot(&facing) > 0.999, "and arrives along the last: {end:?}");
+        // Which is not the way from one to the other: it bends.
+        let chord = Vector3::new(40.0, 0.0, 60.0).normalize();
+        assert!(start.dot(&chord) < 0.9, "it does not set off toward the other section: {start:?}");
         // It starts and ends at the two centroids.
         assert!((path[0] - Point3::origin()).norm() < 1e-9);
         assert!((path[n - 1] - Point3::new(40.0, 0.0, 60.0)).norm() < 1e-9);
+
+        // The same two level: every leg runs straight from one middle to the other, and the
+        // sections lean along it by 40 mm across for 60 mm up.
+        let level: Vec<Point3<f64>> =
+            circle(10.0, 60.0, 64).iter().map(|p| p + Vector3::new(40.0, 0.0, 0.0)).collect();
+        let sections = [a, level];
+        let path = derived_centerline(&sections, 48).expect("two sections give a path");
+        for leg in path.windows(2) {
+            let way = (leg[1] - leg[0]).normalize();
+            assert!(way.dot(&chord) > 1.0 - 1e-12, "a straight line between parallel sections: {way:?}");
+        }
+        let lean = Lean::of(&sections, &path).expect("parallel and out of line");
+        assert!((lean.normal - Vector3::z()).norm() < 1e-9, "{:?}", lean.normal);
+        assert!((lean.slide - Vector3::new(40.0 / 60.0, 0.0, 0.0)).norm() < 1e-9, "{:?}", lean.slide);
+        // Slid back, the far section stands over the near one and the path stands up.
+        let over = lean.upright(Point3::new(40.0, 0.0, 60.0));
+        assert!((over - Point3::new(0.0, 0.0, 60.0)).norm() < 1e-9, "{over:?}");
+        assert!((lean.slid(over) - Point3::new(40.0, 0.0, 60.0)).norm() < 1e-9, "and out again");
     }
 
     /// A loft on its own derived centerline is an ordinary loft: the two circles above station

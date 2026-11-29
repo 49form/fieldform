@@ -244,61 +244,70 @@ impl App {
     }
 
     /// Verify (§3.2): the block compiled alone, its region sampled, and the three measurements
-    /// the design names taken with the checks that already exist.
+    /// the design names taken with the checks that already exist ([`measure_written`]).
     pub(crate) fn verify_written(&mut self, id: NodeId) {
         let graph = self.part_graph().clone();
-        let Some(Node::Expression { divisor, .. }) = graph.node(id).cloned() else { return };
-        let alone = expect::graph_of(&graph, id);
-        let Some((lo, hi)) = fieldform_field::part_extent(&self.doc, &alone).as_box() else {
-            self.warn("the written field has no region to sample");
-            return;
-        };
-        let field = match fieldform_field::GraphField::compile_graph(&self.doc, &alone, MEASURE_TOLERANCE_MM) {
-            Ok(f) => f,
-            Err(e) => {
-                self.warn(format!("the written field cannot be measured: {e}"));
+        let measured = match measure_written(&self.doc, &graph, id) {
+            Ok(Some(measured)) => measured,
+            Ok(None) => return,
+            Err(why) => {
+                self.warn(why);
                 return;
             }
         };
-        // Scattered through the region, off every lattice.
-        let span = hi - lo;
-        let probes: Vec<Point3<f64>> = (0..4000)
-            .map(|i| {
-                let t = i as f64 + 0.37;
-                let u = |a: f64| 0.5 + 0.5 * (t * a).sin();
-                Point3::new(lo.x + span.x * u(0.618), lo.y + span.y * u(0.271), lo.z + span.z * u(0.173))
-            })
-            .collect();
-        use fieldform_field::ScalarField as _;
-        let readings: Vec<f64> = probes.iter().map(|p| field.distance(*p)).collect();
-        let missing = readings.iter().filter(|d| **d > 1e100).count();
-        let outside: Vec<Point3<f64>> = probes.iter().zip(&readings).filter(|(_, d)| **d > 0.0 && **d < 1e100).map(|(p, _)| *p).collect();
-        let step = (span.x.max(span.y).max(span.z) * 0.002).max(1e-4);
-        let overstatement = fieldform_field::overstatement(&field, &outside, &fieldform_field::probe_directions(), step, 1.2);
-        // Away from the surface and the region's own faces, where a gradient is defined.
-        let inner: Vec<Point3<f64>> = probes
-            .iter()
-            .zip(&readings)
-            .filter(|(p, d)| d.abs() > step * 4.0 && **d < 1e100 && (lo.x + step * 4.0..hi.x - step * 4.0).contains(&p.x) && (lo.y + step * 4.0..hi.y - step * 4.0).contains(&p.y) && (lo.z + step * 4.0..hi.z - step * 4.0).contains(&p.z))
-            .map(|(p, _)| *p)
-            .collect();
-        let deviation = fieldform_field::gradient_deviation(&field, &inner, step * 0.5);
-        let k_now = self.resolve(divisor);
-        // A gradient over one is the rate the divisor has to cover: the value is already over
-        // `k`, so the rate it reaches times `k` is what `k` should have been.
-        let suggested = (overstatement > 1e-9 || deviation > 0.02).then_some(k_now * (1.0 + deviation));
         let when = image_export::now_tokens();
-        self.written.verdicts.insert(
-            id,
-            WrittenVerdict { overstatement, deviation, missing, probes: probes.len(), suggested, when: format!("{} {}", when.0, when.1) },
-        );
+        let WrittenVerdict { overstatement, deviation, missing, probes, suggested, .. } = measured;
+        self.written.verdicts.insert(id, WrittenVerdict { when: format!("{} {}", when.0, when.1), ..measured });
         let name = self.derived_label(id);
         if overstatement > 1e-9 {
-            self.warn(format!("{name} overstates the distance by {overstatement:.3} mm: a ray following it walks through the surface. A divisor of {:.3} would keep the contract.", k_now * (1.0 + deviation)));
+            self.warn(format!("{name} overstates the distance by {overstatement:.3} mm: a ray following it walks through the surface. A divisor of {:.3} would keep the contract.", suggested.unwrap_or_default()));
         } else {
-            self.say(format!("{name}: never overstates; gradient off unit by {deviation:.3}; {missing} of {} points have no value", probes.len()));
+            self.say(format!("{name}: never overstates; gradient off unit by {deviation:.3}; {missing} of {probes} points have no value"));
         }
     }
+}
+
+/// Verify's measurement of Expression block `id` in `graph`, apart from the application: the
+/// block compiled alone, 4000 points scattered through its region, and the overstatement, the
+/// gradient's departure from one and the points with no value read off them. `Ok(None)` when
+/// `id` is not an Expression block. **The one measurement**, so a test that verifies a bundled
+/// extension reads exactly what the panel's Verify reads.
+pub(crate) fn measure_written(doc: &Document, graph: &Graph, id: NodeId) -> Result<Option<WrittenVerdict>, String> {
+    let Some(Node::Expression { divisor, .. }) = graph.node(id).cloned() else { return Ok(None) };
+    let alone = expect::graph_of(graph, id);
+    let Some((lo, hi)) = fieldform_field::part_extent(doc, &alone).as_box() else {
+        return Err("the written field has no region to sample".to_string());
+    };
+    let field = fieldform_field::GraphField::compile_graph(doc, &alone, MEASURE_TOLERANCE_MM)
+        .map_err(|e| format!("the written field cannot be measured: {e}"))?;
+    // Scattered through the region, off every lattice.
+    let span = hi - lo;
+    let probes: Vec<Point3<f64>> = (0..4000)
+        .map(|i| {
+            let t = i as f64 + 0.37;
+            let u = |a: f64| 0.5 + 0.5 * (t * a).sin();
+            Point3::new(lo.x + span.x * u(0.618), lo.y + span.y * u(0.271), lo.z + span.z * u(0.173))
+        })
+        .collect();
+    use fieldform_field::ScalarField as _;
+    let readings: Vec<f64> = probes.iter().map(|p| field.distance(*p)).collect();
+    let missing = readings.iter().filter(|d| **d > 1e100).count();
+    let outside: Vec<Point3<f64>> = probes.iter().zip(&readings).filter(|(_, d)| **d > 0.0 && **d < 1e100).map(|(p, _)| *p).collect();
+    let step = (span.x.max(span.y).max(span.z) * 0.002).max(1e-4);
+    let overstatement = fieldform_field::overstatement(&field, &outside, &fieldform_field::probe_directions(), step, 1.2);
+    // Away from the surface and the region's own faces, where a gradient is defined.
+    let inner: Vec<Point3<f64>> = probes
+        .iter()
+        .zip(&readings)
+        .filter(|(p, d)| d.abs() > step * 4.0 && **d < 1e100 && (lo.x + step * 4.0..hi.x - step * 4.0).contains(&p.x) && (lo.y + step * 4.0..hi.y - step * 4.0).contains(&p.y) && (lo.z + step * 4.0..hi.z - step * 4.0).contains(&p.z))
+        .map(|(p, _)| *p)
+        .collect();
+    let deviation = fieldform_field::gradient_deviation(&field, &inner, step * 0.5);
+    let k_now = divisor.resolve(&|p| doc.parameter_value(p)).unwrap_or(0.0);
+    // A gradient over one is the rate the divisor has to cover: the value is already over
+    // `k`, so the rate it reaches times `k` is what `k` should have been.
+    let suggested = (overstatement > 1e-9 || deviation > 0.02).then_some(k_now * (1.0 + deviation));
+    Ok(Some(WrittenVerdict { overstatement, deviation, missing, probes: probes.len(), suggested, when: String::new() }))
 }
 
 #[cfg(test)]

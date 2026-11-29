@@ -422,7 +422,12 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// The same minor lets a curvature comb read the outline a section cuts from a body: `section`, a
 /// section and a body, in place of `curve`, which is then left out. A curve comb is written as
 /// before; a 3.36 build refuses one on a section by its unknown field, as 3.34 refuses a crease.
-pub(crate) const FORMAT_MINOR: u32 = 37;
+///
+/// 3.38 lets a section cut show the field across its plane (2026-11-28): `field`, true, on a cut
+/// in `view/sections.json`, and left out while it is off, so a section that cuts solid is
+/// written exactly as before. A 3.37 build refuses a document holding one that shows the field,
+/// by the unknown field, as 3.34 refuses a crease: a cut's shape denies what it does not know.
+pub(crate) const FORMAT_MINOR: u32 = 38;
 
 /// Why a `.fform` container or the document in it could not be read or written.
 #[derive(thiserror::Error, Debug)]

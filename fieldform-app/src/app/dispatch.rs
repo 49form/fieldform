@@ -238,6 +238,9 @@ impl App {
             "edit.duplicate" => self.duplicate_selection(),
             "edit.paste" => self.paste(true),
             "edit.paste_here" => self.paste_at_hover(),
+            "extensions.library" => self.extensions_command(args),
+            "extensions.insert" => self.extension_command(args),
+            "extensions.save" => self.save_extension_command(args),
             "profile.join" => self.join_selected(),
             "profile.ungroup" => self.ungroup_selected(),
             "profile.align" => self.align_command(args),
@@ -409,6 +412,7 @@ impl App {
             "console.clear" => self.console.log.clear(),
             "view.section" => self.toggle_section(),
             "view.section_new" => self.section_new_command(args),
+            "view.section_field" => self.section_field_from_console(args),
             "file.new" => self.new_document(),
             // `open file="C:/in/part.fform"` opens it without the dialog; `open` alone asks.
             "file.open" => {

@@ -1,0 +1,14 @@
+# Rollers > Oloid: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/rollers/oloid.ffc" --exit
+#
+# The convex hull of two equal circles in perpendicular planes, which rolls with its
+# whole surface. The application's own Oloid block, with its two numbers as inputs:
+# a spread of one is the oloid, the square root of two the two-circle roller.
+# An exact distance (the block's own).
+
+param name=radius value=25
+param name=spread value=1
+oloid radius=radius spread=spread 'Oloid'
+saveextension name="Oloid" group="Rollers" -replace

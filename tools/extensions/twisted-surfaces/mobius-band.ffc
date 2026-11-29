@@ -1,0 +1,28 @@
+# Twisted surfaces > Mobius band: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/twisted-surfaces/mobius-band.ffc" --exit
+#
+# A band of `width` and `thickness` round a circle of `radius`, turning `half_twists`
+# half turns on the way: one is the Mobius band, two a twisted ring, three and more
+# stranger. The section is a box turned with the angle round the ring; its rate is
+# argued in closed form from the inputs and is the divisor.
+# Every typed input is held inside the range where that holds by a derived number, so no
+# value typed breaks it; at the far ends of those ranges it draws slower.
+
+param name=radius value=25
+param name=width value=16
+param name=thickness value=2
+param name=half_twists value=1
+number name=held_width expr="max(width, 0.5)"
+number name=held_thickness expr="max(thickness, 0.2)"
+number name=turn expr="clamp(round(half_twists), -8, 8) / 2"
+number name=reach expr="sqrt(held_width^2 + held_thickness^2) / 2"
+number name=held_radius expr="max(radius, 1.4 * reach)"
+number name=cap_reach expr="1.2 * reach + 0.01 * held_radius"
+number name=outer expr="(reach + cap_reach) / 2"
+number name=rate expr="sqrt(1 + (turn * outer / (held_radius - outer))^2)"
+number name=span_xy expr="2 * (held_radius + reach) + 4"
+number name=span_z expr="2 * reach + 4"
+expression text="max(min(max(abs(((sqrt(x*x + y*y) - held_radius) * cos(atan2(y, x) * turn) + z * sin(atan2(y, x) * turn))) - held_width / 2, abs((z * cos(atan2(y, x) * turn) - (sqrt(x*x + y*y) - held_radius) * sin(atan2(y, x) * turn))) - held_thickness / 2), rate * (cap_reach - sqrt((sqrt(x*x + y*y) - held_radius)^2 + z*z))), rate * (sqrt((sqrt(x*x + y*y) - held_radius)^2 + z*z) - reach))" size=span_xy,span_xy,span_z divisor=rate claim=bound 'Mobius'
+saveextension name="Mobius band" group="Twisted surfaces" -replace

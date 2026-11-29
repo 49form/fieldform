@@ -24,6 +24,26 @@
 //! own `occlude` entry is compiled and timed as well, since `Renderer::new` does not make it.
 //! This is how four partial revolves' 106 s was laid at their normal's door
 //! (the round chamfer spec §4.4).
+//!
+//! **And a frame can be timed finishing on the outline, from the grid the viewport bakes.**
+//! `FIELDFORM_EXACT_FINISH=1` finishes every ray on its section's outline, as a still does;
+//! `FIELDFORM_PROFILE_TOLERANCE_MM=<mm>` bakes the sections to that tolerance in place of this
+//! example's own, and `FIELDFORM_DISPLAY_READS=1` widens the band by the occlusion's reach as the
+//! application does -- together the grid a rung of the display gives the document, which is what
+//! the exact read's lists are as long as. `FIELDFORM_FOV=<degrees>` narrows the timed frames' view
+//! from 45, for a part that stands small in a frame fitted to a loose box.
+//!
+//! **And every hit of one view can be judged against the field.** `FIELDFORM_HITS=<stem>` draws
+//! one frame looking at `FIELDFORM_HITS_AT=x,y,z` from the direction `FIELDFORM_HITS_FROM=x,y,z`
+//! (`FIELDFORM_HITS_FAR` millimetres off, `FIELDFORM_HITS_FOV` degrees wide), and for each hit
+//! asks the CPU field how far the point is from its surface and which way its gradient points:
+//! the picture is written lit by the shader's normals, red by how far each stands from the
+//! gradient and blue where the hit is off the surface, and the counts are printed. Nothing is
+//! timed in such a run. It is how a strip of wrong shading along a thin edge is told from a
+//! strip of real surface. `FIELDFORM_HITS_PLANE=nx,ny,nz,offset` cuts the view with that plane
+//! and shows the field across it (`Camera::field_planes`): every pixel resting on the plane is
+//! then judged by what the shader read there against what the CPU field reads at the same
+//! point, which is the two fields compared over a whole slice rather than along a surface.
 
 use fieldform_gpu::{generate, Camera, Renderer};
 use fieldform_scene::{Node, ParamRef};
@@ -42,6 +62,173 @@ const STILL_LOOP: &str = "for (var i = 0u; i < OCCLUSION_SAMPLES + SHADOW_STEPS;
 
 /// The entry points a still's reflections are compiled from.
 const REFLECT_ENTRIES: [&str; 2] = ["reflect_march", "reflect_normals"];
+
+/// Three numbers from an environment variable, or `or` when it is not set.
+fn triple(name: &str, or: [f64; 3]) -> Vector3<f64> {
+    let read: Vec<f64> = std::env::var(name)
+        .map(|v| v.split(',').map(|n| n.trim().parse().expect("a number")).collect())
+        .unwrap_or_else(|_| or.to_vec());
+    Vector3::new(read[0], read[1], read[2])
+}
+
+/// One frame of one view, each hit judged against the CPU field: how far off its surface the hit
+/// stands, and how far the shader's normal stands from the field's gradient there.
+fn judge_hits(
+    renderer: &Renderer,
+    cpu: &fieldform_field::GraphField,
+    stem: &str,
+    scene: (Point3<f64>, f64),
+    budget: u32,
+    value_scale: f64,
+) {
+    use fieldform_field::ScalarField;
+    use rayon::prelude::*;
+    let number = |name: &str, or: f64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+    let target = Point3::from(triple("FIELDFORM_HITS_AT", [scene.0.x, scene.0.y, scene.0.z]));
+    let from = triple("FIELDFORM_HITS_FROM", [1.6, 1.2, 0.9]).normalize();
+    let eye = target + from * number("FIELDFORM_HITS_FAR", scene.1 * 2.0);
+    let (w, h) = (900u32, 900u32);
+    let mut camera = Camera::looking_at(eye, target, Vector3::z(), scene, number("FIELDFORM_HITS_FOV", 30.0), 1.0);
+    camera.value_scale = value_scale;
+    camera.exact_finish = std::env::var_os("FIELDFORM_EXACT_FINISH").is_some();
+    if let Ok(plane) = std::env::var("FIELDFORM_HITS_PLANE") {
+        let n: Vec<f64> = plane.split(',').map(|v| v.trim().parse().expect("a number")).collect();
+        camera.sections = fieldform_gpu::Sections::of(&[(Vector3::new(n[0], n[1], n[2]).normalize(), n[3])]);
+        camera.field_planes = 1;
+        camera.start_at_scene = true;
+    }
+    let started = std::time::Instant::now();
+    let hits = renderer.render(&camera, w, h, budget).expect("renders");
+    println!("the judged frame: {:.1} ms, read back", started.elapsed().as_secs_f64() * 1000.0);
+    let ray_of = |i: usize| {
+        let (px, py) = ((i as u32 % w) as f64 + 0.5, (i as u32 / w) as f64 + 0.5);
+        let u = (px / f64::from(w) * 2.0 - 1.0) * camera.half_height * camera.aspect;
+        let v = (1.0 - py / f64::from(h) * 2.0) * camera.half_height;
+        (camera.forward + camera.right * u + camera.up * v).normalize()
+    };
+    // For each hit: the field's reading there, and the angle from its gradient to the normal.
+    let judged: Vec<Option<(f64, f64)>> = hits
+        .par_iter()
+        .enumerate()
+        .map(|(i, hit)| {
+            if !hit.is_hit() {
+                return None;
+            }
+            let at = camera.eye + ray_of(i) * hit.depth;
+            let step = 0.01;
+            let gradient = Vector3::new(
+                cpu.distance(at + Vector3::x() * step) - cpu.distance(at - Vector3::x() * step),
+                cpu.distance(at + Vector3::y() * step) - cpu.distance(at - Vector3::y() * step),
+                cpu.distance(at + Vector3::z() * step) - cpu.distance(at - Vector3::z() * step),
+            );
+            let turned = gradient
+                .try_normalize(1e-12)
+                .map_or(180.0, |g| g.dot(&hit.normal).clamp(-1.0, 1.0).acos().to_degrees());
+            Some((cpu.distance(at), turned))
+        })
+        .collect();
+    // The plane's pixels, where there are any: the shader's reading against the CPU's at the
+    // same point, signs first, since a sign is a solid where there is none.
+    let slice: Vec<(usize, f64, f64)> = hits
+        .par_iter()
+        .enumerate()
+        .filter_map(|(i, hit)| hit.field().map(|read| (i, read, cpu.distance(camera.eye + ray_of(i) * hit.depth))))
+        .collect();
+    if !slice.is_empty() {
+        let mut rgb = vec![24u8; hits.len() * 3];
+        let (mut apart, mut other_sign, mut over) = (Vec::with_capacity(slice.len()), 0usize, 0usize);
+        for (i, read, field) in &slice {
+            let wrong = (*read < 0.0) != (*field < 0.0) && read.abs().max(field.abs()) > 0.05;
+            other_sign += usize::from(wrong);
+            over += usize::from(*read > *field + 0.05);
+            apart.push(read - field);
+            let shade = if wrong { [255, 0, 0] } else if *field < 0.0 { [214, 134, 60] } else { [70, 126, 198] };
+            // Darker in alternate 10 mm bands of the CPU's reading, so the slice can be read.
+            let band = if (field / 10.0).floor().rem_euclid(2.0) < 0.5 { 1.0 } else { 0.82 };
+            for (c, v) in shade.iter().enumerate() {
+                rgb[i * 3 + c] = (f64::from(*v) * if wrong { 1.0 } else { band }) as u8;
+            }
+        }
+        apart.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let file = format!("{stem}-plane.png");
+        image::save_buffer(&file, &rgb, w, h, image::ColorType::Rgb8).expect("writable");
+        println!(
+            "the plane: {} pixels; the shader's reading less the field's is {:.3} / {:.3} / {:.3} mm (least, median, most); \
+             {other_sign} read the other sign and {over} read more than the field does; wrote {file}",
+            slice.len(),
+            apart[0],
+            apart[apart.len() / 2],
+            apart[apart.len() - 1],
+        );
+    }
+    let light = (camera.forward * -1.0 + camera.up * 0.6 + camera.right * 0.35).normalize();
+    let mut rgb = Vec::with_capacity(hits.len() * 3);
+    let mut turns: Vec<f64> = Vec::new();
+    let mut readings: Vec<f64> = Vec::new();
+    let mut depths: Vec<f64> = Vec::new();
+    let (mut off, mut away) = (0usize, 0usize);
+    for (i, (hit, judged)) in hits.iter().zip(&judged).enumerate() {
+        let Some((reading, turned)) = judged else {
+            rgb.extend_from_slice(&[24, 26, 30]);
+            continue;
+        };
+        turns.push(*turned);
+        readings.push(*reading);
+        depths.push(hit.depth);
+        off += usize::from(reading.abs() > 0.05);
+        away += usize::from(hit.normal.dot(&ray_of(i)) > 0.0);
+        let shade = 0.15 + 0.85 * hit.normal.dot(&light).max(0.0);
+        let grey = (shade * 170.0) as u8;
+        let red = (turned / 30.0).min(1.0);
+        let blue = if reading.abs() > 0.05 { 1.0 } else { 0.0 };
+        rgb.extend_from_slice(&[
+            (f64::from(grey) + (255.0 - f64::from(grey)) * red) as u8,
+            (f64::from(grey) * (1.0 - red) * (1.0 - blue)) as u8,
+            (f64::from(grey) * (1.0 - red) + (255.0 - f64::from(grey)) * blue) as u8,
+        ]);
+    }
+    turns.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let at = |f: f64| turns.get(((turns.len() as f64 - 1.0) * f) as usize).copied().unwrap_or(0.0);
+    let over = |deg: f64| turns.iter().filter(|t| **t > deg).count();
+    readings.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    depths.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let spread = |v: &[f64]| match (v.first(), v.get(v.len() / 2), v.last()) {
+        (Some(least), Some(middle), Some(most)) => format!("{least:.3} / {middle:.3} / {most:.3}"),
+        _ => String::from("none"),
+    };
+    println!(
+        "the field at the hits, least / median / most: {} mm; their depths: {} mm",
+        spread(&readings),
+        spread(&depths),
+    );
+    let file = format!("{stem}.png");
+    image::save_buffer(&file, &rgb, w, h, image::ColorType::Rgb8).expect("writable");
+    println!(
+        "hits: {} of {}; {off} more than 0.05 mm off the surface, {away} normals facing away; the normal stands from the \
+         field's gradient by a median {:.2}\u{b0}, {:.2}\u{b0} at the 90th percentile, {:.2}\u{b0} at the 99th, {:.1}\u{b0} at \
+         most; {} over 5\u{b0} and {} over 20\u{b0}; wrote {file}",
+        turns.len(),
+        hits.len(),
+        at(0.5),
+        at(0.9),
+        at(0.99),
+        at(1.0),
+        over(5.0),
+        over(20.0),
+    );
+}
+
+/// How wide the timed frames look, in degrees: 45, or what `FIELDFORM_FOV` names. A part whose
+/// box is loose stands small in a frame fitted to the box, and narrower is nearer how it is
+/// looked at.
+fn field_of_view() -> f64 {
+    std::env::var("FIELDFORM_FOV").ok().and_then(|v| v.parse().ok()).unwrap_or(45.0)
+}
+
+/// What a section is baked to: this example's own tolerance, or the one a run names.
+fn profile_tolerance() -> f64 {
+    std::env::var("FIELDFORM_PROFILE_TOLERANCE_MM").ok().and_then(|v| v.parse().ok()).unwrap_or(PROFILE_TOLERANCE_MM)
+}
 
 /// The CPU's compile of what the application would draw, and how long it took: `drawn` with
 /// every body that fails to build on its own taken out, by the application's rule -- the whole
@@ -332,16 +519,24 @@ fn main() {
                         Point3::from(rotation.inverse_transform_vector(&(p.coords - origin)))
                     };
                     let profile = match graph.node(node) {
-                        Some(Node::Revolve { .. }) => fieldform_field::Profile::about_axis(&world, into),
+                        Some(Node::Revolve { angle, sides, .. }) => fieldform_field::Profile::about_axis(
+                            &world,
+                            into,
+                            fieldform_field::revolve_is_whole(doc, angle, sides),
+                        ),
                         _ => fieldform_field::Profile::in_plane(&world, into, PROFILE_TOLERANCE_MM),
                     }
                     .expect("planar");
                     let points: Vec<Point3<f64>> =
                         profile.points().iter().map(|p| Point3::new(p.x, p.y, 0.0)).collect();
-                    let reads = fieldform_field::profile_reads_out_to(doc, graph, node);
+                    let lands = fieldform_field::profile_reads_out_to(doc, graph, node);
+                    let mut reads = lands;
+                    if std::env::var_os("FIELDFORM_DISPLAY_READS").is_some() {
+                        reads = fieldform_field::reads_widened(reads, fieldform_gpu::Occlusion::reach(size * 0.5));
+                    }
                     let (lo, hi) = profile.bounds();
-                    let bake = fieldform_field::bake_cells((hi - lo).max(), PROFILE_TOLERANCE_MM, reads)
-                        .map(|cells| profile.baked(cells, reads))
+                    let bake = fieldform_field::bake_cells((hi - lo).max(), profile_tolerance(), reads)
+                        .map(|cells| profile.baked_landing(cells, reads, lands))
                         .and_then(|p| p.bake().cloned());
                     (points, bake)
                 }
@@ -377,6 +572,8 @@ fn main() {
         // the round chamfer spec §4.4, 2026-10-18), and no profiler reads a driver's optimizer;
         // `FIELDFORM_VARIANT` names a piece of the source to cut before the build, so its share is
         // the difference: `no_outline` reads the bake where the march would read the outline,
+        // `no_exact_normal` the same in the normal pass, `no_back` leaves out the step back
+        // out of an outline a ray reads itself inside,
         // `no_wedge_normal` returns a constant for a wedge's differenced normal, `no_normal` for
         // every normal, `no_wedge_outside` reads the wedge's own section where the hard caps would
         // land, `no_rim` makes every rim read the hard corner, `no_shadow` and `no_occlusion` cut
@@ -437,6 +634,23 @@ fn main() {
             };
             match variant.as_str() {
                 "no_outline" => cut(&mut program.source, "if (exact_reads) {", "if (false) {"),
+                // A field plane read from the bake, as a ray's every other reading is, where it
+                // would walk the outline whole (`whole_reads`).
+                "no_whole" => cut(&mut program.source, "whole_reads = true;", "whole_reads = false;"),
+                // A ray that reads itself inside an outline backing out of it (`EXACT_BACKS`), cut:
+                // what the branch costs a march that never takes it.
+                "no_back" => cut(
+                    &mut program.source,
+                    "if HAS_OUTLINES && exact_reads && d < -epsilon && backs < EXACT_BACKS {",
+                    "if false {",
+                ),
+                // What the normal pass pays to read the outline near a crease and the samples
+                // without their margin, for a ray that finished on the outline.
+                "no_exact_normal" => cut(
+                    &mut program.source,
+                    "if (exact_reads && block_lists_segments(span, q)) {",
+                    "if (false) {",
+                ),
                 // The polyline walk a profile without a bake falls back to, cut out: every
                 // profile solid's section is baked, so this asks what the dead path costs.
                 "no_fallback" => cut(&mut program.source, "    if (span.count < 3u) {", "    if (true) { return 1e30; }\n    if (span.count < 3u) {"),
@@ -669,6 +883,16 @@ fn main() {
             cost.pipeline_parts_ms[2],
             cost.pipeline_parts_ms[3],
         );
+        if let (Ok(stem), Ok(cpu)) = (std::env::var("FIELDFORM_HITS"), cpu.as_ref()) {
+            // `FIELDFORM_HITS_WALKED` judges against the field compiled too fine to bake, every
+            // profile walked: what a reading far from any surface is to be held to, where the
+            // compile at a quarter of a millimetre answers from a bake of its own.
+            let walked = std::env::var_os("FIELDFORM_HITS_WALKED")
+                .map(|_| fieldform_field::GraphField::compile_graph(doc, graph, 1e-6).expect("compiles walked"));
+            let cpu = walked.as_ref().unwrap_or(cpu);
+            judge_hits(&renderer, cpu, &stem, (centre, radius), budget, fieldform_field::value_scale_with(doc, graph, &[]));
+            continue;
+        }
         // **Every rung of the draft ladder, because the question P10 asks is about the floor.**
         // The viewport shrinks a draft until it fits `DRAFT_BUDGET_MS` (50 ms, a fifth of a
         // second at four frames); the ladder's last rung is 240 px, and a document whose draft
@@ -684,8 +908,9 @@ fn main() {
         ] {
             let eye = centre + Vector3::new(1.6, 1.2, 0.9) * radius;
             let mut camera =
-                Camera::looking_at(eye, centre, Vector3::z(), (centre, radius), 45.0, w as f64 / h as f64);
+                Camera::looking_at(eye, centre, Vector3::z(), (centre, radius), field_of_view(), w as f64 / h as f64);
             camera.value_scale = fieldform_field::value_scale_with(doc, graph, &[]);
+            camera.exact_finish = std::env::var_os("FIELDFORM_EXACT_FINISH").is_some();
             let _ = renderer.render(&camera, w, h, budget);
             let mut ms = f64::INFINITY;
             for _ in 0..3 {

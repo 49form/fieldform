@@ -1,0 +1,24 @@
+# Minimal surfaces > Saddle: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/minimal-surfaces/saddle.ffc" --exit
+#
+# The hyperbolic paraboloid z = k (x^2 - y^2) / 2 on a disc of `size`, rising `rise`
+# at the rim, as an even skin of `thickness`. The divisor is proved from the steepest
+# slope the disc allows, worked out from the inputs.
+# Every typed input is held inside the range verified by a derived number.
+
+param name=size value=60
+param name=rise value=8
+param name=thickness value=2.5
+number name=held_size expr="clamp(size, 20, 120)"
+number name=held_rise expr="clamp(rise, 0.5, 0.4 * held_size)"
+number name=held_thickness expr="clamp(thickness, 0.6, 8)"
+number name=half expr="held_size / 2"
+number name=curl expr="2 * held_rise / half^2"
+number name=slope expr="curl * half"
+number name=safety expr="sqrt(1 + slope^2) + held_thickness / 2 * curl * slope / sqrt(1 + slope^2)"
+number name=span_xy expr="held_size * 1.05 + 4"
+number name=span_z expr="2 * (held_rise + held_thickness / 2 * sqrt(1 + slope^2)) * 1.05 + 4"
+expression text="max(abs(z - (x*x - y*y) * curl / 2 * half^2 / max(x*x + y*y, half^2)) - held_thickness / 2 * sqrt(1 + curl^2 * min(x*x + y*y, half^2)), sqrt(x*x + y*y) - half)" size=span_xy,span_xy,span_z divisor=safety claim=bound 'Saddle'
+saveextension name="Saddle" group="Minimal surfaces" -replace

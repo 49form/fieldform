@@ -173,7 +173,12 @@ pub const VERBS: &[Verb] = &[
     Verb {
         op: "view.section_new",
         keys: Keys::Declared {
-            reads: &[key("origin", &["origin"]), key("turn", &["turn"]), key("flip", &["flipped"])],
+            reads: &[
+                key("origin", &["origin"]),
+                key("turn", &["turn"]),
+                key("flip", &["flipped"]),
+                key("field", &["field"]),
+            ],
             not_read: &[
                 ("id", "drawn fresh"),
                 ("number", "the next free one"),
@@ -1009,6 +1014,14 @@ pub const VERBS: &[Verb] = &[
     Verb { op: "profile.realign", keys: Keys::Declared { reads: &[switch("slave"), switch("curve"), switch("kind")], not_read: &[] } },
     Verb { op: "view.display", keys: Keys::Declared { reads: &[switch("mode"), switch("quality"), switch("cage")], not_read: &[] } },
     Verb { op: "view.grid", keys: Keys::Declared { reads: &[switch("on")], not_read: &[] } },
+    // `sectionfield`: a section's own box, whether its plane shows the field. `on=` says which
+    // way, for a script, which a bare word that flips whatever it finds cannot; `section=` is the
+    // number of the one to set, every section of the part without it; `step=` is how far apart the
+    // bands are, in millimetres, or `auto` for a spacing that suits the part.
+    Verb {
+        op: "view.section_field",
+        keys: Keys::Declared { reads: &[switch("on"), switch("section"), switch("step")], not_read: &[] },
+    },
     Verb { op: "view.perf", keys: Keys::Declared { reads: &[switch("on")], not_read: &[] } },
     Verb { op: "view.thickness", keys: Keys::Declared { reads: &[switch("min")], not_read: &[] } },
     Verb {
@@ -1027,6 +1040,15 @@ pub const VERBS: &[Verb] = &[
     Verb { op: "edit.redo", keys: Keys::Declared { reads: &[], not_read: &[] } },
     Verb { op: "edit.repeat", keys: Keys::Declared { reads: &[], not_read: &[] } },
     Verb { op: "edit.undo", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    // The extensions library (backlog item 168). On `extension`, `name` is the library entry it
+    // reads, not a name for what it makes, so a quoted word still names the output
+    // (`names_a_library_entry`).
+    Verb { op: "extensions.insert", keys: Keys::Declared { reads: &[switch("name")], not_read: &[] } },
+    Verb { op: "extensions.library", keys: Keys::Declared { reads: &[switch("rescan"), switch("folder")], not_read: &[] } },
+    Verb {
+        op: "extensions.save",
+        keys: Keys::Declared { reads: &[switch("name"), switch("group"), switch("replace")], not_read: &[] },
+    },
     Verb { op: "file.exit", keys: Keys::Declared { reads: &[], not_read: &[] } },
     Verb { op: "file.new", keys: Keys::Declared { reads: &[], not_read: &[] } },
     Verb { op: "file.save", keys: Keys::Declared { reads: &[], not_read: &[] } },
@@ -1143,8 +1165,15 @@ pub(crate) fn about(op: &str) -> Option<&'static str> {
     ABOUT.iter().find(|(o, _)| *o == op).map(|(_, about)| *about)
 }
 
+/// Whether `op`'s `name=` names a library entry it reads, and a quoted word still names what it
+/// makes: `extension name="Algebraic surfaces/Superellipsoid" 'egg'` inserts that entry and calls
+/// its output `egg`. The one verb whose `name=` and quoted word are two different names.
+pub fn names_a_library_entry(op: &str) -> bool {
+    op == "extensions.insert"
+}
+
 /// Whether `op` reads a `name` key of its own, so `name=` is its argument rather than a name for
-/// whatever it made. Five verbs do; see their rows.
+/// whatever it made. See the rows that read one.
 pub fn reads_its_own_name(op: &str) -> bool {
     match verb(op).map(|v| &v.keys) {
         Some(Keys::Declared { reads, .. }) => reads.iter().any(|k| k.word == "name"),

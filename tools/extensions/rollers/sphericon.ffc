@@ -1,0 +1,13 @@
+# Rollers > Sphericon: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/rollers/sphericon.ffc" --exit
+#
+# Two halves of a double cone joined after a quarter turn: it rolls along a wavy
+# path, touching the ground along a line. One exact double cone whose coordinates
+# swap x and y above the cut, so the two halves meet with no seam inside. Exact.
+
+param name=radius value=30
+number name=span expr="2.1 * radius + 4"
+expression text="(sqrt(max(abs(x) + sign(max(z, 0)) * (abs(y) - abs(x)) + sqrt((abs(y) + sign(max(z, 0)) * (abs(x) - abs(y)))^2 + z*z) - radius, 0)^2 + max(abs(abs(x) + sign(max(z, 0)) * (abs(y) - abs(x)) - sqrt((abs(y) + sign(max(z, 0)) * (abs(x) - abs(y)))^2 + z*z)) - radius, 0)^2) + min(abs(x) + sign(max(z, 0)) * (abs(y) - abs(x)) + sqrt((abs(y) + sign(max(z, 0)) * (abs(x) - abs(y)))^2 + z*z) - radius, 0)) * 0.7071067811865476" size=span,span,span divisor=1 claim=distance 'Sphericon'
+saveextension name="Sphericon" group="Rollers" -replace

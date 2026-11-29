@@ -97,6 +97,17 @@ pub struct Camera {
     /// part: the graph, the save and the export are all unaffected, and two views of one
     /// document can cut it differently without either being wrong.
     pub sections: Sections,
+    /// Which of [`Self::sections`] show the field across their plane rather than a solid cut, one
+    /// bit a section in their order: nought for none, which is every frame until somebody asks.
+    ///
+    /// A ray that comes to such a plane with nothing before it rests there, and the lighting
+    /// pass paints the field's reading at that point as bands [`Self::field_step`] apart -- the
+    /// part's inside warm, the space about it cool, the surface white. On the camera for the
+    /// reason a section is: it is a way of looking, and changes nothing about the part.
+    pub field_planes: u8,
+    /// How far apart a field plane's bands are, in millimetres of the field's reading. See
+    /// [`field_band_step`] for a spacing that suits a scene.
+    pub field_step: f64,
     /// Ambient occlusion and the key light's shadow, or `None` for neither this frame.
     ///
     /// On the camera because it is a per-frame choice about *this* trace rather than a fact
@@ -364,6 +375,8 @@ impl Camera {
             value_scale: 1.0,
             // Sectioning is something a viewer turns on, never a default.
             sections: Sections::none(),
+            field_planes: 0,
+            field_step: field_band_step(radius),
             // Likewise occlusion: a caller that wants a still asks for one.
             occlusion: None,
             jitter: [0.0, 0.0],
@@ -502,9 +515,15 @@ pub(crate) fn camera_uniform(
             camera.eye.x as f32,
             camera.eye.y as f32,
             camera.eye.z as f32,
-            0.0,
+            // Which sections show the field, as the whole number the shader reads back.
+            f32::from(camera.field_planes),
         ],
-        forward: vec4(camera.forward),
+        forward: [
+            camera.forward.x as f32,
+            camera.forward.y as f32,
+            camera.forward.z as f32,
+            camera.field_step as f32,
+        ],
         right: vec4(camera.right),
         up: vec4(camera.up),
         lens: [
@@ -653,6 +672,13 @@ struct CurveSpan {
     /// How far from a block its segments are listed (`ShaderBake::list_reach`), which is how
     /// far off the outline the shader's exact read answers.
     reach: f32,
+    /// The bake's crease weights (`BakedProfile::mark_creases`): a page of one entry a block from
+    /// here, as `f32` like the other page, and straight after it the weights it points into.
+    /// Nought for a bake that marks none, which nothing else in the buffer can start at.
+    crease_start: u32,
+    /// Fine cells along the edge of one list cell (`ShaderBake::list_cells`): eight, or four, two
+    /// or one. Eight where there is no bake, so that nothing divides by nought.
+    list_cells: u32,
 }
 
 /// How many segments a leaf of the segment tree holds, at most. Eight, the top of the plan's
@@ -874,10 +900,37 @@ pub struct Hit {
 }
 
 impl Hit {
-    /// Whether the ray found a surface.
+    /// Whether the ray found a surface, or came to rest on a section's field plane.
     pub fn is_hit(&self) -> bool {
         self.depth >= 0.0
     }
+
+    /// The field's reading where the ray came to rest on a section's field plane
+    /// ([`Camera::field_planes`]), in millimetres, or `None` where it found a body or nothing.
+    /// Such a pixel has no normal: the reading is what the march left in its place.
+    pub fn field(&self) -> Option<f64> {
+        (self.is_hit() && self.body == FIELD_PLANE).then_some(self.normal.x)
+    }
+}
+
+/// The owner a pixel has where its ray came to rest on a section's field plane rather than on a
+/// body: `FIELD_PLANE` in `camera.wgsl`, one below a miss's.
+pub const FIELD_PLANE: u32 = 0xffff_fffe;
+
+/// A spacing for a field plane's bands that suits a scene of `scene_radius`: one, two or five
+/// times a power of ten millimetres, fifty to a hundred and thirty bands across the radius.
+///
+/// A round number because the bands are read as a scale -- "every fifth line is 50 mm" is a
+/// sentence somebody can use, and "every 7.3" is not. And fine rather than coarse, because what
+/// the plane is looked at for is mostly small beside the part: at a dozen bands to the radius a
+/// 5 mm shell on a part of 1.2 m lay a tenth of the way into one band of 50 mm and read as a
+/// flat colour. The lines fade where they crowd (`field_slice`), so a step too fine for the
+/// whole part at once costs the picture nothing and is there when the view comes closer.
+pub fn field_band_step(scene_radius: f64) -> f64 {
+    let want = scene_radius.abs().max(1e-6) / 50.0;
+    let decade = 10f64.powf(want.log10().floor());
+    let lead = want / decade;
+    decade * if lead < 1.5 { 1.0 } else if lead < 3.5 { 2.0 } else if lead < 7.5 { 5.0 } else { 10.0 }
 }
 
 /// One surface's offsets, as the shader reads them — the same numbers `SurfaceLayout` carries,
@@ -2158,6 +2211,8 @@ impl Renderer {
                 seglist_start: 0,
                 ccw: 1,
                 reach: 0.0,
+                crease_start: 0,
+                list_cells: 8,
             };
             if let Some(baked) = bake {
                 // All three parts in one buffer, in this order, with the span saying where each
@@ -2177,6 +2232,14 @@ impl Renderer {
                 bake_values.extend(b.segs.iter().map(|v| *v as f32));
                 span.seglist_start = bake_values.len() as u32;
                 bake_values.extend(b.seglist.iter().map(|v| *v as f32));
+                if !b.crease.is_empty() {
+                    span.crease_start = bake_values.len() as u32;
+                    bake_values.extend(b.crease_page.iter().map(|p| {
+                        if *p == u32::MAX { -1.0 } else { *p as f32 }
+                    }));
+                    bake_values.extend_from_slice(b.crease);
+                }
+                span.list_cells = b.list_cells as u32;
                 span.ccw = u32::from(b.ccw);
                 span.reach = b.list_reach as f32;
                 span.blocks_wide = b.blocks_wide as u32;
@@ -2242,6 +2305,8 @@ impl Renderer {
                 seglist_start: 0,
                 ccw: 1,
                 reach: 0.0,
+                crease_start: 0,
+                list_cells: 8,
             });
         }
 

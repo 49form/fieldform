@@ -478,10 +478,15 @@ const EVALUATE: &[&str] = &["Evaluate"];
 /// The cage tools, in a menu of their own (the owner, 2026-10-24): what edits the cage's
 /// topology, what grows a selection along it, and what checks it.
 const SUBD: &[&str] = &["Sub-D"];
+/// The extensions library (backlog item 168): saved documents that load as blocks. The rows that
+/// insert one are not here, because the library is read from folders and this table is static;
+/// the menu draws them above these from the last scan (`app/menu.rs`).
+const EXTENSIONS: &[&str] = &["Extensions"];
 const HELP: &[&str] = &["Help"];
 
 /// The top-level menus, left to right.
-pub const MENUS: &[&str] = &["File", "Edit", "View", "Create", "Modify", "Evaluate", "Sub-D", "Help"];
+pub const MENUS: &[&str] =
+    &["File", "Edit", "View", "Create", "Modify", "Evaluate", "Sub-D", "Extensions", "Help"];
 
 /// Which separator group each submenu sits in, inside its parent: the submenu's own entries
 /// carry their groups *within* it.
@@ -739,6 +744,17 @@ fn build() -> Vec<Command> {
             .hint("Another cut, made where the selection is and switched on beside the others: \
                    what is past any of them is cut away. Each is a block in the list, saved with the \
                    document; open its row to type where it is. `addsection origin=0,0,10 turn=90,0,0`."),
+        // In no menu: the box is in each section's own row (the owner, 2026-11-28). The word is
+        // the console's way to it, for a script and for the bands' spacing.
+        op("view.section_field", "sectionfield", "Show the field on a section")
+            .hint("The box in a section's row, from the console: its plane painted with the field \
+                   itself rather than a solid cut, in bands of its reading, warm inside the part and \
+                   cool outside, the surface white and every fifth line heavier. Where a body's \
+                   value is a lower bound rather than a distance the bands stand wider, which is the \
+                   place to look when a blend or an offset is not the size it was typed. \
+                   `sectionfield on=true` sets every section of the part and `section=2` the one; \
+                   `step=2` sets how far apart the bands are, in millimetres, and `step=auto` leaves \
+                   it to the part's size."),
         op("view.measure", "measure", "Measure").menu(EVALUATE, 1)
             .hint("Volume, surface area and balance point of the selected body — or of the whole \
                    part when nothing is selected. Reported in the console."),
@@ -906,10 +922,6 @@ fn build() -> Vec<Command> {
             .hint("Click a surface: the axis stands on it, leaving along the field's direction, \
                    50 mm long. It is derived from the body, so it follows it: its block has a U, \
                    a V and a length rather than points."),
-        op("create.expression", "expression", "Expression").menu(PRIMITIVES, 2).aliases(&["written field", "formula", "write"])
-            .hint("A field written as arithmetic over x, y, z — `sqrt(x*x + y*y + z*z) - radius` is a \
-                   sphere. Angles in degrees; no vectors, no conditionals; the block carries a region, \
-                   a divisor and a claim, and Verify measures the claim."),
         op("create.sphere", "sphere", "Sphere").menu(PRIMITIVES, 1).session(SPHERE_P)
             .hint("A ball, by centre and radius"),
         op("create.cube", "cube", "Cube").menu(PRIMITIVES, 1).session(CUBE_P).aliases(&["box"])
@@ -970,27 +982,34 @@ fn build() -> Vec<Command> {
         op("create.thread", "thread", "Thread").menu(FEATURES, 0).session(THREAD_P)
             .hint("A threaded rod, metric coarse by name (M2 to M24) or by major diameter and \
                    pitch; subtract it for a tapped hole, with a clearance for fit"),
+        // **Out of Primitives, in a group of its own below the submenus** (the owner, 2026-11-28):
+        // a written field is not one more fixed shape, and the extensions put the forms written
+        // with it in a menu of their own.
+        op("create.expression", "expression", "Expression").menu(CREATE, 1).aliases(&["written field", "formula", "write"])
+            .hint("A field written as arithmetic over x, y, z — `sqrt(x*x + y*y + z*z) - radius` is a \
+                   sphere. Angles in degrees; no vectors, no conditionals; the block carries a region, \
+                   a divisor and a claim, and Verify measures the claim."),
         // Below the submenus, each being one thing rather than a family.
-        op("create.cage", "cage", "Cage").menu(CREATE, 1)
+        op("create.cage", "cage", "Cage").menu(CREATE, 2)
             .aliases(&["subd", "control mesh"])
             .hint("A control cage whose limit surface is the body. Puts the document's cage back \
                    if its body was deleted."),
-        op("create.tpms", "tpms", "TPMS").menu(CREATE, 1).keys(&["T"]).session(TPMS_P)
+        op("create.tpms", "tpms", "TPMS").menu(CREATE, 2).keys(&["T"]).session(TPMS_P)
             .aliases(&["lattice", "gyroid"])
             .hint("A triply periodic minimal surface. Gyroid to begin with; the cell is changeable \
                    in the block. Modify > Infill fills a body with one."),
         // Beside the cage rather than in Primitives, because it is a number, not a shape.
-        op("create.ramp", "ramp", "Ramp").menu(CREATE, 1).session(RAMP_P)
+        op("create.ramp", "ramp", "Ramp").menu(CREATE, 2).session(RAMP_P)
             .aliases(&["gradient", "grade"])
             .hint("A number that varies through space: it reads one field and maps a range of it \
                    onto a range of values. Draws nothing itself — pick it under Amount on an \
                    offset or a morph. One ramp can drive several."),
-        op("create.number", "number", "Number").menu(CREATE, 1).session(&[])
+        op("create.number", "number", "Number").menu(CREATE, 2).session(&[])
             .aliases(&["expression", "variable"])
             .hint("A number computed from other parameters: radius + 10, min(a, b) * 2. Reads the \
                    variables you have named, changes none of them, and its result is offered \
                    under V on any field. Draws nothing itself."),
-        op("create.tessellate", "tessellate", "Tessellate").menu(CREATE, 2).also(&["tess", "tesselate"])
+        op("create.tessellate", "tessellate", "Tessellate").menu(CREATE, 3).also(&["tess", "tesselate"])
             .session(&[]).aliases(&["mesh"])
             .hint("Turns the selected body — or the whole part — into triangles, and shows them in \
                    the viewport. Export Mesh writes one to a file; File → Export makes both."),
@@ -1122,6 +1141,30 @@ fn build() -> Vec<Command> {
         op("cage.set_positions", "setpositions", "Set cage positions").when(cage_control)
             .hint("Puts vertices where it says, as a drag does: `setpositions vertices=0,1 \
                    to=1,2,3;4,5,6`. What the echo writes for a cage vertex moved by hand."),
+
+        // ---------------------------------------------------------------------- Extensions
+        // **Three words, one of them three entries.** `extensions` lists the library, and its
+        // two flags are the menu's Rescan and Open folder, so a console word still names one
+        // operation. Inserting is `extension name="Group/Name"`, which the menu's library rows
+        // run; it has no row of its own here.
+        op("extensions.save", "saveextension", "Save as extension...").menu(EXTENSIONS, 0)
+            .hint("Saves a copy of this document into your extensions folder, where it appears in \
+                   this menu. Its named numbers and body variables become its inputs; with none \
+                   it is a fixed shape. `saveextension name=\"Rounded slot\" group=\"Mine\"`; \
+                   `-replace` writes over one already there. The document's own file is unchanged."),
+        cmd("extensions.rescan", "extensions.library", "extensions", "Rescan").args(&[("rescan", "true")])
+            .menu(EXTENSIONS, 1)
+            .hint("Reads both extensions folders again: the bundled one beside the application and your own."),
+        cmd("extensions.folder", "extensions.library", "extensions", "Open extensions folder")
+            .args(&[("folder", "true")]).menu(EXTENSIONS, 1)
+            .hint("Opens your extensions folder in the file manager, making it first if it is not \
+                   there. A document saved there appears in this menu; a subfolder is a group."),
+        op("extensions.library", "extensions", "List extensions")
+            .hint("Lists the extensions library: each entry's group, name and state, and its \
+                   inputs with their types and defaults."),
+        op("extensions.insert", "extension", "Insert extension")
+            .hint("`extension name=\"Group/Name\"` inserts a library entry as ordinary blocks, in \
+                   one undo step; its numbers arrive as named numbers, set with `param`."),
 
         // ---------------------------------------------------------------------------- Help
         // **The palette is in a menu as well as on Space**, because the menu is where a person

@@ -669,7 +669,7 @@ fn curves_for(
                         .points;
                 let built = if about_axis {
                     // Every revolve here is about a default frame, which is the world's own.
-                    fieldform_field::Profile::about_axis(&world, |p| p).expect("clear of the axis")
+                    fieldform_field::Profile::about_axis(&world, |p| p, true).expect("clear of the axis")
                 } else {
                     let (origin, normal) = fieldform_field::plane_of(&world).expect("planar");
                     let rotation = fieldform_field::rotation_from_z(normal);

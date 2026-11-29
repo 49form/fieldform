@@ -1,0 +1,12 @@
+# Rollers > Tricylinder: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/rollers/tricylinder.ffc" --exit
+#
+# Where three cylinders of `radius` cross along x, y and z. The largest of three
+# cylinder distances: exact inside, short outside at the creases.
+
+param name=radius value=25
+number name=span expr="2.1 * radius + 4"
+expression text="max(sqrt(y*y + z*z), sqrt(x*x + z*z), sqrt(x*x + y*y)) - radius" size=span,span,span divisor=1 claim=bound 'Tricylinder'
+saveextension name="Tricylinder" group="Rollers" -replace

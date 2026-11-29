@@ -278,7 +278,15 @@ impl App {
         let origin = fieldform_field::resolve_place(&self.doc, graph, &cut.origin, &numbers)
             .unwrap_or_else(|_| Point3::origin());
         let rotation = fieldform_field::turn_rotation(&self.doc, graph, &cut.turn, &numbers);
-        Section { id: cut.id, number: cut.number, on: cut.on, origin, rotation, flipped: cut.flipped }
+        Section {
+            id: cut.id,
+            number: cut.number,
+            on: cut.on,
+            origin,
+            rotation,
+            flipped: cut.flipped,
+            field: cut.field,
+        }
     }
 
     /// The indices of the sections that are on, in the order made.
@@ -297,6 +305,144 @@ impl App {
     /// shader never sees.
     pub(crate) fn section_half_spaces(&self) -> Vec<(Vector3<f64>, f64)> {
         self.sections().iter().filter_map(Section::half_space).collect()
+    }
+
+    /// How far apart the bands of a field shown on a section are, in millimetres: the spacing
+    /// somebody set, or a round number that suits the scene the camera is looking at.
+    ///
+    /// **The one reading of it**, for the frame, a saved image, the section's own row and what the
+    /// console says, so the scale somebody was told is the scale of the picture.
+    pub(crate) fn section_field_step(&self) -> f64 {
+        self.view
+            .section_field_step
+            .unwrap_or_else(|| fieldform_gpu::field_band_step(f64::from(self.camera.scene_radius)))
+    }
+
+    /// Which of the planes the shader cuts with show the field, and the spacing of its bands, or
+    /// `None` when none does.
+    ///
+    /// A bit a plane, in [`Self::section_half_spaces`]' own order -- the sections that are on, as
+    /// made -- because that is the order the shader's planes are in, and a bit counted any other
+    /// way would paint the field on a section other than the one whose box was ticked.
+    pub(crate) fn section_field(&self) -> Option<traced::SectionField> {
+        let planes = self
+            .sections()
+            .iter()
+            .filter(|s| s.on)
+            .enumerate()
+            .filter(|(_, s)| s.field)
+            .fold(0u8, |bits, (i, _)| bits | 1u8.checked_shl(i as u32).unwrap_or(0));
+        (planes != 0).then(|| traced::SectionField { planes, step: self.section_field_step() })
+    }
+
+    /// Sets how far apart the bands are on every section showing the field, in millimetres, or
+    /// leaves it to the part's size for `None`: the row's own field, and what `sectionfield
+    /// step=` sets. A view setting, so it is not an undo step, as a display quality is not.
+    pub(crate) fn set_section_field_step(&mut self, step: Option<f64>) {
+        self.view.section_field_step = step.filter(|mm| mm.is_finite() && *mm > 0.0);
+    }
+
+    /// The scale a field plane is read by, which nothing in the picture carries and so is said
+    /// whenever one is switched on.
+    fn section_field_scale(&self) -> String {
+        format!(
+            "a band every {} mm of the field's reading, every fifth line heavier, the surface white; warm \
+             inside the part and cool outside",
+            self.section_field_step()
+        )
+    }
+
+    /// Sets whether one section shows the field across its plane: the box in its row. One undo
+    /// step, as its switch and its Flip are.
+    pub(crate) fn set_section_field(&mut self, index: usize, field: bool) {
+        let Some(number) = self.sections().get(index).map(|s| s.number) else { return };
+        self.edit_section(index, false, |c| c.field = field);
+        if field {
+            // Of the part as it stands now, not as it stood when a frame last looked: the
+            // spacing said here is the one the next frame draws, and both read the camera's scene.
+            self.refresh_scene_bounds();
+            let scale = self.section_field_scale();
+            self.say(format!("Section {number} shows the field: {scale}"));
+        } else {
+            self.say(format!("Section {number} cuts solid"));
+        }
+    }
+
+    /// `sectionfield`: the same box from the console, for one section (`section=2`) or for every
+    /// section of the part, set by `on=` and flipped by the bare word -- all off if any shows the
+    /// field, all on otherwise. One undo step however many it sets.
+    ///
+    /// `step=` is how far apart the bands are, a number of millimetres or `auto`. **The spacing is
+    /// the view's and not a section's**: the shader has one, and two sections of one part read in
+    /// two scales would be a picture nobody could read. Asking for a spacing is asking to see it,
+    /// so with no `on=` beside it the field is shown rather than flipped.
+    ///
+    /// **It says how far apart the bands are**, because that is the scale the picture is read by
+    /// and nothing in the picture carries a number.
+    pub(crate) fn section_field_from_console(&mut self, args: &Args) {
+        let step = match args.get("step") {
+            None => None,
+            Some(value) if value.as_str().is_some_and(|s| s == "auto") => Some(None),
+            Some(value) => match value.as_f64() {
+                Some(mm) if mm.is_finite() && mm > 0.0 => Some(Some(mm)),
+                _ => {
+                    self.warn("`step=` is how far apart the bands are: a number of millimetres above nought, or `auto`");
+                    return;
+                }
+            },
+        };
+        let sections = self.sections();
+        if sections.is_empty() {
+            self.warn("there is no section to show the field on: `addsection` makes one");
+            return;
+        }
+        let only = match args.get("section") {
+            None => None,
+            Some(value) => {
+                let found = value.as_f64().and_then(|n| sections.iter().position(|s| f64::from(s.number) == n));
+                if found.is_none() {
+                    self.warn(format!(
+                        "`section=` is a section's number, and this part has no Section {}",
+                        value.text()
+                    ));
+                    return;
+                }
+                found
+            }
+        };
+        if let Some(step) = step {
+            self.set_section_field_step(step);
+        }
+        let chosen: Vec<&Section> = match only {
+            Some(index) => vec![&sections[index]],
+            None => sections.iter().collect(),
+        };
+        let on = match args.get("on") {
+            Some(Value::Bool(on)) => *on,
+            Some(other) => {
+                other.as_f64().is_some_and(|v| v != 0.0) || other.as_str().is_some_and(|s| matches!(s, "on" | "yes"))
+            }
+            None => step.is_some() || !chosen.iter().any(|s| s.field),
+        };
+        let records = self
+            .doc
+            .sections
+            .iter()
+            .map(|c| if chosen.iter().any(|s| s.id == c.id) { fieldform_scene::SectionCut { field: on, ..*c } } else { *c })
+            .collect();
+        let which = match chosen.as_slice() {
+            [one] => format!("Section {} {}", one.number, if on { "shows" } else { "cuts" }),
+            _ => format!("Every section {}", if on { "shows" } else { "cuts" }),
+        };
+        self.section_gesture = None;
+        self.set_sections(records, None);
+        if on {
+            self.refresh_scene_bounds();
+            let scale = self.section_field_scale();
+            self.say(format!("{which} the field: {scale}"));
+        } else {
+            self.say(format!("{which} solid"));
+        }
     }
 
     /// The section whose handles are showing: selected *and* on. A selected section that is off
@@ -401,12 +547,14 @@ impl App {
     /// yet, so the first X does what it always did. One undo step, which takes it away again.
     ///
     /// `origin`, `turn` and `flip` are the console's: where it passes through, which way it faces
-    /// and which half it keeps, as a plane block takes them.
+    /// and which half it keeps, as a plane block takes them; `field` is its own box, whether it
+    /// shows the field across its plane.
     pub(crate) fn add_section_with(
         &mut self,
         origin: Option<Point3<f64>>,
         turn: Option<[f64; 3]>,
         flipped: bool,
+        field: bool,
     ) {
         let number = self.doc.sections.iter().map(|c| c.number).max().unwrap_or(0) + 1;
         let at = origin.or_else(|| self.section_origin()).unwrap_or_else(Point3::origin);
@@ -425,6 +573,7 @@ impl App {
                 None => fieldform_scene::Turn::default(),
             },
             flipped,
+            field,
         };
         // Made off when the view is cutting with as many as it can, and said so: the row is made,
         // which is what was asked for, and the refusal reads against it.
@@ -452,11 +601,11 @@ impl App {
 
     /// `view.section_new` with nothing said: where the selection is, facing up.
     pub(crate) fn add_section(&mut self) {
-        self.add_section_with(None, None, false);
+        self.add_section_with(None, None, false, false);
     }
 
-    /// `addsection origin=x,y,z turn=a,b,c flip=true`: a section from the console, with every
-    /// number its row takes (`console_keys::VERBS`). A place or a facing taken from another block
+    /// `addsection origin=x,y,z turn=a,b,c flip=true field=true`: a section from the console, with
+    /// every number and switch its row takes (`console_keys::VERBS`). A place or a facing taken from another block
     /// has no console spelling, as for every block (the recorded gap there).
     pub(crate) fn section_new_command(&mut self, args: &Args) {
         let triple = |key: &str| -> Result<Option<[f64; 3]>, String> {
@@ -480,7 +629,8 @@ impl App {
             }
         };
         let flipped = crate::console_keys::flag(args, "flip");
-        self.add_section_with(origin.map(|[x, y, z]| Point3::new(x, y, z)), turn, flipped);
+        let field = crate::console_keys::flag(args, "field");
+        self.add_section_with(origin.map(|[x, y, z]| Point3::new(x, y, z)), turn, flipped, field);
     }
 
     /// Switches one section on or off, and says whether it did.
@@ -725,6 +875,61 @@ impl App {
         ui.separator();
         let n = section.normal();
         ui.label(format!("Normal:  {:.3}, {:.3}, {:.3}", n.x, n.y, n.z));
+        // Its own look at what it cuts (the owner, 2026-11-28: the box goes here, in the
+        // section's block, and not in the menu the section was made from).
+        let mut field = record.field;
+        let ticked = ui
+            .checkbox(&mut field, "Show the field")
+            .on_hover_text(
+                "Paints this section's plane with the field itself rather than a solid cut: bands of \
+                 its reading, warm inside the part and cool outside, the surface white and every \
+                 fifth line heavier. Where a body's value is a lower bound rather than a distance the \
+                 bands stand wider, which is the place to look when a blend or an offset is not the \
+                 size it was typed. It is the field the viewport draws from, so far from any surface \
+                 a baked profile reads in steps, and every block whose eye is on is in it.",
+            )
+            .changed();
+        if record.field {
+            // **How far apart the bands are, typed here** (the owner, 2026-11-28, of the things
+            // left: the spacing had a console word and no field). Nought is the automatic one, and
+            // says the number it stands for, since the scale is what the picture is read by. The
+            // spacing is the view's, so every section showing the field shows the same number.
+            let automatic = fieldform_gpu::field_band_step(f64::from(self.camera.scene_radius));
+            let mut step = self.view.section_field_step.unwrap_or(0.0);
+            let changed = ui
+                .horizontal(|ui| {
+                    ui.label("Bands every");
+                    ui.add(
+                        egui::DragValue::new(&mut step)
+                            .speed(0.1)
+                            .range(0.0..=1000.0)
+                            .custom_formatter(move |v, _| {
+                                if v <= 0.0 { format!("auto ({automatic} mm)") } else { format!("{v} mm") }
+                            })
+                            .custom_parser(|text| {
+                                let t = text.trim().trim_end_matches("mm").trim();
+                                if t.is_empty() || t.to_ascii_lowercase().starts_with("auto") {
+                                    Some(0.0)
+                                } else {
+                                    t.parse().ok()
+                                }
+                            }),
+                    )
+                    .on_hover_text(
+                        "Millimetres of the field's reading to a band, every fifth line heavier. \
+                         Nought, or `auto`, is a round number that suits the part's size. \
+                         `sectionfield step=2` from the console.",
+                    )
+                    .changed()
+                })
+                .inner;
+            if changed {
+                self.set_section_field_step((step > 0.0).then_some(step));
+            }
+        }
+        if ticked {
+            self.set_section_field(index, field);
+        }
         if new_origin != record.origin || new_turn != record.turn {
             self.edit_section(index, true, |c| {
                 c.origin = new_origin;

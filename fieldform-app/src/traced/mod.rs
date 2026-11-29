@@ -682,9 +682,13 @@ pub struct View<'a> {
     /// `occlusion`; whether a given frame then traces any is the material's to decide
     /// (`Reflections::for_material`), so a matte part never pays.
     pub reflections: bool,
-    /// Whether the still's rays finish on a profile's outline rather than its bake: the rung's
-    /// `DisplayQuality::exact_finish`. The draft never does.
+    /// Whether a frame's rays may finish on a profile's outline rather than its bake: the rung's
+    /// `DisplayQuality::exact_finish`. A still's always do; a draft's do while they fit its
+    /// budget ([`DraftFinish`]).
     pub exact_finish: bool,
+    /// The sections that show the field across their planes rather than cutting solid, and the
+    /// spacing of its bands; `None` when every section cuts solid. See [`SectionField`].
+    pub section_field: Option<SectionField>,
     /// The room the part sits in. A view setting like the section: it changes what is seen and
     /// nothing about the part, and two views of one document may light it differently.
     pub environment: EnvironmentChoice,
@@ -716,6 +720,19 @@ pub struct View<'a> {
 /// different means it starts over at the interactive tier. Every field is here because leaving
 /// one out is a way for a stale image to stay on screen — a slider drag that did not restart the
 /// average would blend eight frames of eight different radii.
+/// Which of a view's sections show the field across their planes, and how.
+///
+/// `planes` is a bit a section, in the order of [`View::sections`] -- which is the order the
+/// shader's planes are in (`Camera::field_planes`) -- since the box is each section's own. `step`
+/// is how many millimetres of the field's reading a band is, and comes with the view rather than
+/// being worked out from the scene here, so the number the console said is the one the picture is
+/// drawn to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SectionField {
+    pub planes: u8,
+    pub step: f64,
+}
+
 #[derive(PartialEq)]
 struct ViewKey {
     eye: [f64; 3],
@@ -730,6 +747,7 @@ struct ViewKey {
     occlusion: bool,
     reflections: bool,
     exact_finish: bool,
+    section_field: Option<SectionField>,
     environment: EnvironmentChoice,
     paints: Vec<fieldform_gpu::BodyPaint>,
     max_pixels: u32,
@@ -767,6 +785,7 @@ impl ViewKey {
             occlusion,
             reflections,
             exact_finish,
+            section_field,
             environment,
             ref paints,
             max_pixels,
@@ -786,6 +805,7 @@ impl ViewKey {
             occlusion,
             reflections,
             exact_finish,
+            section_field,
             environment,
             paints: paints.clone(),
             max_pixels,
@@ -979,6 +999,7 @@ pub(crate) struct LearnedCosts {
     /// A hash of the shader's source: the costs describe that program and no other.
     pub(crate) source: u64,
     pub(crate) draft_rung: usize,
+    pub(crate) draft_finish: DraftFinish,
     pub(crate) draft_fast_streak: u32,
     pub(crate) draft_ms_per_pixel: Option<f32>,
     pub(crate) draft_ms_per_row: Option<(u32, u32, f32)>,
@@ -1241,6 +1262,9 @@ pub struct TracedView {
     /// Which rung of [`DRAFT_LADDER`] a draft is drawn at. Not in the view key: changing it
     /// must not restart anything, and the still tier ignores it.
     draft_rung: usize,
+    /// Whether a draft finishes on the outline: the rung above the ladder's top. Not in the view
+    /// key either, for the rung's reason.
+    draft_finish: DraftFinish,
     /// How many drafts running have come in under [`DRAFT_CLIMB_MS`].
     draft_fast_streak: u32,
     /// What the draft tier had learned about the shader on screen when a rebuild began, kept
@@ -1473,6 +1497,59 @@ fn next_rung(rung: usize, streak: u32, ms: f32) -> (usize, u32) {
     }
 }
 
+/// Whether a draft finishes on a section's outline rather than its bake, and how often doing so
+/// has cost a draft its budget: **the rung above the ladder's top.**
+///
+/// A bake is read a margin short and rounds every crease in the distance, so a body drawn from
+/// it stands a margin fat with its sharp edges in the wrong place; a still lands its rays on the
+/// outline instead (`Camera::exact_finish`). A draft did not, so whatever moved was drawn from
+/// the bake -- and on a drafted aerofoil, whose thin trailing edge multiplies the margin nine
+/// times along its chord, that was an edge 2 mm proud and ragged while the view turned and 12 mm
+/// while an edit was in flight, on the top rung (`fieldform-gpu/examples/drafted_knife.rs`). The
+/// read costs a draft of that part 3 ms of 12 at 720 pixels, and 8 mid-edit, so it is not free
+/// and is not forced: it is the best rung, kept while a draft fits its budget, given up before a
+/// pixel is, and tried again after the same run of cheap frames a larger picture waits for.
+///
+/// **And not tried for ever.** Finishing on the outline costs more than the bake at the same
+/// size, so a document can sit where the bake's draft is cheap enough to climb and the outline's
+/// is over the budget, and a ladder that kept trying would swap the two every few frames -- the
+/// edge jumping by its margin each time, which is worse than either. Three misses and it is left
+/// off until the shader is another one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DraftFinish {
+    pub(crate) exact: bool,
+    pub(crate) refused: u8,
+}
+
+impl Default for DraftFinish {
+    /// On the outline until a draft says otherwise, as a rebuild starts the ladder at its top:
+    /// the new graph may be cheap, and the first draft is the measurement.
+    fn default() -> Self {
+        Self { exact: true, refused: 0 }
+    }
+}
+
+/// How many drafts finishing on the outline may miss the budget before it is left off.
+const EXACT_DRAFT_TRIES: u8 = 3;
+
+/// [`next_rung`] with the rung above the top: where and how the next draft is drawn, given the
+/// last one's rung, finish, run of cheap frames and cost.
+///
+/// A draft that misses its budget while finishing on the outline gives that up and keeps its
+/// size; only a draft from the bake drops a rung. At the top rung, a full run of cheap frames
+/// from the bake earns the outline back, while there are tries left.
+fn next_draft(rung: usize, finish: DraftFinish, streak: u32, ms: f32) -> (usize, DraftFinish, u32) {
+    if finish.exact && ms > DRAFT_BUDGET_MS {
+        return (rung, DraftFinish { exact: false, refused: finish.refused.saturating_add(1) }, 0);
+    }
+    let (next, streak) = next_rung(rung, streak, ms);
+    let earned = rung == 0 && next == 0 && streak >= DRAFT_CLIMB_STREAK;
+    if earned && !finish.exact && finish.refused < EXACT_DRAFT_TRIES {
+        return (0, DraftFinish { exact: true, ..finish }, 0);
+    }
+    (next, finish, streak)
+}
+
 /// Whether a draft of this size is too dear to go up as one submission — **the last resort,
 /// after the ladder has run out of smaller pictures to draw.**
 ///
@@ -1643,8 +1720,8 @@ impl TracedView {
                 if rows >= done.height {
                     let pixels = (done.width as f32) * (done.height as f32);
                     self.draft_ms_per_pixel = Some(ms / pixels.max(1.0));
-                    (self.draft_rung, self.draft_fast_streak) =
-                        next_rung(self.draft_rung, self.draft_fast_streak, ms);
+                    (self.draft_rung, self.draft_finish, self.draft_fast_streak) =
+                        next_draft(self.draft_rung, self.draft_finish, self.draft_fast_streak, ms);
                     self.draft_sweep = None;
                 } else {
                     self.draft_sweep = Some((done.width, done.height, ms, rows));
@@ -1969,6 +2046,7 @@ impl TracedView {
         let Some(program) = self.program.as_ref() else { return };
         if let Some(kept) = costs_to_keep(self.learned.take(), &program.source) {
             self.draft_rung = kept.draft_rung;
+            self.draft_finish = kept.draft_finish;
             self.draft_fast_streak = kept.draft_fast_streak;
             self.draft_ms_per_pixel = kept.draft_ms_per_pixel;
             self.draft_ms_per_row = kept.draft_ms_per_row;

@@ -1,0 +1,25 @@
+# Organic and fractal > Supershape: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/organic-and-fractal/supershape.ffc" --exit
+#
+# The superformula in three dimensions: `lobes` and the exponents n1, n2, n3 make
+# stars, flowers and shells; `size` along +x. Written so its zero set is exactly the
+# surface and its rate depends only on direction. The ranges are narrowed where the
+# rate runs away (n1 2 to 12, n2 and n3 1 to 4); the worst rate measured over 900
+# combinations is 2.01, and the divisor is 2.4, so every supershape draws a little slow.
+
+param name=size value=25
+param name=lobes value=6
+param name=n1 value=2
+param name=n2 value=4
+param name=n3 value=4
+number name=sym expr="clamp(lobes, 0, 8)"
+number name=pow1 expr="clamp(n1, 2, 12)"
+number name=pow2 expr="clamp(n2, 1, 4)"
+number name=pow3 expr="clamp(n3, 1, 4)"
+number name=reach expr="2^(max(max(pow2, pow3) / 2 - 1, 0) / pow1)"
+number name=span_xy expr="2 * size * reach^2 + 4"
+number name=span_z expr="2 * size * reach + 4"
+expression text="sqrt((x*x + y*y) / (abs(cos(sym * atan2(y, x) / 4))^pow2 + abs(sin(sym * atan2(y, x) / 4))^pow3)^(-1 / pow1)^2 + z*z) / (abs(cos(sym * atan2(z * (abs(cos(sym * atan2(y, x) / 4))^pow2 + abs(sin(sym * atan2(y, x) / 4))^pow3)^(-1 / pow1), sqrt(x*x + y*y)) / 4))^pow2 + abs(sin(sym * atan2(z * (abs(cos(sym * atan2(y, x) / 4))^pow2 + abs(sin(sym * atan2(y, x) / 4))^pow3)^(-1 / pow1), sqrt(x*x + y*y)) / 4))^pow3)^(-1 / pow1) - size" size=span_xy,span_xy,span_z divisor=2.4 claim=bound 'Supershape'
+saveextension name="Supershape" group="Organic and fractal" -replace

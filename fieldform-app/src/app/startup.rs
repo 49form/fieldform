@@ -349,6 +349,7 @@ impl App {
                 show_view_cube: true,
                 idle_occlusion: true,
                 idle_reflections: true,
+                section_field_step: None,
                 show_grid: true,
                 // Horizon, with the starting part in chrome (`starting_look`): the owner's choice of
                 // first impression, 2026-11-07.
@@ -407,6 +408,7 @@ impl App {
             gizmo_drag: None,
             gizmo_hover: None,
             clipboard: None,
+            extensions: Default::default(),
             viewport_hover: None,
             viewport_menu_at: None,
             selected_curve: None,

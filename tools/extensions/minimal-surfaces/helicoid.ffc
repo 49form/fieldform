@@ -1,0 +1,31 @@
+# Minimal surfaces > Helicoid: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/minimal-surfaces/helicoid.ffc" --exit
+#
+# The spiral ramp z = pitch * angle / 360 round a post of `core`, out to `radius`,
+# `height` tall, a skin of `thickness`. The nearest turn is picked with mod, so there
+# is no seam; each turn ends on a vertical face rather than a feather-thin wedge.
+# Proved rate at most root 1.25, divisor 1.12.
+# Every typed input is held inside the range verified by a derived number.
+
+param name=radius value=30
+param name=pitch value=20
+param name=height value=40
+param name=thickness value=2.5
+param name=core value=4
+number name=held_radius expr="clamp(radius, 10, 60)"
+number name=held_pitch expr="clamp(pitch, 6, 60)"
+number name=held_height expr="clamp(height, 10, 100)"
+number name=held_thickness expr="clamp(thickness, 0.6, min(6, 0.4 * held_pitch))"
+number name=held_core expr="clamp(core, 0, 0.3 * held_radius)"
+number name=reduced_pitch expr="held_pitch / (2 * 3.141592653589793)"
+number name=post expr="max(held_core, 1.5 * held_thickness)"
+number name=end_lo expr="held_height / 2 - held_pitch / 4"
+number name=end_hi expr="held_height / 2 + held_pitch / 4"
+number name=end_s expr="sin(180 * held_height / held_pitch)"
+number name=end_c expr="cos(180 * held_height / held_pitch)"
+number name=span_xy expr="2 * held_radius * 1.05 + 4"
+number name=span_z expr="(held_height + held_pitch / 2) * 1.05 + 4"
+expression text="min(max(min(abs(mod(z - held_pitch * atan2(y, x) / 360 + held_pitch / 2, held_pitch) - held_pitch / 2) * sqrt(x*x + y*y) / sqrt(x*x + y*y + reduced_pitch^2), 0.5 * sqrt(x*x + y*y)) - held_thickness / 2, sqrt(x*x + y*y) - held_radius, max(z - end_hi, min(z - end_lo, y * end_c - x * end_s)), max(-z - end_hi, min(-z - end_lo, -x * end_s - y * end_c)), min(abs(z) - held_height / 2, post - sqrt(x*x + y*y))), max(sqrt(x*x + y*y) - post, abs(z) - held_height / 2))" size=span_xy,span_xy,span_z divisor=1.12 claim=bound 'Helicoid'
+saveextension name="Helicoid" group="Minimal surfaces" -replace

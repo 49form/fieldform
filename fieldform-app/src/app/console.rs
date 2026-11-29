@@ -420,7 +420,9 @@ impl App {
         // verbs that read one -- `param`, `number`, `environment`, `variable` and `inline` -- the
         // name is the argument, so a quoted word becomes it; for every other verb `name=` is
         // another way of writing `sphere 'ball'`, so it becomes the naming.
-        if console_keys::reads_its_own_name(&op) {
+        if console_keys::names_a_library_entry(&op) {
+            // Both as written: `name=` is the entry, the quoted word names what it makes.
+        } else if console_keys::reads_its_own_name(&op) {
             if let Some(wanted) = naming.take() {
                 args = args.with("name", Value::Str(wanted));
             }

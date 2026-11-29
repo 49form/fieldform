@@ -1,0 +1,12 @@
+# Polyhedra > Icosahedron: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/polyhedra/icosahedron.ffc" --exit
+#
+# Regular, twenty triangles, centre to face `inradius`. The largest of twenty plane
+# distances: exact inside and over each face, short outside the edges.
+
+param name=inradius value=25
+number name=span expr="2.25 * inradius + 4"
+expression text="max(abs(x) + abs(y) + abs(z), 1.618033988749895 * abs(y) + 0.6180339887498949 * abs(z), 1.618033988749895 * abs(z) + 0.6180339887498949 * abs(x), 1.618033988749895 * abs(x) + 0.6180339887498949 * abs(y)) * 0.5773502691896258 - inradius" size=span,span,span divisor=1 claim=bound 'Icosahedron'
+saveextension name="Icosahedron" group="Polyhedra" -replace

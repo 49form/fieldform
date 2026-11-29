@@ -1,0 +1,14 @@
+# Rollers > Reuleaux tetrahedron: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/rollers/reuleaux-tetrahedron.ffc" --exit
+#
+# Where four balls meet, each centred on a vertex of a regular tetrahedron with
+# radius its edge `width`: nearly the same width every way. The largest of four
+# ball distances: exact inside, short outside near the edges.
+
+param name=width value=50
+number name=vertex expr="width * 0.3535533905932738"
+number name=span expr="1.1 * width + 4"
+expression text="max(sqrt((x - vertex)^2 + (y - vertex)^2 + (z - vertex)^2), sqrt((x - vertex)^2 + (y + vertex)^2 + (z + vertex)^2), sqrt((x + vertex)^2 + (y - vertex)^2 + (z + vertex)^2), sqrt((x + vertex)^2 + (y + vertex)^2 + (z - vertex)^2)) - width" size=span,span,span divisor=1 claim=bound 'Reuleaux'
+saveextension name="Reuleaux tetrahedron" group="Rollers" -replace

@@ -1729,6 +1729,25 @@ impl App {
                 self.release_curves(&members, &label);
                 ui.close();
             }
+            // **Duplicate, here as on a curve's row and a body's** (the owner, 2026-11-28, with a
+            // profile an extrude was built on and a tip section to make of it: it "exists in the
+            // edit menu but it needs to be available in the RMB"). A profile's row has this menu
+            // and not `row_menu`, which is where the other rows' Duplicate is, so the one row a
+            // person most wants a second of was the one that did not offer it. Right-clicking
+            // selected the row, so the command acts on it: every curve copied under ids of its
+            // own, held to each other as the originals are, whether or not a block reads the
+            // original.
+            if ui
+                .button("Duplicate\tCtrl+D")
+                .on_hover_text(
+                    "A second profile beside this one, sharing nothing with it: every curve copied \
+                     and the copies joined as these are. Drag it off the original.",
+                )
+                .clicked()
+            {
+                self.dispatch("edit.duplicate", &Args::new());
+                ui.close();
+            }
         }
         if ui.button("Rename").clicked() {
             let (key, current) = match block {

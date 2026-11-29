@@ -46,7 +46,7 @@ pub use environment::{
     BakeSettings, CubeLevel, ElevationTable, Environment, EnvironmentChoice, EnvironmentMaps, Panel,
     Studio,
 };
-pub use render::{
+pub use render::{field_band_step, FIELD_PLANE, 
     BuildCost,
     bake_resolution_limit, compiled_source, required_limits, timing_features, Camera, Hit,
     ImageTile, Occlusion, PipelineShelf, ReflectedLobe, Reflections, RenderError, Renderer, RendererBytes,

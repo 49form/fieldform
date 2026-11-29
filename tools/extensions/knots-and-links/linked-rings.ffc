@@ -1,0 +1,20 @@
+# Knots and links > Linked rings: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/knots-and-links/linked-rings.ffc" --exit
+#
+# Two chain links interlocked at right angles, each end's arc through the other's
+# centre. The rings never touch, so the lesser of two exact distances is exact.
+# The wire is held below where they would.
+
+param name=straight value=15
+param name=ring value=12
+param name=wire value=4
+number name=held_ring expr="max(ring, 1)"
+number name=held_straight expr="max(straight, 0)"
+number name=held_wire expr="clamp(wire, 0.02 * held_ring, 0.46 * held_ring)"
+number name=offset expr="held_straight + held_ring / 2"
+number name=span_xz expr="2 * (held_ring + held_wire) + 4"
+number name=span_y expr="2 * (offset + held_straight + held_ring + held_wire) + 4"
+expression text="min(sqrt((sqrt(x*x + max(abs(y + offset) - held_straight, 0)^2) - held_ring)^2 + z*z), sqrt((sqrt(z*z + max(abs(y - offset) - held_straight, 0)^2) - held_ring)^2 + x*x)) - held_wire" size=span_xz,span_y,span_xz divisor=1 claim=distance 'Links'
+saveextension name="Linked rings" group="Knots and links" -replace

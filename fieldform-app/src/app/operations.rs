@@ -2358,10 +2358,11 @@ impl App {
                     stretch: built.stretch(),
                     tilts: built.tilts().to_vec(),
                     neck: built.neck(),
+                    // Where the loft has it, which for one that leans is not where its upright
+                    // build does (`Lofted::path_as_drawn`).
                     derived: spine.is_none().then(|| {
                         built
-                            .spine
-                            .points()
+                            .path_as_drawn()
                             .iter()
                             .map(|p| Point3::new(p.x as f32, p.y as f32, p.z as f32))
                             .collect()

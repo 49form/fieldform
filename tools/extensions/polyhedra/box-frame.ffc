@@ -1,0 +1,16 @@
+# Polyhedra > Box frame: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/polyhedra/box-frame.ffc" --exit
+#
+# The twelve edges of a cube of half side `half`, as square bars `edge` thick: the
+# least of three exact distances, one per pair of bars' directions. Exact while the
+# bars are thinner than half the cube, so `edge` is held below that.
+
+param name=half value=25
+param name=edge value=3
+number name=h expr="max(half, 1)"
+number name=e expr="clamp(edge, 0.1, 0.95 * h)"
+number name=span expr="2 * h + 4"
+expression text="min(sqrt(max(abs(x) - h, 0)^2 + max(abs(abs(y) - h + e) - e, 0)^2 + max(abs(abs(z) - h + e) - e, 0)^2) + min(max(abs(x) - h, abs(abs(y) - h + e) - e, abs(abs(z) - h + e) - e), 0), sqrt(max(abs(abs(x) - h + e) - e, 0)^2 + max(abs(y) - h, 0)^2 + max(abs(abs(z) - h + e) - e, 0)^2) + min(max(abs(abs(x) - h + e) - e, abs(y) - h, abs(abs(z) - h + e) - e), 0), sqrt(max(abs(abs(x) - h + e) - e, 0)^2 + max(abs(abs(y) - h + e) - e, 0)^2 + max(abs(z) - h, 0)^2) + min(max(abs(abs(x) - h + e) - e, abs(abs(y) - h + e) - e, abs(z) - h), 0))" size=span,span,span divisor=1 claim=distance 'Frame'
+saveextension name="Box frame" group="Polyhedra" -replace

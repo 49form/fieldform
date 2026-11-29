@@ -1,0 +1,28 @@
+# Twisted surfaces > Twisted torus: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/twisted-surfaces/twisted-torus.ffc" --exit
+#
+# A ring whose cross-section is a regular polygon of `sides` that turns `twists`
+# times on the way round; a third of a turn on a triangle gives one continuous face.
+# `size` is centre to corner of the section. Divisor argued from the inputs.
+# Every typed input is held inside the range where that holds by a derived number, so no
+# value typed breaks it; at the far ends of those ranges it draws slower.
+
+param name=radius value=25
+param name=size value=10
+param name=sides value=3
+param name=twists value=1
+number name=held_size expr="max(size, 0.5)"
+number name=sides_used expr="clamp(round(sides), 3, 24)"
+number name=turn expr="round(clamp(twists, -6, 6) * sides_used) / sides_used"
+number name=half_angle expr="180 / sides_used"
+number name=apothem expr="held_size * cos(half_angle)"
+number name=held_radius expr="max(radius, 1.4 * held_size)"
+number name=cap_reach expr="1.2 * held_size + 0.01 * held_radius"
+number name=outer expr="(held_size + cap_reach) / 2"
+number name=rate expr="sqrt(1 + (turn * outer * sin(half_angle) / (held_radius - outer))^2)"
+number name=span_xy expr="2 * (held_radius + held_size) + 4"
+number name=span_z expr="2 * held_size + 4"
+expression text="max(min(sqrt((sqrt(x*x + y*y) - held_radius)^2 + z*z) * cos(mod(atan2(z, (sqrt(x*x + y*y) - held_radius)) - atan2(y, x) * turn + half_angle, 2 * half_angle) - half_angle) - apothem, rate * (cap_reach - sqrt((sqrt(x*x + y*y) - held_radius)^2 + z*z))), rate * (sqrt((sqrt(x*x + y*y) - held_radius)^2 + z*z) - held_size))" size=span_xy,span_xy,span_z divisor=rate claim=bound 'Twisted'
+saveextension name="Twisted torus" group="Twisted surfaces" -replace

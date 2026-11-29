@@ -2970,6 +2970,85 @@
         assert!(field.distance(Point3::new(1.5, 0.0, 0.0)) > 0.0);
     }
 
+    /// **A twist's box holds every point of the wound body, and is the turn it makes rather than
+    /// every turn it could.** It was a ball about the frame's origin out to the untwisted box's
+    /// furthest corner, which holds any winding and so is loose for nearly all of them: a long
+    /// body wound a few degrees was boxed as a cube of its own length. Over an aimed axis and an
+    /// upright one, wound a little, a lot, backwards and several times round: no solid point of
+    /// the compiled field lies outside the box, the box is never outside that ball's, and wound a
+    /// little it stands within a few millimetres of the solid it holds.
+    #[test]
+    fn a_twists_extent_holds_the_wound_body_and_is_the_turn_it_makes() {
+        use fieldform_scene::{Axis, Frame, Place};
+        let aimed = Frame::At { origin: [lit(5.0), lit(-3.0), lit(2.0)], axis: [lit(-1.0), lit(1.0), lit(0.02)] };
+        let upright = Frame::at_along(Axis::Z, [lit(0.0); 3]);
+        // The rate, the frame, and whether the winding is slight enough for the box to be tight.
+        let cases = [
+            (0.05, aimed, true),
+            (0.05, upright, true),
+            (1.5, aimed, false),
+            (-2.0, upright, false),
+            (12.0, upright, false),
+        ];
+        for (rate, frame, slight) in cases {
+            let doc = Document::new();
+            let mut graph = Graph::empty();
+            // Long, flat and off the axis: the shape a ball about the origin is loosest for.
+            let slab = graph.add(Node::Cuboid {
+                edge: Default::default(),
+                centre: Place::At([lit(-60.0), lit(70.0), lit(8.0)]),
+                size: [lit(40.0), lit(150.0), lit(14.0)],
+                turn: fieldform_scene::no_turn(),
+            });
+            let twist = graph.add(Node::Twist { input: slab.into(), degrees_per_mm: lit(rate), frame });
+            let field = GraphField::compile(&doc, &part_with(graph.clone()), 0.05).expect("compiles");
+            let (lo, hi) = crate::graph_extent(&doc, &graph, twist).as_box().expect("bounded");
+            // The ball it was, about the frame's origin, as a cube: every solid point is in it.
+            let centre: Point3<f64> = match frame {
+                Frame::At { .. } => Point3::new(5.0, -3.0, 2.0),
+                _ => Point3::origin(),
+            };
+            let (slab_lo, slab_hi): (Point3<f64>, Point3<f64>) = (Point3::new(-80.0, -5.0, 1.0), Point3::new(-40.0, 145.0, 15.0));
+            let far = (0..3).map(|i| (slab_lo[i] - centre[i]).abs().max((slab_hi[i] - centre[i]).abs()).powi(2)).sum::<f64>().sqrt();
+            let steps = 56;
+            let pitch = 2.0 * far / steps as f64;
+            let (mut solid, mut least, mut most) = (0, Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY), Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY));
+            for i in 0..=steps {
+                for j in 0..=steps {
+                    for k in 0..=steps {
+                        let p = centre + Vector3::new(i as f64, j as f64, k as f64) * pitch - Vector3::repeat(far);
+                        if field.distance(p) < 0.0 {
+                            solid += 1;
+                            for axis in 0..3 {
+                                assert!(
+                                    p[axis] >= lo[axis] - 1e-9 && p[axis] <= hi[axis] + 1e-9,
+                                    "wound {rate}\u{b0}/mm: the solid point {p:?} is outside {lo:?}..{hi:?}"
+                                );
+                                least[axis] = least[axis].min(p[axis]);
+                                most[axis] = most[axis].max(p[axis]);
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(solid > 200, "wound {rate}\u{b0}/mm: the grid has to meet the solid, and met it {solid} times");
+            for axis in 0..3 {
+                assert!(
+                    lo[axis] >= centre[axis] - far - 1e-9 && hi[axis] <= centre[axis] + far + 1e-9,
+                    "wound {rate}\u{b0}/mm: the box {lo:?}..{hi:?} is outside the ball it replaced"
+                );
+                if slight {
+                    // Within the grid's own pitch and the slab's corners' swing of what it holds.
+                    let slack = pitch + 8.0;
+                    assert!(
+                        least[axis] - lo[axis] < slack && hi[axis] - most[axis] < slack,
+                        "wound {rate}\u{b0}/mm: the box {lo:?}..{hi:?} stands more than {slack:.1} mm off the solid's {least:?}..{most:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// A twisted box, built for the tests below.
     fn twisted(degrees_per_mm: f64) -> Result<GraphField, CompileError> {
         let doc = Document::new();
@@ -4391,6 +4470,79 @@
         }
         // The bore is empty.
         assert!(field.distance(Point3::new(0.0, 0.0, 0.0)) > 0.0);
+    }
+
+    /// **The run of a profile that lies along the axis is not a wall of the solid it revolves
+    /// into.** A half disc closed by its diameter, down the axis, revolves into a ball, and a
+    /// ball's distance is known everywhere. Read as a wall, the diameter put the ball's own
+    /// field at nought all along its axis -- 20 mm wrong at the middle -- and an inward offset,
+    /// which is what a shell and a hollowed part are made of, kept a rod of the offset's radius
+    /// down the hollow. The owner found the rod in a fuselage hollowed by 5 mm (2026-11-27).
+    ///
+    /// A revolve through less than a turn keeps the run: there the axis is the edge its two
+    /// caps meet in, and the field is nought on it because the solid's boundary is.
+    #[test]
+    fn a_profile_closed_along_the_axis_revolves_into_a_solid_with_no_wall_there() {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        let mut doc = Document::new();
+        // A half disc of 20 in the XZ plane, from the bottom of the axis round to the top; the
+        // closing segment is the diameter, on the axis.
+        let points: Vec<Point3<f64>> = (0..=180)
+            .map(|i| {
+                let a = -FRAC_PI_2 + PI * f64::from(i) / 180.0;
+                Point3::new(20.0 * a.cos(), 0.0, 20.0 * a.sin())
+            })
+            .collect();
+        let curve = fieldform_scene::Curve::polyline(fieldform_scene::CurveId::new(), "Half disc".to_string(), points, true)
+            .expect("closed");
+        let id = curve.id;
+        doc.curves.insert(id, curve);
+        let revolve = |degrees: f64| Node::Revolve {
+            rims: Default::default(),
+            outline: fieldform_scene::Outline::closed(id),
+            frame: fieldform_scene::Frame::default(),
+            angle: fieldform_scene::ParamRef::Literal(degrees),
+            sides: fieldform_scene::AngleSides::One,
+        };
+
+        let mut graph = Graph::empty();
+        let ball = graph.add(revolve(360.0));
+        let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("compiles");
+        // The ball's own distance, to what a degree of facet takes off it, inside and out and
+        // on the axis most of all.
+        for (x, y, z) in [
+            (0.0, 0.0, 0.0),
+            (0.0, 0.0, 10.0),
+            (0.0, 0.0, -19.0),
+            (5.0, 0.0, 0.0),
+            (0.0, 3.0, -12.0),
+            (10.0, 10.0, 5.0),
+            (25.0, 0.0, 0.0),
+            (0.0, 0.0, 30.0),
+        ] {
+            let d = field.distance(Point3::new(x, y, z));
+            let expect = Vector3::new(x, y, z).norm() - 20.0;
+            assert!((d - expect).abs() < 2e-3, "at ({x}, {y}, {z}) the ball reads {d}, and is {expect}");
+        }
+        assert_eq!(field.normalization(), Normalization::Distance, "and it is a distance still");
+
+        // Hollowed by 5 mm, the hollow is empty all the way to its middle: no rod.
+        let inner = graph.add(Node::Offset { input: ball.into(), distance: lit(-5.0) });
+        graph.add(Node::Boolean { op: BooleanOp::Difference, inputs: vec![ball.into(), inner.into()] });
+        let hollow = GraphField::compile_graph(&doc, &graph, 1e-3).expect("the hollow compiles");
+        for (z, expect) in [(0.0, 15.0), (8.0, 7.0), (-14.0, 1.0)] {
+            let d = hollow.distance(Point3::new(0.0, 0.0, z));
+            assert!((d - expect).abs() < 5e-3, "on the axis at {z} the hollow reads {d}: {expect} from its wall");
+        }
+        let in_the_wall = hollow.distance(Point3::new(17.5, 0.0, 0.0));
+        assert!((in_the_wall + 2.5).abs() < 5e-3, "and the wall is 5 mm of material: {in_the_wall}");
+
+        // Half way round, the axis is the wedge's own edge, and reads as one.
+        let mut graph = Graph::empty();
+        graph.add(revolve(180.0));
+        let wedge = GraphField::compile_graph(&doc, &graph, 1e-3).expect("a wedge compiles");
+        let on_the_edge = wedge.distance(Point3::new(0.0, 0.0, 5.0));
+        assert!(on_the_edge.abs() < 1e-6, "the axis is on the wedge's boundary: {on_the_edge}");
     }
 
     /// An open curve with nothing to join to is refused, rather than producing a solid with no
@@ -5872,6 +6024,185 @@
             GraphField::compile_graph(&doc, &graph, 1e-3),
             Err(CompileError::MixedLoftSections(1))
         ));
+    }
+
+    /// **Two sections in parallel planes, set apart sideways, loft straight from one to the
+    /// other with each held in its own plane** -- a wing's root and its swept tip, which is what
+    /// the owner drew and was refused (2026-11-28): the centerline derived for them set off
+    /// square to each, an S between sections wider than it was long.
+    ///
+    /// Two squares, the second half the size, 100 mm up the Y axis and 100 mm back along X, so
+    /// the solid is known in closed form: at height `y` a square of half side `20 - y/10` about
+    /// `x = -y`. Asserted: where its walls are; that it ends in the sections' own planes and
+    /// not square to the line between them; that every reader of a loft holds it; and that its
+    /// reading is never further than the truth, which a shear left undivided would make it.
+    #[test]
+    fn a_loft_of_parallel_sections_set_apart_runs_straight_and_ends_in_their_planes() {
+        let mut doc = Document::new();
+        let square = |half: f64, x: f64, y: f64| -> Vec<Point3<f64>> {
+            [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                .iter()
+                .map(|(u, w)| Point3::new(x + half * u, y, half * w))
+                .collect()
+        };
+        let mut add = |points: Vec<Point3<f64>>| {
+            let curve =
+                fieldform_scene::Curve::polyline(fieldform_scene::CurveId::new(), "section", points, true)
+                    .expect("closed");
+            let id = curve.id;
+            doc.curves.insert(id, curve);
+            id
+        };
+        let (root, tip) = (add(square(20.0, 0.0, 0.0)), add(square(10.0, -100.0, 100.0)));
+        let sections =
+            vec![fieldform_scene::Outline::closed(root), fieldform_scene::Outline::closed(tip)];
+        let mut graph = Graph::empty();
+        let node = graph.add(Node::Loft {
+            rims: Default::default(),
+            sections: sections.clone(),
+            spine: None,
+            smooth: fieldform_scene::LoftSmooth::G0,
+        });
+
+        // The one reading says it leans, by a millimetre back for each millimetre up.
+        let parts = loft_parts(&doc, &sections, None, crate::profile::PROFILE_TURN_DEGREES, crate::DEFAULT_TOLERANCE_MM)
+            .expect("the parts are read");
+        let lean = parts.lean.expect("parallel sections out of line lean");
+        assert!((lean.normal - Vector3::y()).norm() < 1e-9, "{:?}", lean.normal);
+        assert!((lean.slide - Vector3::new(-1.0, 0.0, 0.0)).norm() < 1e-9, "{:?}", lean.slide);
+        assert!(parts.derived && (parts.spine[0] - Point3::origin()).norm() < 1e-9);
+        let end = *parts.spine.last().expect("a path");
+        assert!((end - Point3::new(-100.0, 100.0, 0.0)).norm() < 1e-9, "straight to the tip's middle: {end:?}");
+        // The build is upright, and says where its path was drawn all the same: what the panel
+        // draws dashed is the line between the sections, not the upright one beside it.
+        let built = build_loft(&parts, fieldform_scene::LoftSmooth::G0).expect("builds");
+        let upright_end = *built.spine.points().last().expect("a path");
+        assert!((upright_end - Point3::new(0.0, 100.0, 0.0)).norm() < 1e-9, "built standing up: {upright_end:?}");
+        let drawn_end = *built.path_as_drawn().last().expect("a path");
+        assert!((drawn_end - end).norm() < 1e-9, "and drawn where it leans: {drawn_end:?}");
+
+        let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("a leaning loft compiles");
+        let inside = |x: f64, y: f64, z: f64| field.distance(Point3::new(x, y, z)) < 0.0;
+        // Half way up: a square of half side 15 about x = -50.
+        for (x, z, within) in [
+            (-50.0, 0.0, true),
+            (-50.0 + 14.9, 0.0, true),
+            (-50.0 + 15.1, 0.0, false),
+            (-50.0 - 14.9, 0.0, true),
+            (-50.0 - 15.1, 0.0, false),
+            (-50.0, 14.9, true),
+            (-50.0, 15.1, false),
+        ] {
+            assert_eq!(inside(x, 50.0, z), within, "at ({x}, 50, {z})");
+        }
+        // **It ends in the sections' planes.** Just above the root's plane, well inside the root
+        // section and ahead of its middle: inside. A loft cut square to the line between the
+        // middles ends on the plane through the origin square to (-1, 1, 0), and this point is
+        // 10 mm the wrong side of that.
+        assert!(inside(15.0, 0.5, 0.0), "the root's whole section is the solid's end");
+        assert!(!inside(15.0, -0.5, 0.0), "and nothing is below the root's plane");
+        assert!(inside(-100.0, 99.5, 0.0) && !inside(-100.0, 100.5, 0.0), "nor above the tip's");
+        assert!(!inside(-115.0, 99.5, 0.0), "the tip is the tip's size");
+
+        // Every reader of a loft holds it: the box, the claim, and what the steps are bought by.
+        let (lo, hi) = graph_extent(&doc, &graph, node).as_box().expect("a loft is bounded");
+        assert!(
+            lo.x <= -110.0 && hi.x >= 20.0 && lo.y <= 0.0 && hi.y >= 100.0 && lo.z <= -20.0 && hi.z >= 20.0,
+            "{lo:?}..{hi:?}"
+        );
+        assert_eq!(field.normalization(), Normalization::LowerBound);
+        let stretch = loft_stretch(&doc, &sections, None, fieldform_scene::LoftSmooth::G0);
+        let golden = 0.5 * (1.0 + 5.0f64.sqrt());
+        assert!(stretch >= golden, "the slide's own divisor is in the bound: {stretch}");
+        assert!((step_multiplier(&doc, &graph) - stretch).abs() < 1e-9, "and the steps are bought by it");
+
+        // **Never further than the truth**, against the solid's own surface sampled a millimetre
+        // apart: a claim may not exceed the distance to the nearest of those, whatever is nearer.
+        let mut surface: Vec<Point3<f64>> = Vec::new();
+        for step in 0..=100 {
+            let y = f64::from(step);
+            let (c, h) = (-y, 20.0 - 0.1 * y);
+            for k in 0..=40 {
+                let t = h * (f64::from(k) / 20.0 - 1.0);
+                surface.extend([
+                    Point3::new(c + h, y, t),
+                    Point3::new(c - h, y, t),
+                    Point3::new(c + t, y, h),
+                    Point3::new(c + t, y, -h),
+                ]);
+                if step == 0 || step == 100 {
+                    surface.extend((0..=40).map(|m| Point3::new(c + t, y, h * (f64::from(m) / 20.0 - 1.0))));
+                }
+            }
+        }
+        let mut worst = f64::NEG_INFINITY;
+        for i in 0..18 {
+            for j in 0..14 {
+                for k in 0..5 {
+                    let p = Point3::new(-150.0 + 11.0 * f64::from(i), -25.0 + 11.5 * f64::from(j), -34.0 + 17.0 * f64::from(k));
+                    let claimed = field.distance(p);
+                    if claimed <= 0.0 {
+                        continue;
+                    }
+                    let nearest = surface.iter().map(|q| (q - p).norm()).fold(f64::INFINITY, f64::min);
+                    worst = worst.max(claimed - nearest);
+                }
+            }
+        }
+        assert!(worst <= 1e-6, "a reading {worst:.4} mm further than the surface is");
+        // And not shorter than its divisor makes it, where the answer is plain: 5 mm straight off
+        // the face the slide does not move, half way up, the reading is that over the bound. A
+        // second division, or the wrong one, would read a fraction of it and draw the same shape.
+        let off_the_top = field.distance(Point3::new(-50.0, 50.0, 20.0));
+        assert!(
+            off_the_top > 0.9 * 5.0 / stretch && off_the_top <= 5.0,
+            "5 mm off a face reads {off_the_top:.3}, against 5 / {stretch:.3}"
+        );
+    }
+
+    /// **Sections in line, or not parallel, are lofted as they always were.** Two rings one
+    /// above the other have no lean to hold; a ring tilted from the other's plane sets the
+    /// derived centerline off along its own normal, the S the loft's design note rules.
+    #[test]
+    fn a_loft_leans_only_between_parallel_sections_that_are_out_of_line() {
+        let mut doc = Document::new();
+        let ring = |centre: Point3<f64>, tilt: f64| -> Vec<Point3<f64>> {
+            (0..48)
+                .map(|i| {
+                    let a = std::f64::consts::TAU * f64::from(i) / 48.0;
+                    let (u, v) = (10.0 * a.cos(), 10.0 * a.sin());
+                    centre + Vector3::new(u * tilt.cos(), v, u * tilt.sin())
+                })
+                .collect()
+        };
+        let mut add = |points: Vec<Point3<f64>>| {
+            let curve = fieldform_scene::Curve::polyline(fieldform_scene::CurveId::new(), "ring", points, true)
+                .expect("closed");
+            let id = curve.id;
+            doc.curves.insert(id, curve);
+            id
+        };
+        let low = add(ring(Point3::origin(), 0.0));
+        let above = add(ring(Point3::new(0.0, 0.0, 60.0), 0.0));
+        let aside = add(ring(Point3::new(25.0, 0.0, 60.0), 0.0));
+        let tilted = add(ring(Point3::new(25.0, 0.0, 60.0), 0.2));
+        let parts = |a, b| {
+            loft_parts(
+                &doc,
+                &[fieldform_scene::Outline::closed(a), fieldform_scene::Outline::closed(b)],
+                None,
+                crate::profile::PROFILE_TURN_DEGREES,
+                crate::DEFAULT_TOLERANCE_MM,
+            )
+            .expect("the parts are read")
+        };
+        assert!(parts(low, above).lean.is_none(), "in line: nothing leans");
+        assert!(parts(low, aside).lean.is_some(), "out of line and parallel: held as drawn");
+        let s = parts(low, tilted);
+        assert!(s.lean.is_none(), "not parallel: read square to the path, as ever");
+        // And its path is the S: it leaves the low ring straight up, not toward the other.
+        let leaves = (s.spine[1] - s.spine[0]).normalize();
+        assert!(leaves.dot(&Vector3::z()) > 0.999, "setting off along the section's normal: {leaves:?}");
     }
 
     /// **A thin loft compiles from walls**: round closed curves a tube whose band is each

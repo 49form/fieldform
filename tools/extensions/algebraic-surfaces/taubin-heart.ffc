@@ -1,0 +1,22 @@
+# Algebraic surfaces > Taubin heart: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/algebraic-surfaces/taubin-heart.ffc" --exit
+#
+# (x^2 + 9/4 y^2 + z^2 - 1)^3 - x^2 z^3 - 9/80 y^2 z^3 = 0, `size` across the lobes.
+# The polynomial is flat to third order round its equator, so it is read as the
+# larger of two lower bounds with the same surface, which keeps the shading true.
+# Measured rate, divisor 1.15. One of the slower forms to draw.
+
+param name=size value=60
+number name=held_size expr="clamp(size, 10, 200)"
+number name=unit expr="held_size / 2.2764"
+number name=unit_sq expr="unit * unit"
+number name=band expr="0.1 * unit"
+number name=fade expr="0.1 * unit^(4/3)"
+number name=far expr="4 * held_size"
+number name=span_x expr="held_size * 1.05 + 4"
+number name=span_y expr="held_size * 0.59 * 1.05 + 4"
+number name=span_z expr="held_size * 1.08 * 1.05 + 4"
+expression text="clamp(2 * ((x*x + 2.25*y*y + z*z - unit_sq)^3 - unit * z^3 * (x*x + 0.1125*y*y)) / (max(sqrt((x * (6 * (x*x + 2.25*y*y + z*z - unit_sq)^2 - 2 * unit * z^3))^2 + (y * (13.5 * (x*x + 2.25*y*y + z*z - unit_sq)^2 - 0.225 * unit * z^3))^2 + (z * (6 * (x*x + 2.25*y*y + z*z - unit_sq)^2 - 3 * unit * z * (x*x + 0.1125*y*y)))^2) + sqrt((x * (6 * (x*x + 2.25*y*y + z*z - unit_sq)^2 - 2 * unit * z^3))^2 + (y * (13.5 * (x*x + 2.25*y*y + z*z - unit_sq)^2 - 0.225 * unit * z^3))^2 + (z * (6 * (x*x + 2.25*y*y + z*z - unit_sq)^2 - 3 * unit * z * (x*x + 0.1125*y*y)))^2 + 2 * (6 * abs((x*x + 2.25*y*y + z*z - unit_sq)) * (4*x*x + 20.25*y*y + 4*z*z) + 13.5 * (x*x + 2.25*y*y + z*z - unit_sq)^2 + unit * abs(z) * (2.02 * z*z + 18 * (x*x + 0.1125*y*y)) + (6 * (4*x*x + 20.25*y*y + 4*z*z)^1.5 + 81 * abs((x*x + 2.25*y*y + z*z - unit_sq)) * sqrt((4*x*x + 20.25*y*y + 4*z*z)) + 40 * unit^3) * (6 * abs((x*x + 2.25*y*y + z*z - unit_sq)^3 - unit * z^3 * (x*x + 0.1125*y*y)) / (6 * (4*x*x + 20.25*y*y + 4*z*z)^1.5 + 81 * abs((x*x + 2.25*y*y + z*z - unit_sq)) * sqrt((4*x*x + 20.25*y*y + 4*z*z)) + 40 * unit^3))^(1/3) / 3) * abs((x*x + 2.25*y*y + z*z - unit_sq)^3 - unit * z^3 * (x*x + 0.1125*y*y))), 0.000001)), clamp(((x*x + 2.25*y*y + z*z - unit_sq) - z * (unit * (x*x + 0.1125*y*y))^(1/3)) / unit, -band, band) * (x*x + 0.1125*y*y)^(2/3) / ((x*x + 0.1125*y*y)^(2/3) + fade) / 2.6 - far + far * sign(((x*x + 2.25*y*y + z*z - unit_sq) - z * (unit * (x*x + 0.1125*y*y))^(1/3))), clamp(((x*x + 2.25*y*y + z*z - unit_sq) - z * (unit * (x*x + 0.1125*y*y))^(1/3)) / unit, -band, band) * (x*x + 0.1125*y*y)^(2/3) / ((x*x + 0.1125*y*y)^(2/3) + fade) / 2.6 + far + far * sign(((x*x + 2.25*y*y + z*z - unit_sq) - z * (unit * (x*x + 0.1125*y*y))^(1/3))))" size=span_x,span_y,span_z divisor=1.15 claim=bound 'Heart'
+saveextension name="Taubin heart" group="Algebraic surfaces" -replace

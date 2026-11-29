@@ -22,9 +22,19 @@ impl App {
         // moving onto another opens that one — see `menu_hover`.
         let mut bars = menu_hover::BarMenus::default();
         let mut chosen: Option<&'static commands::Command> = None;
+        let mut typed: Option<String> = None;
         egui::MenuBar::new().ui(ui, |ui| {
             for (title, items) in commands::menu_bar() {
                 bars.menu(ui, title, |ui| {
+                    // The library's rows, above the registry's own entries: the one menu whose
+                    // contents are read from folders rather than from the table.
+                    if title == "Extensions" {
+                        let rows = crate::extensions::rows::menu_rows(self.extensions.library.as_ref());
+                        if let Some(line) = extension_rows(ui, &rows) {
+                            typed = Some(line);
+                        }
+                        ui.separator();
+                    }
                     // Asked only while a menu is open, since counting what a two-body tool can
                     // take is not free and the bar is drawn every frame.
                     let ctx = self.command_context();
@@ -37,6 +47,10 @@ impl App {
         bars.follow_pointer(ui.ctx());
         if let Some(c) = chosen {
             self.invoke_command(c);
+        }
+        // A library row is its console line typed, and echoed as one.
+        if let Some(line) = typed {
+            self.run_command(&line);
         }
     }
 
@@ -108,6 +122,42 @@ impl App {
 /// Free of the `App` so it can draw while the `App` is borrowed for the context it reads, and
 /// so what it does with a click is only to say which: running it is `invoke_command`'s.
 ///
+/// The Extensions menu's library rows: each entry with the line that inserts it dimmed at the
+/// right, as every menu row has its console line; greyed with its reason on hover where it cannot
+/// be inserted. The line of the one clicked.
+fn extension_rows(ui: &mut egui::Ui, rows: &[crate::extensions::rows::Row]) -> Option<String> {
+    use crate::extensions::rows::Row;
+    let mut typed = None;
+    for row in rows {
+        match row {
+            Row::Note(text) => {
+                ui.add_enabled(false, egui::Button::new(*text));
+            }
+            Row::Group(name, inner) => {
+                ui.menu_button(name.as_str(), |ui| {
+                    if let Some(line) = extension_rows(ui, inner) {
+                        typed = Some(line);
+                    }
+                });
+            }
+            Row::Entry { label, line, available, hover } => {
+                let right = egui::RichText::new(line.as_str()).weak();
+                let response =
+                    ui.add_enabled(available.is_ok(), egui::Button::new(label.as_str()).shortcut_text(right));
+                let response = match available {
+                    Ok(()) => response.on_hover_text(hover.as_str()),
+                    Err(why) => response.on_disabled_hover_text(why.as_str()),
+                };
+                if response.clicked() {
+                    typed = Some(line.clone());
+                    ui.close();
+                }
+            }
+        }
+    }
+    typed
+}
+
 /// A setting with a fixed value (Display quality › Fast) draws as a choice among its siblings; a
 /// setting with none (Section) draws as a tick box; everything else is a button. Each row shows
 /// its key and console line at the right, and says why when it is greyed out.

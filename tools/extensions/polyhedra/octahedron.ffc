@@ -1,0 +1,13 @@
+# Polyhedra > Octahedron: a bundled extension, authored in the application.
+# `tools/extensions/make-all.sh` runs every script here and refreshes
+# fieldform-app/extensions; run one alone and it is saved into your own extensions folder:
+#   fieldform --run "tools/extensions/polyhedra/octahedron.ffc" --exit
+#
+# A regular octahedron, centre to vertex `radius`: the plane of the face in each
+# octant, so a lower bound outside near the edges and the true distance inside. Its
+# value changes at root three, which is the divisor.
+
+param name=radius value=25
+number name=span expr="2 * radius + 4"
+expression text="abs(x) + abs(y) + abs(z) - radius" size=span,span,span divisor=1.7320508075688772 claim=bound 'Octahedron'
+saveextension name="Octahedron" group="Polyhedra" -replace
