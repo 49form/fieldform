@@ -365,6 +365,7 @@ pub fn outline_wall_baked(
         tolerance_mm,
         reads_widened(profile_reads_out_to(document, graph, node), also_mm),
         None,
+        false,
     ))
 }
 
@@ -408,6 +409,43 @@ pub fn revolve_is_whole(
     sides: &fieldform_scene::AngleSides,
 ) -> bool {
     matches!(revolve_wedge(document, angle, sides), Ok((_, total)) if total >= 360.0 - 1e-9)
+}
+
+/// The deepest inset an extrude's section is read against its walls' edges for, and the
+/// tangent of its draft ([`crate::Profile::thinned`]), or `None` for a block that is not read
+/// so: anything but an
+/// extrude of a closed profile whose draft moves a wall in and rounds its corners. **The
+/// compile's own reading**, for whoever lays the section out for the shader and for the
+/// generator, which writes into the extrude's call whether the pairs are read.
+pub fn extrude_thin_inset(document: &Document, node: &Node) -> Option<(f64, f64)> {
+    let Node::Extrude { outline: fieldform_scene::Outline::Closed { .. }, height, sides, draft, corners, .. } = node
+    else {
+        return None;
+    };
+    let number = |r: &fieldform_scene::ParamRef| r.resolve(&|id| document.parameter_value(id));
+    let slope = |r: &fieldform_scene::ParamRef| {
+        let degrees = number(r)?;
+        (-89.0..=89.0).contains(&degrees).then(|| degrees.to_radians().tan())
+    };
+    let depth = match sides {
+        fieldform_scene::Sides::One => crate::Depth::One,
+        fieldform_scene::Sides::Symmetric => crate::Depth::Symmetric,
+        fieldform_scene::Sides::Two { height, draft } => {
+            crate::Depth::Two { height: number(height)?, draft_tangent: slope(draft)? }
+        }
+    };
+    crate::profile::thin_inset(number(height)?, slope(draft)?, depth, *corners)
+}
+
+/// `profile`, the section of the block `node`, carrying the pairs of walls the block's draft
+/// closes on where it is an extrude read so ([`extrude_thin_inset`]), and as it was otherwise.
+/// For whoever lays a section out for the shader: the compile does the same to its own, and a
+/// shader told to read pairs that were not handed to it reads none.
+pub fn extrude_thinned(document: &Document, graph: &Graph, node: NodeId, profile: crate::Profile) -> crate::Profile {
+    match graph.node(node).and_then(|node| extrude_thin_inset(document, node)) {
+        Some((deepest, slope)) => profile.thinned(deepest, slope),
+        None => profile,
+    }
 }
 
 /// How far an extrude's sweep leans off its profile's normal, in degrees.

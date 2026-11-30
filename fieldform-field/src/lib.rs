@@ -75,6 +75,7 @@ pub use surface_query::{
     CROSSING_LIMIT, CROSSING_SAMPLES,
 };
 mod swept;
+mod thin_walls;
 mod verify;
 mod wall;
 mod pattern_layout;
@@ -108,7 +109,7 @@ pub use graph_field::{
     body_frame, ends_at, placement_above, turn_rotation, with_turns_flattened,
     may_divide, step_multiplier, step_multiplier_with, sweep_direction, sweep_lean_degrees,
     value_scale_with,
-    revolve_is_whole, revolve_wedge,
+    extrude_thin_inset, extrude_thinned, revolve_is_whole, revolve_wedge,
     coil_of, helical_bound, helical_divisor, thread_major_and_pitch, thread_of,
     drill_point_depth, hole_of, hole_section,
     ExtrudeSection, block_wall, extrude_section, outline_wall, outline_wall_baked,
@@ -148,6 +149,7 @@ pub use mesh::{FieldMesh, mesh_field};
 pub use mesh_judge::{judge_mesh, MeshJudgement, Reach};
 pub use baked_profile::{BakedProfile, bake_cells, band_range, LIST_REACH};
 pub use profile::fillet_under_lean;
+pub use thin_walls::{ThinGrid, ThinPair, ThinWall, NO_PAIR as NO_THIN_PAIR};
 pub use profile::{
     LoopError, Profile, ProfileError, ProfileLoop, Revolution,
     Meeting, axis_beside, lean_shortfall, loop_from, loop_is_flat, loop_meetings, plane_of,
@@ -415,6 +417,28 @@ pub trait ScalarField: Send + Sync {
         (self.distance(p), self.normal(p))
     }
 
+    /// What a bake stores at `p`: the value, a normal, and whether that normal is the
+    /// direction *from the closest point* because the closest point is on a crease.
+    ///
+    /// **Why a bake wants something [`distance_and_normal`] does not give.** A bake is read
+    /// back by blending its samples, and a sharp fold does not survive a blend: on a crease the
+    /// viewport drew the edge half a cell inside itself, by an amount that changed along it
+    /// (`fieldform-gpu/examples/crease_bake_probe.rs`). Each sample can instead be read as a
+    /// plane -- its distance, and the normal of the surface where it is closest -- and the
+    /// largest of the planes round a convex edge *is* the edge. That needs the plane to pass
+    /// through the closest point, which the shading normal does not on a crease: there it is
+    /// the bisector of the two sides, so a sample beside the edge would describe a plane
+    /// tilted off it. The true direction from the edge does pass through it.
+    ///
+    /// The default has no crease to report. A field built on a closest-point search overrides
+    /// it, and its value and normal must otherwise be [`distance_and_normal`]'s.
+    ///
+    /// [`distance_and_normal`]: ScalarField::distance_and_normal
+    fn bake_sample(&self, p: Point3<f64>) -> (f64, Option<Vector3<f64>>, bool) {
+        let (value, normal) = self.distance_and_normal(p);
+        (value, normal, false)
+    }
+
     /// Whether this field's magnitude is a distance or merely a bound on one.
     ///
     /// The default claims [`Normalization::Distance`], matching the default of `1.0` from
@@ -567,6 +591,20 @@ impl ScalarField for CageField {
     fn distance_and_normal(&self, p: Point3<f64>) -> (f64, Option<Vector3<f64>>) {
         let closest = self.closest(p);
         (closest.signed_distance, Some(closest.normal))
+    }
+
+    fn bake_sample(&self, p: Point3<f64>) -> (f64, Option<Vector3<f64>>, bool) {
+        let (closest, on_crease) = self.closest_and_crease(p);
+        // The direction from the crease, signed so it points out of the solid on either side of
+        // the surface. A sample on the crease itself has no direction from it and keeps the
+        // shading normal, which is the bisector there.
+        if on_crease && closest.signed_distance.abs() > 1e-9 {
+            let offset = p - closest.point;
+            if let Some(direction) = (offset / closest.signed_distance).try_normalize(1e-12) {
+                return (closest.signed_distance, Some(direction), true);
+            }
+        }
+        (closest.signed_distance, Some(closest.normal), false)
     }
 
     // `interval` is deliberately left as the trait's default. A tighter bound is available

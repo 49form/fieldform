@@ -72,6 +72,9 @@ pub struct ViewSnapshot {
     /// The bodies painted with a surface read. Blocks of the document rather than interface, so
     /// a saved image shows them as the viewport does.
     pub paints: Vec<fieldform_gpu::BodyPaint>,
+    /// The light-and-shadow block's lights, or `None` for the view's own. The document's, so a
+    /// saved image is lit as the viewport is.
+    pub lights: Option<fieldform_gpu::Rig>,
     pub still_frames: u32,
 }
 
@@ -94,6 +97,7 @@ impl View<'_> {
             section_field: self.section_field,
             environment: self.environment,
             paints: self.paints.clone(),
+            lights: self.lights.clone(),
             still_frames: self.still_frames,
         }
     }
@@ -164,8 +168,46 @@ pub(super) fn frame_camera(
 pub(super) fn frame_look(view: &ViewSnapshot, camera: &Camera) -> Look {
     let mut look =
         Look::for_environment(view.environment, view.material.clone(), camera.forward, camera.right, camera.up);
+    if let Some(rig) = &view.lights {
+        look = look.with_rig(rig, view.environment, camera.forward, camera.right, camera.up);
+    }
     look.paints = view.paints.clone();
     look
+}
+
+/// The light-and-shadow block's plane as the still's occlusion pass catches shadows on it, or
+/// `None` where there is no block, no plane or no light fixed in the world to cast on it.
+///
+/// **The plane sizes itself to the part** (the owner, 2026-11-27): a disc about the scene's middle,
+/// seen square on the plane, three times the scene's own radius across -- small under a tiny part,
+/// large under a big one, always wide enough to hold a shadow cast from above, and no wider than
+/// keeps the march over it cheap.
+pub(super) fn shadow_catcher(view: &ViewSnapshot) -> Option<fieldform_gpu::ShadowCatcher> {
+    let rig = view.lights.as_ref()?;
+    let plane = rig.plane?;
+    if rig.points.is_empty() {
+        return None;
+    }
+    let normal = Vector3::from(plane.normal).try_normalize(1e-12)?;
+    let origin = Point3::from(plane.origin);
+    let (middle, radius) = view.scene;
+    let centre = middle - normal * normal.dot(&(middle - origin));
+    let mut lights = [([0.0; 3], 0.0, 0.0); fieldform_gpu::ShadowCatcher::MAX_LIGHTS];
+    let count = rig.points.len().min(fieldform_gpu::ShadowCatcher::MAX_LIGHTS);
+    for (slot, light) in lights.iter_mut().zip(&rig.points) {
+        let brightness = f64::from(light.intensity) * f64::from(light.color[0].max(light.color[1]).max(light.color[2]));
+        *slot = (light.position.map(f64::from), brightness, f64::from(light.reach));
+    }
+    Some(fieldform_gpu::ShadowCatcher {
+        normal,
+        origin,
+        centre,
+        radius: 3.0 * radius.max(1e-3),
+        darkness: plane.darkness,
+        falloff: plane.falloff,
+        lights,
+        count,
+    })
 }
 
 /// What a still frame adds to the camera: the jitter of its sample, the exact finish on the
@@ -180,6 +222,7 @@ pub(super) fn still_frame(camera: &mut Camera, look: &Look, view: &ViewSnapshot,
         && std::env::var_os("FIELDFORM_BAKE_FINISH").is_none();
     if view.occlusion && view.environment.wants_occlusion() {
         camera.occlusion = Some(Occlusion::for_scene(look.lights[0].direction, view.scene.1));
+        camera.shadows = shadow_catcher(view);
     }
     // The reflected march, where the view wants one and the room shows it (item 54). Whether
     // this material's lobe can be traced, and as a mirror or a glossy sample, is decided here

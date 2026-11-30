@@ -2029,7 +2029,7 @@ fn a_cage_tool_and_a_rename_say_what_they_did() {
     let said = |app: &mut App, line: &str| -> String {
         app.run_command(line);
         frame(app, Vec::new());
-        app.console.log.last().map(|l| l.text.clone()).unwrap_or_default()
+        last_said_by_a_command(app)
     };
     assert_eq!(said(&mut app, "cageextrude faces=5 distance=50"), "Extrude faces: the cage has 12 control points and 10 faces");
     app.run_command("cage 'K2'");
@@ -2060,7 +2060,7 @@ fn a_modifier_says_the_number_it_was_made_with() {
     let said = |app: &mut App, line: &str| -> String {
         app.run_command(line);
         frame(app, Vec::new());
-        app.console.log.last().map(|l| l.text.clone()).unwrap_or_default()
+        last_said_by_a_command(app)
     };
     assert_eq!(said(&mut app, "offset target=ball distance=d"), "Offset by d = 2.500 mm");
     assert_eq!(said(&mut app, "shell target=orb thickness=d"), "Shelled to a wall of d = 2.500 mm");
@@ -2508,6 +2508,285 @@ fn a_zip_weld_closes_a_tube_in_one_step() {
     assert_eq!(app.cage().euler_characteristic(), 0, "a torus");
     app.run_command("undo");
     assert!(app.cage().is_open(), "one undo step puts the tube back");
+}
+
+/// **The notebook's sections, from the console** (backlog item 112, phase B): a section added,
+/// a row put under it, renamed, moved, collapsed; deleted, it takes its blocks with it, and one undo
+/// brings back both; a section holding a named number is refused by name; each edit is one undo
+/// step, and nothing about a section reaches the part's graph. The list is drawn in between, so the
+/// headings are drawn too.
+#[test]
+fn the_notebooks_sections_are_edited_from_the_console_and_undo_step_by_step() {
+    use fieldform_scene::SectionRow;
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("sphere radius=5 'ball'");
+    app.run_command("cube size=10 'box'");
+    frame(&mut app, Vec::new());
+    let ball = app.part_graph().nodes().find(|(id, _)| app.body_label(*id) == "ball").map(|(id, _)| id).expect("the ball");
+    let graph_before = app.part_graph().clone();
+    let home = app.doc.notebook.home();
+    assert_eq!(app.doc.notebook.shown().len(), 1, "a document starts with one section");
+
+    app.run_command("notebook add=\"Wheels\"");
+    frame(&mut app, Vec::new());
+    let wheels = app.doc.notebook.named("Wheels").expect("added");
+    app.run_command("notebook put=\"ball\" into=\"Wheels\"");
+    frame(&mut app, Vec::new());
+    assert_eq!(app.doc.notebook.section_of(SectionRow::Node(ball)), wheels, "{}", last_said(&app));
+    app.run_command("notebook rename=\"Wheels\" to=\"Rims\"");
+    app.run_command("notebook move=\"Rims\" by=-1");
+    app.run_command("notebook collapse=\"Rims\"");
+    frame(&mut app, Vec::new());
+    let shown = app.doc.notebook.shown();
+    assert_eq!(shown.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Rims", "New Section"]);
+    assert!(shown[0].collapsed);
+    assert_eq!(app.doc.notebook.home(), home, "moving sections leaves the home where it was");
+
+    // Refusals by name, and nothing changed by them.
+    let kept = app.doc.notebook.clone();
+    for (line, said) in [
+        ("notebook put=\"ball\" into=\"Nowhere\"", "no section called"),
+        ("notebook add=\"x\" rename=\"Rims\"", "takes one of"),
+        ("notebook rename=\"Rims\" to=\"new section\"", "already has that name"),
+    ] {
+        app.run_command(line);
+        assert!(last_said(&app).contains(said), "{line}: {}", last_said(&app));
+        assert_eq!(app.doc.notebook, kept, "{line} changed nothing");
+    }
+
+    // Deleted, it takes the ball with it, as one step; undone, both come back.
+    app.run_command("notebook delete=\"Rims\"");
+    frame(&mut app, Vec::new());
+    assert_eq!(app.doc.notebook.shown().len(), 1, "{}", last_said(&app));
+    assert!(app.part_graph().node(ball).is_none(), "the ball went with its section");
+    app.run_command("undo");
+    frame(&mut app, Vec::new());
+    assert_eq!(app.doc.notebook.shown().len(), 2, "one undo brings the section back");
+    assert!(app.part_graph().node(ball).is_some(), "and the ball");
+    assert_eq!(app.doc.notebook.section_of(SectionRow::Node(ball)), app.doc.notebook.named("Rims").unwrap());
+    assert_eq!(app.part_graph(), &graph_before, "a section is never in the graph");
+
+    // A named number is refused by name, and nothing goes.
+    app.run_command("param name=d value=2");
+    app.run_command("notebook put=\"d\" into=\"Rims\"");
+    let kept = app.doc.notebook.clone();
+    app.run_command("notebook delete=\"Rims\"");
+    assert!(last_said(&app).contains("holds the number"), "{}", last_said(&app));
+    assert_eq!(app.doc.notebook, kept);
+    assert!(app.part_graph().node(ball).is_some());
+}
+
+/// **The model's inputs and output, from the console** (backlog item 112, phase D; the notebook
+/// spec §9). A named number becomes an input with what to give it; a block becomes one by becoming
+/// a variable first, and one undo takes back both; the output is one block, and `none` clears it.
+/// Nothing reaches the part's graph.
+#[test]
+fn the_models_inputs_and_output_are_declared_from_the_console() {
+    use fieldform_scene::{BlockKey, Ownership, SectionRow};
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("param name=d value=2");
+    app.run_command("sphere radius=5 'ball'");
+    frame(&mut app, Vec::new());
+    let d = *app.doc.parameters.keys().next().expect("d");
+    let ball = app.part_graph().nodes().find(|(id, _)| app.body_label(*id) == "ball").map(|(id, _)| id).expect("the ball");
+
+    app.run_command("notebook input=d describe=\"2 to 10 mm, the wall\"");
+    frame(&mut app, Vec::new());
+    assert_eq!(app.doc.notebook.inputs.len(), 1, "{}", last_said(&app));
+    assert_eq!(app.doc.notebook.inputs[0].row, SectionRow::Parameter(d));
+    assert_eq!(app.doc.notebook.inputs[0].description, "2 to 10 mm, the wall");
+
+    assert_ne!(app.doc.ownership(BlockKey::Node(ball)), Ownership::Variable);
+    app.run_command("notebook input=ball");
+    frame(&mut app, Vec::new());
+    assert_eq!(app.doc.ownership(BlockKey::Node(ball)), Ownership::Variable, "made a variable first: {}", last_said(&app));
+    assert!(app.doc.notebook.is_input(SectionRow::Node(ball)));
+    app.run_command("undo");
+    assert!(!app.doc.notebook.is_input(SectionRow::Node(ball)), "one undo takes back the input");
+    assert_ne!(app.doc.ownership(BlockKey::Node(ball)), Ownership::Variable, "and the variable");
+
+    let graph = app.part_graph().clone();
+    app.run_command("notebook output=ball");
+    frame(&mut app, Vec::new());
+    assert_eq!(app.doc.notebook.output, Some(SectionRow::Node(ball)), "{}", last_said(&app));
+    app.run_command("notebook output=none");
+    assert_eq!(app.doc.notebook.output, None);
+
+    app.run_command("notebook uninput=d");
+    assert!(app.doc.notebook.inputs.is_empty());
+    app.run_command("notebook uninput=d");
+    assert!(last_said(&app).contains("not one of the model's inputs"), "{}", last_said(&app));
+    let output_made_a_variable = app.doc.ownership(BlockKey::Node(ball)) == Ownership::Variable;
+    assert!(output_made_a_variable, "the output is a variable too");
+    assert_eq!(app.part_graph().nodes().count(), graph.nodes().count(), "nothing added to the graph");
+}
+
+/// **A block variable is emptied and filled, and what reads it never moves** (backlog item 112,
+/// phase C; the notebook spec §6.4, §6.5 and §15). Removing the contents keeps the variable, its
+/// name and its reader, and remembers the type it took; it then accepts only that type, so a box is
+/// refused where a sphere was; another sphere fills it, leaving the top level, in one undo step;
+/// widened to any body it takes the box; and a block that reads the variable can never be put
+/// inside it.
+#[test]
+fn a_variable_is_emptied_and_filled_and_what_reads_it_stays_put() {
+    use fieldform_scene::{BlockKey, Ownership};
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    for line in ["sphere radius=5 'ball'", "sphere radius=3 'pea'", "cube size=10 'box'", "shell target=ball thickness=1", "variable 'ball'"] {
+        app.run_command(line);
+        frame(&mut app, Vec::new());
+    }
+    let named = |app: &App, n: &str| app.part_graph().nodes().find(|(id, _)| app.body_label(*id) == n).map(|(id, _)| id);
+    let ball = named(&app, "ball").expect("the ball");
+    assert_eq!(app.doc.ownership(BlockKey::Node(ball)), Ownership::Variable, "{}", last_said(&app));
+    let reader = app.part_graph().nodes().find(|(_, n)| n.inputs().contains(&ball)).map(|(id, _)| id).expect("the shell");
+    let kind = |app: &App| app.part_graph().node(ball).map(crate::app::variable_contents::kind_tag).unwrap_or_default();
+
+    app.run_command("variable 'ball' contents=none");
+    frame(&mut app, Vec::new());
+    assert_eq!(kind(&app), "empty", "{}", last_said(&app));
+    assert_eq!(app.body_label(ball), "ball", "it keeps its name");
+    assert_eq!(app.doc.ownership(BlockKey::Node(ball)), Ownership::Variable, "and stays a variable");
+    assert!(app.part_graph().node(reader).is_some_and(|n| n.inputs().contains(&ball)), "and its reader still reads it");
+    assert!(app.part_graph().incomplete().contains(&reader), "which waits for it rather than building on nothing");
+    assert_eq!(app.variable_type(ball), "sphere", "it still takes what it held");
+    app.run_command("undo");
+    assert_eq!(kind(&app), "sphere", "one undo puts the contents back");
+    app.run_command("variable 'ball' contents=none");
+    frame(&mut app, Vec::new());
+
+    app.run_command("variable 'ball' contents=box");
+    assert!(last_said_by_a_command(&app).contains("takes a sphere"), "{}", last_said(&app));
+    assert_eq!(kind(&app), "empty", "a box is refused where a sphere was");
+
+    let pea = named(&app, "pea").expect("the pea");
+    app.run_command("variable 'ball' contents=pea");
+    frame(&mut app, Vec::new());
+    assert_eq!(kind(&app), "sphere", "{}", last_said(&app));
+    assert!(app.part_graph().node(pea).is_none(), "the pea moved inside the variable rather than being copied");
+    assert!(app.part_graph().node(reader).is_some_and(|n| n.inputs().contains(&ball)), "the reader still reads the variable");
+    assert!(!app.part_graph().incomplete().contains(&reader), "and builds again");
+    app.run_command("undo");
+    assert_eq!(kind(&app), "empty", "one undo takes the fill back");
+    assert!(app.part_graph().node(pea).is_some(), "and the pea with it");
+    app.run_command("variable 'ball' contents=pea");
+    frame(&mut app, Vec::new());
+
+    app.run_command("variable 'ball' type=body");
+    assert_eq!(app.variable_type(ball), "body", "{}", last_said(&app));
+    app.run_command("variable 'ball' contents=box");
+    frame(&mut app, Vec::new());
+    assert_eq!(kind(&app), "cuboid", "widened, it takes any body: {}", last_said(&app));
+    app.run_command("variable 'ball' type=sphere");
+    assert!(last_said_by_a_command(&app).contains("holds a box"), "{}", last_said(&app));
+    app.run_command("variable 'ball' type=nonsense");
+    assert!(last_said_by_a_command(&app).contains("is not a type"), "{}", last_said(&app));
+
+    let shell = app.body_label(reader);
+    app.run_command(&format!("variable 'ball' contents=\"{shell}\""));
+    assert!(last_said_by_a_command(&app).contains("reads"), "{}", last_said(&app));
+    assert_eq!(kind(&app), "cuboid", "a reader is never put inside what it reads");
+
+    app.run_command("sphere radius=1 'dot'");
+    app.run_command("variable 'dot' contents=none");
+    assert!(last_said_by_a_command(&app).contains("is not a variable"), "{}", last_said(&app));
+}
+
+/// **Sub-D's Move, Turn and Scale act on the cage being worked on, about its own centre**
+/// (backlog item 138, the owner's rulings of 2026-11-12 and 2026-11-27). With faces picked and no
+/// body selected, `scale by=2` places the cage, not the first body; a cage away from the origin
+/// grows about its middle rather than swinging out from the world's origin; and three factors are
+/// refused on a cage, since the overlay over it would not follow the stretch.
+#[test]
+fn sub_d_move_turn_and_scale_act_on_the_cage_about_its_centre() {
+    use fieldform_cage::FaceId;
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    for id in ["modify.move", "modify.turn", "modify.scale"] {
+        assert_eq!(by(id).category, &["Sub-D"], "{id} is in the Sub-D menu");
+    }
+    app.run_command("sphere radius=5 'ball'");
+    app.run_command("cage 'K'");
+    frame(&mut app, Vec::new());
+    // Carry the cage's points 100 mm along x, so its centre is not the origin.
+    let mesh = app.cage().clone();
+    let ids: Vec<String> = mesh.vertex_ids().map(|v| v.index().to_string()).collect();
+    let to: Vec<String> = mesh
+        .vertex_ids()
+        .map(|v| {
+            let p = mesh.vertex_position(v);
+            format!("{},{},{}", p.x + 100.0, p.y, p.z)
+        })
+        .collect();
+    app.run_command(&format!("setpositions cage=K vertices={} to={}", ids.join(","), to.join(";")));
+    frame(&mut app, Vec::new());
+    let cage_node = app.part_graph().nodes().find(|(_, n)| matches!(n, Node::Cage(_))).map(|(id, _)| id).expect("the cage");
+    let centre = app.cage_centre(cage_node);
+    assert!((centre.x - 100.0).abs() < 1e-6, "the cage sits at x = 100: {centre:?}");
+
+    app.select_body(None);
+    app.selection.toggle(Selection::Face(FaceId::from_index(0)));
+    app.run_command("scale by=2");
+    frame(&mut app, Vec::new());
+    let placement = app.cage_placement();
+    let moved = placement.transform_point(&centre);
+    assert!((moved - centre).norm() < 1e-6, "the centre stays put under the scale: {moved:?}");
+    assert!((placement.scaling() - 2.0).abs() < 1e-9, "the cage is scaled, not the ball");
+
+    app.selection.toggle(Selection::Face(FaceId::from_index(0)));
+    app.run_command("scale by=1,2,1");
+    frame(&mut app, Vec::new());
+    assert!(last_said(&app).contains("one factor"), "{}", last_said(&app));
+    assert!(!app.part_graph().nodes().any(|(_, n)| matches!(n, Node::Scale { .. })), "no stretch was made");
+}
+
+/// **A right-click on the cage opens the table for what was picked, and Crease takes faces**
+/// (backlog item 137, the tables approved 2026-11-27). The kind picked last decides with nothing
+/// under the pointer; a face creases its four edges and two faces side by side their outline of
+/// six; and once everything picked is creased, the slot reads Uncrease and undoes it.
+#[test]
+fn the_cage_menu_follows_the_kind_picked_and_crease_takes_faces() {
+    use crate::marking::Subject;
+    use fieldform_cage::FaceId;
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("cage");
+    frame(&mut app, Vec::new());
+    let creased = |app: &App| app.cage().crease_count();
+    assert_eq!(app.marking_subject(), Subject::Cage, "nothing picked: the cage body's own table");
+
+    app.selection.toggle(Selection::Face(FaceId::from_index(1)));
+    assert_eq!(app.marking_subject(), Subject::CageFaces);
+    assert!(!app.picked_all_creased());
+    app.invoke_command(by("cage.crease"));
+    frame(&mut app, Vec::new());
+    assert_eq!(creased(&app), 4, "one face creases its four edges");
+    assert!(app.picked_all_creased(), "and the slot now reads Uncrease");
+    app.invoke_command(by("cage.uncrease"));
+    frame(&mut app, Vec::new());
+    assert_eq!(creased(&app), 0, "Uncrease takes them back");
+
+    // Two faces that share an edge: the outline, not the edge between them.
+    let mesh = app.cage().clone();
+    let (a, b) = (FaceId::from_index(1), FaceId::from_index(2));
+    let shared = mesh.face_vertices(a).iter().filter(|v| mesh.face_vertices(b).contains(v)).count();
+    assert_eq!(shared, 2, "faces 1 and 2 of the starting cube are neighbours");
+    app.selection.toggle(Selection::Face(b));
+    app.invoke_command(by("cage.crease"));
+    frame(&mut app, Vec::new());
+    assert_eq!(creased(&app), 6, "two neighbouring faces crease their outline of six");
+
+    // The kind picked last decides.
+    app.selection.clear();
+    let edge = (mesh.face_vertices(a)[0], mesh.face_vertices(a)[1]);
+    app.selection.toggle(Selection::Face(a));
+    app.selection.toggle(Selection::Edge(edge.0, edge.1));
+    assert_eq!(app.marking_subject(), Subject::CageEdges, "an edge picked last");
+    app.selection.clear();
+    app.selection.toggle(Selection::Vertex(edge.0));
+    assert_eq!(app.marking_subject(), Subject::CageVertices, "a vertex picked last");
 }
 
 /// **Space with an extrude pending keeps it and extrudes again from the new cap** (the owner,
@@ -4444,6 +4723,22 @@ fn app_with_a_bend() -> Option<App> {
 }
 
 /// The console's last few lines, newest first, for a failure to say what the app said.
+/// The last line a command said, past any report of a slow frame.
+///
+/// **A frame that takes over the slow-frame budget says so in the console** (`note_frame_cost`),
+/// and on a machine busy with other tests a frame after the command can do that, landing after the
+/// command's own line: two tests read "That frame took 151 ms" where the cage tool's message was
+/// meant, and failed for nothing about the cage.
+fn last_said_by_a_command(app: &App) -> String {
+    app.console
+        .log
+        .iter()
+        .rev()
+        .find(|l| !l.text.starts_with("That frame took "))
+        .map(|l| l.text.clone())
+        .unwrap_or_default()
+}
+
 fn last_said(app: &App) -> String {
     app.console.log.iter().rev().take(6).map(|l| l.text.clone()).collect::<Vec<_>>().join(" | ")
 }
@@ -4916,6 +5211,21 @@ fn a_profile_row_duplicates_whole_and_shares_nothing_with_its_original() {
     app.refresh_profiles();
     assert_eq!(app.curve_ui.profiles.chains.len(), 2, "{}", last_said(&app));
     assert_eq!(app.curve_ui.profiles.chains.iter().map(|(_, m)| m.len()).collect::<Vec<_>>(), vec![2, 2]);
+    // One undo takes an open copy too (item 153's untested half).
+    app.run_command("undo");
+    app.refresh_profiles();
+    assert_eq!(app.curve_ui.profiles.chains.len(), 1, "one undo takes the open copy: {}", last_said(&app));
+
+    // A named row's copy is named after it, and is found by that name.
+    app.rename_profile(key, "plate");
+    app.select_block(outputs::BlockRef::Profile(key));
+    app.run_command("duplicate");
+    app.refresh_profiles();
+    let Some(outputs::BlockRef::Profile(named_copy)) = app.selected_block else {
+        panic!("the copy is selected: {:?}", app.selected_block)
+    };
+    assert_eq!(app.profile_label(named_copy), "plate copy");
+    assert_eq!(app.profile_label(key), "plate", "the original keeps its name");
 }
 
 /// **A held profile lies on a plane whole, and follows it whole** (the owner, 2026-11-16). Laying
@@ -5067,6 +5377,144 @@ fn two_parallel_profiles_out_of_line_loft_straight_and_a_loft_that_cannot_be_bui
     assert!(refused.contains("mm"), "with the two lengths it turns on: {refused}");
 }
 
+/// **A section already in the loft is not offered again, by its row or by any of its curves**
+/// (backlog item 154's untested half). Three squares, a loft through two: the Add menu offers the
+/// third alone, and a section that names one member curve of the third rather than the row's key
+/// takes that row out of the offer too.
+#[test]
+fn a_loft_offers_each_profile_once_and_not_through_its_own_curves() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    for z in [0, 30, 60] {
+        for (i, (p0, p1)) in [("0,0", "20,0"), ("20,0", "20,20"), ("20,20", "0,20"), ("0,20", "0,0")].iter().enumerate() {
+            app.run_command(&format!("line p0={p0},{z} p1={p1},{z} 's{z}_{i}'"));
+        }
+    }
+    app.refresh_profiles();
+    let row = |app: &App, name: &str| app.curve_ui.profiles.key_of(app.curve_named(name).unwrap()).expect("a row");
+    let (low, mid, high) = (row(&app, "s0_0"), row(&app, "s30_0"), row(&app, "s60_0"));
+    let template = fieldform_scene::Outline::empty();
+    let offered = |app: &mut App, sections: &[fieldform_scene::Outline]| -> Vec<CurveId> {
+        let choices = app.profile_choices(true);
+        app.loft_sections_offered(sections, &choices).into_iter().map(|(c, _)| c).collect()
+    };
+    let everything = offered(&mut app, &[]);
+    for key in [low, mid, high] {
+        assert!(everything.contains(&key), "each square is offered while no section reads it: {everything:?}");
+    }
+    let two = [template.reading(low), template.reading(mid)];
+    assert_eq!(offered(&mut app, &two), vec![high], "with two taken, the third alone");
+    // A section that reads one of the third square's own curves has taken that square.
+    let by_a_member = [template.reading(low), template.reading(app.curve_named("s60_2").unwrap())];
+    let left = offered(&mut app, &by_a_member);
+    assert!(!left.contains(&high), "the row is taken through its own curve: {left:?}");
+    assert!(left.contains(&mid));
+    for member in ["s60_0", "s60_1", "s60_2", "s60_3"] {
+        assert!(!left.contains(&app.curve_named(member).unwrap()), "{member} is never offered on its own");
+    }
+}
+
+/// **A copy of a profile row brings its parallel and equal-length relations with it** (backlog item
+/// 153's untested half): each relation among the original's curves is made again among the copy's,
+/// and the original keeps its own. On an open profile, since a closed held square has no free end
+/// for either relation to move: every side's ends are on its corner points.
+#[test]
+fn a_profile_rows_copy_brings_its_relations_between_its_own_curves() {
+    use fieldform_scene::Relation;
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    for line in [
+        "line p0=0,0,0 p1=30,0,0 'a'",
+        "line p0=30,0,0 p1=30,20,0 'b'",
+        "line p0=30,20,0 p1=5,24,0 'c'",
+        "continuity at=a.end g=0",
+        "continuity at=b.end g=0",
+        "relate -parallel master=a slave=c",
+        "relate -equal master=b slave=a",
+    ] {
+        app.run_command(line);
+    }
+    app.refresh_profiles();
+    let key = app.curve_ui.profiles.key_of(app.curve_named("a").unwrap()).expect("the square is a row");
+    let original: Vec<CurveId> = app.curve_ui.profiles.members(key).unwrap().to_vec();
+    let among = |app: &App, curves: &[CurveId]| -> (usize, usize) {
+        let mut found = (0, 0);
+        for record in app.doc.relations.values() {
+            match record.relation {
+                Relation::Parallel { master, slave } if curves.contains(&master) && curves.contains(&slave) => found.0 += 1,
+                Relation::EqualLength { master, slave } if curves.contains(&master) && curves.contains(&slave) => found.1 += 1,
+                _ => {}
+            }
+        }
+        found
+    };
+    assert_eq!(among(&app, &original), (1, 1), "the original's two relations: {}", last_said(&app));
+    app.select_block(outputs::BlockRef::Profile(key));
+    app.run_command("duplicate");
+    app.refresh_profiles();
+    let Some(outputs::BlockRef::Profile(copy_key)) = app.selected_block else {
+        panic!("the copy is selected: {:?}", app.selected_block)
+    };
+    let copies: Vec<CurveId> = app.curve_ui.profiles.members(copy_key).unwrap().to_vec();
+    assert_eq!(among(&app, &copies), (1, 1), "the copy's own parallel and equal length: {}", last_said(&app));
+    assert_eq!(among(&app, &original), (1, 1), "and the original keeps its own");
+    let crossing = app.doc.relations.values().any(|r| {
+        let (m, s) = (r.relation.master(), r.relation.slave());
+        (original.contains(&m) && copies.contains(&s)) || (copies.contains(&m) && original.contains(&s))
+    });
+    assert!(!crossing, "no relation ties the copy to the original");
+}
+
+/// **A loft line names its sections by their profile rows** (backlog item 154): the panel offers a
+/// loft profiles, and `sections=` read only curves' names, so a square of four lines could be
+/// picked in the panel and not named in a script. A row's given name reads, and so does its
+/// "Profile N" written without the space (a quoted word is a block's name to this console), and
+/// a name nothing has is refused by name.
+#[test]
+fn a_loft_line_names_its_sections_by_their_profile_rows() {
+    use fieldform_scene::Outline;
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    for z in [0, 30] {
+        for (i, (p0, p1)) in [("0,0", "20,0"), ("20,0", "20,20"), ("20,20", "0,20"), ("0,20", "0,0")].iter().enumerate() {
+            app.run_command(&format!("line p0={p0},{z} p1={p1},{z} 'e{z}_{i}'"));
+        }
+    }
+    app.refresh_profiles();
+    let keys: Vec<CurveId> = app.curve_ui.profiles.loops.iter().filter_map(|l| l.first().copied()).collect();
+    assert_eq!(keys.len(), 2, "two squares, two rows");
+    // The square at z = 0 is the loop holding the curves named e0_*.
+    let at_zero = |key: CurveId| {
+        app.curve_ui.profiles.loops.iter().find(|l| l.first() == Some(&key)).is_some_and(|l| {
+            l.iter().any(|c| app.doc.curves[c].name.starts_with("e0_"))
+        })
+    };
+    let (base, top) = if at_zero(keys[0]) { (keys[0], keys[1]) } else { (keys[1], keys[0]) };
+    app.rename_profile(base, "base");
+
+    let top_label = app.profile_label(top);
+    assert!(top_label.starts_with("Profile"), "the unnamed row reads {top_label:?}");
+    app.run_command(&format!("loft sections=base,{}", top_label.replace(' ', "")));
+    let made: Vec<Vec<Outline>> = app
+        .part_graph()
+        .nodes()
+        .filter_map(|(_, n)| match n {
+            Node::Loft { sections, .. } => Some(sections.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(made.len(), 1, "one loft: {}", last_said(&app));
+    let in_loop = |key: CurveId, section: &Outline| {
+        let lp = app.curve_ui.profiles.loops.iter().find(|l| l.first() == Some(&key)).expect("its loop");
+        section.curve().is_some_and(|c| lp.contains(&c))
+    };
+    assert!(in_loop(base, &made[0][0]) && in_loop(top, &made[0][1]), "base then top: {:?}", made[0]);
+    fieldform_field::GraphField::compile_graph(&app.doc, app.part_graph(), 1e-3).expect("the loft builds");
+
+    app.run_command("loft sections=base,nowhere");
+    assert!(last_said(&app).contains("No curve or profile is named"), "{}", last_said(&app));
+}
+
 /// **A thin loft is a line away, round rings and along open curves**: `thickness=` makes every
 /// section a wall of it, `side=inside` is each ring's own inside whichever way it runs, and
 /// open curves take `ends=`. What the line builds is what the field compiles.
@@ -5133,6 +5581,60 @@ fn a_thin_loft_is_made_from_the_console_round_rings_and_along_open_curves() {
     assert!(open.iter().any(|n| n == "left") && !closed.iter().any(|n| n == "left"), "{open:?} / {closed:?}");
 }
 
+/// **The rim a thin loft starts with builds on its wall** (backlog item 163). A wall's end leaves
+/// room for half its thickness, and a rim that fills the room is refused, so the millimetre every
+/// rim used to start at was refused outright on the 2 mm wall a thin loft starts with: the first
+/// shape anyone picked failed. The start is now held to the thinnest wall, and builds on each.
+#[test]
+fn the_rim_a_thin_loft_starts_with_builds_on_its_wall() {
+    use crate::app::inspector::{rim_start, CUT_START_MM};
+    use fieldform_scene::{Continuity, Outline, RimEnds, Rims};
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    for (name, z) in [("low", 0.0), ("high", 50.0)] {
+        let points: Vec<nalgebra::Point3<f64>> = (0..64)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / 64.0;
+                nalgebra::Point3::new(20.0 * a.cos(), 20.0 * a.sin(), z)
+            })
+            .collect();
+        let id = CurveId::new();
+        app.doc.curves.insert(id, fieldform_scene::Curve::polyline(id, name, points, true).expect("drawn"));
+    }
+    app.run_command("loft sections=low,high thickness=2 side=inside");
+    let loft = app
+        .part_graph()
+        .nodes()
+        .find_map(|(id, n)| matches!(n, Node::Loft { .. }).then_some(id))
+        .expect("a loft");
+    let with = |app: &App, thickness: f64, radius: f64| -> Graph {
+        let mut graph = app.part_graph().clone();
+        if let Some(Node::Loft { sections, rims, .. }) = graph.node_mut(loft) {
+            for section in sections.iter_mut() {
+                if let Outline::Wall { thickness: t, .. } = section {
+                    *t = ParamRef::Literal(thickness);
+                }
+            }
+            *rims = Rims { radius: ParamRef::Literal(radius), continuity: Continuity::G1, at: RimEnds::Both, second: None };
+        }
+        graph
+    };
+    for thickness in [0.4, 1.0, 2.0, 3.0, 8.0] {
+        let graph = with(&app, thickness, 0.0);
+        let sections = match graph.node(loft) {
+            Some(Node::Loft { sections, .. }) => sections.clone(),
+            _ => unreachable!("the loft"),
+        };
+        let start = rim_start(app.thinnest_wall(&sections));
+        assert!(start > 0.0 && start <= CUT_START_MM, "{thickness} mm wall starts at {start}");
+        fieldform_field::GraphField::compile_graph(&app.doc, &with(&app, thickness, start), 1e-3)
+            .unwrap_or_else(|e| panic!("a {start} mm rim on a {thickness} mm wall builds: {e}"));
+    }
+    // The millimetre it started at before, on the wall a thin loft starts with, is what was refused.
+    let refused = fieldform_field::GraphField::compile_graph(&app.doc, &with(&app, 2.0, CUT_START_MM), 1e-3);
+    assert!(refused.is_err(), "a 1 mm rim fills a 2 mm wall's end exactly, and is refused");
+}
+
 /// **Every field of a surface read is a key of its verb**, or recorded as one it does not read,
 /// with why -- the kind's own fields as well as the record's, named `kind.<field>`.
 #[test]
@@ -5171,6 +5673,107 @@ fn every_field_of_a_read_is_a_key_its_verb_reads_or_a_recorded_gap() {
             assert!(covered.contains(field.as_str()), "{op}: the field {field:?} is reached by no key and not recorded as unread");
         }
     }
+}
+
+/// **Every field of the light-and-shadow block is a key one of its verbs reads, or recorded as
+/// unread with why** (backlog item 164): the block is a record, not a node, so the node walk cannot
+/// reach it, and `lights`, `light` and `shadowplane` share it between them.
+#[test]
+fn every_field_of_the_light_block_is_a_key_its_verbs_read_or_a_recorded_gap() {
+    use std::collections::BTreeSet;
+    let mut rig = fieldform_scene::LightRig::studio();
+    let mut point = fieldform_scene::LightRig::point(fieldform_scene::Place::at(0.0, 0.0, 100.0), 500.0);
+    point.name = Some("Lamp".into());
+    rig.lights.push(point);
+    rig.hidden = true;
+    let json = serde_json::to_value(&rig).unwrap();
+    let mut fields: BTreeSet<String> = BTreeSet::new();
+    for (top, value) in json.as_object().unwrap() {
+        match (top.as_str(), value) {
+            ("lights", serde_json::Value::Array(lights)) => {
+                for light in lights {
+                    for (k, v) in light.as_object().unwrap() {
+                        if k == "kind" {
+                            fields.extend(v.as_object().unwrap().keys().map(|f| format!("lights.kind.{f}")));
+                        } else {
+                            fields.insert(format!("lights.{k}"));
+                        }
+                    }
+                }
+            }
+            ("plane", serde_json::Value::Object(plane)) => fields.extend(plane.keys().map(|k| format!("plane.{k}"))),
+            (other, _) => {
+                fields.insert(other.to_string());
+            }
+        }
+    }
+    let mut covered: BTreeSet<&str> = BTreeSet::new();
+    for op in ["view.lights", "view.light", "view.shadow_plane"] {
+        let verb = console_keys::verb(op).expect("the block's verbs declare their keys");
+        let console_keys::Keys::Declared { reads: keys, not_read } = &verb.keys else { panic!("declared") };
+        covered.extend(keys.iter().flat_map(|k| k.covers.iter().copied()));
+        covered.extend(not_read.iter().map(|(f, _)| *f));
+    }
+    for field in &fields {
+        assert!(covered.contains(field.as_str()), "the field {field:?} is reached by no key and not recorded as unread");
+    }
+}
+
+/// **The light-and-shadow block starts as the view's own lights and takes lights fixed in the
+/// world** (backlog item 164): `lights` brings the three studio lights in as they are, one undo
+/// step; `light` adds a point light where it is told and changes it by name; the block holds five
+/// at most; `shadowplane` sets the plane and refuses a darkness past one; the eye and `-remove`
+/// each hand the lighting back to the view.
+#[test]
+fn the_light_block_starts_as_the_views_lights_and_takes_lights_fixed_in_the_world() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("sphere radius=10 'ball'");
+    assert!(app.view_lights().is_none(), "no block, the view's own lights");
+    app.run_command("lights");
+    let rig = app.doc.lighting.clone().expect("made");
+    assert_eq!(rig.lights.len(), 3, "{}", last_said(&app));
+    assert!(rig.lights.iter().all(|l| !l.is_point()));
+    assert_eq!(app.view_lights().map(|r| (r.studio.len(), r.points.len())), Some((3, 0)));
+    app.run_command("undo");
+    assert!(app.doc.lighting.is_none(), "one undo takes the block back");
+    app.run_command("redo");
+
+    app.run_command("light 'Lamp' at=0,0,60 reach=300 intensity=2");
+    let lights = app.view_lights().expect("lit by the block");
+    assert_eq!(lights.points.len(), 1, "{}", last_said(&app));
+    assert_eq!(lights.points[0].position, [0.0, 0.0, 60.0]);
+    assert_eq!((lights.points[0].reach, lights.points[0].intensity), (300.0, 2.0));
+    app.run_command("light 'Lamp' intensity=3");
+    assert_eq!(app.view_lights().unwrap().points[0].intensity, 3.0, "a name that exists changes that light");
+    assert_eq!(app.doc.lighting.as_ref().unwrap().lights.len(), 4);
+    app.run_command("light 'Key light' at=1,2,3");
+    assert!(last_said_by_a_command(&app).contains("turns with the view"), "{}", last_said(&app));
+
+    app.run_command("light 'Second'");
+    app.run_command("light 'Third'");
+    assert!(last_said_by_a_command(&app).contains("at most"), "a sixth is refused: {}", last_said(&app));
+    assert_eq!(app.doc.lighting.as_ref().unwrap().lights.len(), 5);
+    app.run_command("light 'Second' -remove");
+    assert_eq!(app.doc.lighting.as_ref().unwrap().lights.len(), 4);
+
+    app.run_command("shadowplane origin=0,0,-10 axis=z darkness=0.5 falloff=4");
+    let plane = app.doc.lighting.as_ref().unwrap().plane.clone();
+    assert_eq!(plane.darkness, ParamRef::Literal(0.5), "{}", last_said(&app));
+    assert_eq!(plane.falloff, ParamRef::Literal(4.0));
+    app.run_command("shadowplane darkness=2");
+    assert!(last_said_by_a_command(&app).contains("nought (no shadow) to one"), "{}", last_said(&app));
+
+    app.run_command("lights hidden=1");
+    assert!(app.view_lights().is_none(), "the eye shut lights the part with the view's own");
+    app.run_command("lights hidden=0");
+    assert!(app.view_lights().is_some());
+    app.run_command("lights -remove");
+    assert!(app.doc.lighting.is_none(), "{}", last_said(&app));
+    app.run_command("undo");
+    assert_eq!(app.doc.lighting.as_ref().map(|r| r.lights.len()), Some(4), "one undo puts the whole block back");
+    app.delete_block(outputs::BlockRef::Lighting);
+    assert!(app.doc.lighting.is_none(), "its row's Delete takes it too");
 }
 
 /// **A read paints its body, and only while it is shown and the body is drawn**: made from the
@@ -5532,4 +6135,168 @@ fn a_section_cut_added_or_moved_rebuilds_nothing() {
     app.set_sections(moved, None);
     assert!((app.sections()[0].origin.z - 5.0).abs() < 1e-9, "the cut moved: {:?}", app.sections()[0].origin);
     assert!(!app.traced.is_stale(), "moving a cut asks for no rebuild");
+}
+
+// ---------------------------------------------------------------- the view cube's drag
+
+/// How far two views are turned apart: the distance between their lines of sight, and between
+/// their ups, whichever is the greater -- both, because a roll leaves the first alone. A chord,
+/// which is the angle in radians to a few parts in a thousand and, unlike the angle, is exactly
+/// nought for two views that are the same: `acos` of a dot product that is one to within f32's
+/// noise reads a few ten-thousandths of a radian for a camera that has not moved at all.
+fn views_apart(a: &OrbitCamera, b: &OrbitCamera) -> f32 {
+    let look = (a.forward() - b.forward()).norm();
+    let roll = (a.up - b.up).norm();
+    look.max(roll)
+}
+
+/// Presses at `from`, moves in `steps` equal strides to `to` and lets go, a frame for each, as
+/// the window sends them. Returns the camera after every frame of the drag.
+fn drag(app: &mut App, from: egui::Pos2, to: egui::Pos2, steps: usize) -> Vec<OrbitCamera> {
+    frame(app, vec![egui::Event::PointerMoved(from)]);
+    frame(app, vec![press(from, egui::PointerButton::Primary, true)]);
+    let mut seen = Vec::new();
+    for step in 1..=steps {
+        let at = from + (to - from) * (step as f32 / steps as f32);
+        frame(app, vec![egui::Event::PointerMoved(at)]);
+        seen.push(app.camera.clone());
+    }
+    frame(app, vec![press(to, egui::PointerButton::Primary, false)]);
+    frame(app, Vec::new());
+    seen
+}
+
+/// **A drag that begins on the view cube turns the camera exactly as a drag in the viewport
+/// does, and keeps turning it.** The cube used to begin its own tumble and the viewport, on every
+/// frame in which *it* was not the widget being dragged, ended whatever tumble was running -- so
+/// the cube's lasted one frame and the view moved by a pixel's worth and stopped, which read as
+/// the cube freezing. The two now share one gesture, and this holds them to it: the same strokes
+/// leave the camera facing the same way, with the same roll, wherever they began.
+#[test]
+fn a_drag_that_starts_on_the_view_cube_turns_the_camera_as_a_viewport_drag_does() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    let viewport = app.viewport_rect.expect("a frame has drawn the viewport");
+    let cube = view_cube_rect(viewport).center();
+    let free = viewport.center();
+    let start = app.camera.clone();
+    let stroke = egui::vec2(-90.0, 36.0);
+
+    let on_cube = drag(&mut app, cube, cube + stroke, 12);
+    let by_cube = app.camera.clone();
+    assert!(
+        views_apart(&start, &by_cube) > 0.5,
+        "a stroke of {stroke:?} on the cube turned the view by only {:.3} rad",
+        views_apart(&start, &by_cube),
+    );
+    let mut previous = start.clone();
+    for (i, seen) in on_cube.iter().enumerate().skip(2) {
+        assert!(views_apart(&previous, seen) > 1e-4, "the view stood still at step {i} of the drag");
+        previous = seen.clone();
+    }
+    assert!(by_cube.snap.is_none(), "a drag is not a snap");
+
+    app.camera = start.clone();
+    drag(&mut app, free, free + stroke, 12);
+    let by_viewport = app.camera.clone();
+    assert!(
+        views_apart(&by_cube, &by_viewport) < 1e-3,
+        "the cube and the viewport turned the same stroke differently: {:.4} rad apart",
+        views_apart(&by_cube, &by_viewport),
+    );
+}
+
+/// **Letting go of a cube drag leaves the camera where the hand left it,** and a drag on the cube
+/// is only a camera move: nothing is selected, the document does not change, nothing goes on the
+/// undo stack.
+#[test]
+fn a_drag_on_the_view_cube_changes_only_the_camera() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("sphere radius=10 'ball'");
+    frame(&mut app, Vec::new());
+    let viewport = app.viewport_rect.expect("a frame has drawn the viewport");
+    let cube = view_cube_rect(viewport).center();
+    let before = document_bytes(&app);
+    let undo_depth = app.stack.peek_undo().map(str::to_owned);
+    let selected = app.selected_body;
+
+    let start = app.camera.clone();
+    drag(&mut app, cube, cube + egui::vec2(60.0, -20.0), 10);
+    let released = app.camera.clone();
+    assert!(views_apart(&start, &released) > 0.3, "the drag did not turn the view");
+    for _ in 0..4 {
+        frame(&mut app, Vec::new());
+    }
+    assert!(views_apart(&released, &app.camera) < 1e-6, "the camera moved after the hand came off");
+    assert_eq!(document_bytes(&app), before, "the document is as it was");
+    assert_eq!(app.stack.peek_undo().map(str::to_owned), undo_depth, "nothing went on the undo stack");
+    assert_eq!(app.selected_body, selected, "nothing was selected by the drag");
+}
+
+/// **A drag in the viewport that passes over the cube does not stall there.** Whether the press was
+/// on the cube was asked of where the pointer *is*, every frame, rather than where it *was* when
+/// the button went down -- so a tumble begun in the open stopped the moment the pointer crossed the
+/// cube's corner and resumed on the far side of it.
+#[test]
+fn a_viewport_drag_that_crosses_the_view_cube_does_not_stall() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    let viewport = app.viewport_rect.expect("a frame has drawn the viewport");
+    let controls = view_cube_controls_rect(viewport);
+    let from = controls.center() + egui::vec2(-200.0, 120.0);
+    let to = controls.center() + egui::vec2(40.0, -10.0);
+    assert!(viewport.contains(from) && viewport.contains(to));
+
+    let seen = drag(&mut app, from, to, 40);
+    let mut crossed = 0;
+    for i in 2..seen.len() {
+        let at = from + (to - from) * ((i + 1) as f32 / seen.len() as f32);
+        if controls.contains(at) {
+            crossed += 1;
+            assert!(
+                views_apart(&seen[i - 1], &seen[i]) > 1e-4,
+                "the view stood still at step {i}, with the pointer over the cube's controls at {at:?}",
+            );
+        }
+    }
+    assert!(crossed >= 3, "the stroke should spend some frames over the cube, spent {crossed}");
+}
+
+/// **A click on the cube turns the camera to look from the region under it** -- a corner and an
+/// edge as much as a face, which is the part that could not be done when a corner was three
+/// slivers. Each click is on the middle of the most squarely facing region of its kind in the
+/// view the previous click left, and the camera ends looking along that region's own direction.
+#[test]
+fn a_click_on_the_view_cube_snaps_the_view_to_the_region_under_it() {
+    use crate::view_cube::{screen_regions, CubeView, RegionKind};
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    let viewport = app.viewport_rect.expect("a frame has drawn the viewport");
+    let cube = view_cube_rect(viewport);
+    for kind in [RegionKind::Corner, RegionKind::Edge, RegionKind::Face, RegionKind::Edge, RegionKind::Corner] {
+        let regions = screen_regions(&CubeView::new(&app.camera, cube));
+        let target = regions
+            .iter()
+            .filter(|r| r.region.kind() == kind)
+            .max_by(|a, b| a.facing.total_cmp(&b.facing))
+            .unwrap_or_else(|| panic!("no {kind:?} is on show"));
+        let n = target.polygon.len() as f32;
+        let at = egui::pos2(
+            target.polygon.iter().map(|p| p.x).sum::<f32>() / n,
+            target.polygon.iter().map(|p| p.y).sum::<f32>() / n,
+        );
+        let region = target.region;
+        left_click(&mut app, at);
+        assert!(app.camera.snap.is_some() || kind == RegionKind::Face, "clicking {} began no snap", region.name());
+        // The swing takes a quarter of a second of frames; settle it.
+        app.camera.tick_snap(1.0);
+        let looked_from = (app.camera.eye - app.camera.target).normalize();
+        assert!(
+            (looked_from - region.direction()).norm() < 1e-4,
+            "clicking {} looks from {looked_from:?}, not {:?}",
+            region.name(),
+            region.direction(),
+        );
+    }
 }

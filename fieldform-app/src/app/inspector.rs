@@ -23,15 +23,20 @@ impl App {
     /// and a loft each call this and get back the rims to write, so the three cannot drift.
     ///
     /// Hard is a reach of nought, which is what a hard rim *is* -- there is no flag beside the
-    /// number to disagree with it. Picking a shape from hard starts at a millimetre, which is
-    /// visible on anything and refused by name on a solid too small for it.
-    pub(crate) fn rims_controls(
+    /// number to disagree with it. Picking a shape from hard starts at [`rim_start`]: a
+    /// millimetre, or less on a wall too thin for one, so the first shape picked always builds.
+    ///
+    /// `walls` are the block's sections; the thinnest wall among them is what the start is
+    /// held to, and a block with none starts at the millimetre.
+    pub(crate) fn rims_controls<'a>(
         &mut self,
         ui: &mut egui::Ui,
         rims: fieldform_scene::Rims,
+        walls: impl IntoIterator<Item = &'a fieldform_scene::Outline>,
     ) -> fieldform_scene::Rims {
         use fieldform_scene::{RimEnds, Rims};
-        let shaped = cut_shape_row(ui, "Rims:", "The side wall meets each end at an edge, as drawn.", rims.fillet());
+        let start = rim_start(self.thinnest_wall(walls));
+        let shaped = cut_shape_row(ui, "Rims:", "The side wall meets each end at an edge, as drawn.", rims.fillet(), start);
         let mut new = if shaped.is_plainly_hard() {
             Rims::hard()
         } else {
@@ -136,7 +141,7 @@ impl App {
         ui: &mut egui::Ui,
         edge: fieldform_scene::Fillet,
     ) -> fieldform_scene::Fillet {
-        let mut new = cut_shape_row(ui, "Edges:", "Every face meets the next at a sharp edge, as drawn.", edge);
+        let mut new = cut_shape_row(ui, "Edges:", "Every face meets the next at a sharp edge, as drawn.", edge, CUT_START_MM);
         if !new.is_plainly_hard() {
             new.radius = self.cut_number_rows(
                 ui,
@@ -1148,16 +1153,53 @@ impl App {
                 // honest: they appear only where letting go would actually move something.
                 let dragging_nested = egui::DragAndDrop::payload::<DraggedBlock>(ui.ctx())
                     .is_some_and(|d| nesting.is_nested(d.id));
-                for (i, row) in rows.iter().enumerate() {
-                    let first_of_branch =
-                        starts[i].is_some() && (i == 0 || starts[i - 1] != starts[i]);
-                    let onto = starts[i].filter(|_| first_of_branch);
-                    if let Some(dragged) =
-                        drop_gutter(ui, onto.is_some() || dragging_nested)
-                    {
-                        self.drop_on_the_list(dragged, onto);
+                // **Under the notebook's sections** (item 112, phase B; the notebook spec §8): the
+                // rows keep the list's own order and are drawn under the heading of the section each
+                // is in, so a section partitions the list without re-sorting it. A collapsed
+                // section draws its heading alone. A drop in a section's gutter moves the block
+                // there as well as to its place.
+                // The model's inputs first, in a region of their own and in no section (phase D).
+                self.inputs_region(ui, &rows, nesting);
+                let sections = self.doc.notebook.shown();
+                let in_section: Vec<_> = rows.iter().map(|r| self.section_of_block(&r.block)).collect();
+                let is_input: Vec<bool> = rows
+                    .iter()
+                    .map(|r| crate::app::notebook_sections::section_row(&r.block).is_some_and(|row| self.doc.notebook.is_input(row)))
+                    .collect();
+                for section in &sections {
+                    let members: Vec<usize> =
+                        (0..rows.len()).filter(|&i| in_section[i] == section.id && !is_input[i]).collect();
+                    self.section_heading(ui, section, members.len());
+                    if section.collapsed {
+                        continue;
                     }
-                    self.block_row(ui, row, nesting, None);
+                    for &i in &members {
+                        let row = &rows[i];
+                        let first_of_branch =
+                            starts[i].is_some() && (i == 0 || starts[i - 1] != starts[i]);
+                        let onto = starts[i].filter(|_| first_of_branch);
+                        if let Some(dragged) =
+                            drop_gutter(ui, onto.is_some() || dragging_nested)
+                        {
+                            self.drop_on_the_list(dragged, onto);
+                            self.put_block_in_section(&crate::blocks::list::Block::Node(dragged.id), section.id);
+                        }
+                        self.block_row(ui, row, nesting, None);
+                    }
+                }
+                if ui
+                    .small_button("+ New section")
+                    .on_hover_text("A heading of its own at the foot of the list; move blocks under it from their menu, or drag one onto it")
+                    .clicked()
+                {
+                    self.run_command(&format!("notebook add=\"{}\"", fieldform_scene::NEW_SECTION));
+                }
+                // And the model's output, last (phase D).
+                self.output_region(ui);
+                // The light-and-shadow block after the whole part: it lights every body and is in
+                // no section (backlog item 164).
+                if self.doc.lighting.is_some() {
+                    self.framed_block(ui, Block::Lighting, nesting, |app, ui| app.light_block(ui));
                 }
                 // The view's own rows, after the part's: not blocks, and drawn by their own hand
                 // because they are in no `Block` list. See [`Section`] for why they are here at all.
@@ -1254,15 +1296,53 @@ pub(crate) fn select_whole_number(ctx: &egui::Context, id: egui::Id) {
     state.store(ctx, id);
 }
 
+/// Where a cut starts when a shape is picked from Hard, on a solid: a millimetre, visible on
+/// anything and refused by name on a solid too small for it.
+pub(crate) const CUT_START_MM: f64 = 1.0;
+
+/// Where a rim starts when a shape is picked from Hard: [`CUT_START_MM`], or on a wall a
+/// quarter of its thickness where that is less.
+///
+/// **Because a wall's end leaves room for half its thickness**, and a rim of exactly that is
+/// refused (`check_rim` asks for less than the room). A thin loft starts with a 2 mm wall, so
+/// the millimetre every other rim starts at was the room exactly, and the first shape anyone
+/// picked was refused: the owner's report, 2026-11-27, and their ruling that the start should
+/// be a number the wall can take. A quarter is half the room: plainly visible, and clear of the
+/// refusal on any wall.
+pub(crate) fn rim_start(thinnest_wall: Option<f64>) -> f64 {
+    match thinnest_wall {
+        Some(t) if t > 0.0 => (0.25 * t).min(CUT_START_MM),
+        _ => CUT_START_MM,
+    }
+}
+
+impl App {
+    /// The thinnest wall among `outlines`, in millimetres, or `None` where none of them is a wall
+    /// or no wall's thickness has a value (a parameter that failed, or one a field drives).
+    pub(crate) fn thinnest_wall<'a>(
+        &self,
+        outlines: impl IntoIterator<Item = &'a fieldform_scene::Outline>,
+    ) -> Option<f64> {
+        outlines
+            .into_iter()
+            .filter_map(|o| match o {
+                fieldform_scene::Outline::Wall { thickness, .. } => self.doc.resolve(thickness),
+                fieldform_scene::Outline::Closed { .. } => None,
+            })
+            .filter(|t| t.is_finite())
+            .reduce(f64::min)
+    }
+}
+
 /// Hard and the three shapes a blend offers, in the same words: the first row of the one editor
 /// rims and edges share. Hard is a reach of nought, which is what a hard cut *is* -- there is no
-/// flag beside the number to disagree with it -- and picking a shape from hard starts at a
-/// millimetre, visible on anything and refused by name on a solid too small for it.
+/// flag beside the number to disagree with it -- and picking a shape from hard starts at `start`.
 fn cut_shape_row(
     ui: &mut egui::Ui,
     label: &str,
     hard_hover: &str,
     cut: fieldform_scene::Fillet,
+    start: f64,
 ) -> fieldform_scene::Fillet {
     use fieldform_scene::{Continuity, Fillet, ParamRef};
     let hard = cut.is_plainly_hard();
@@ -1280,7 +1360,7 @@ fn cut_shape_row(
             {
                 new.continuity = shape;
                 if hard {
-                    new.radius = ParamRef::Literal(1.0);
+                    new.radius = ParamRef::Literal(start);
                 }
             }
         }

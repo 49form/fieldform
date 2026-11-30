@@ -144,9 +144,16 @@ pub(crate) struct LoftReadings {
 /// `key=value` and a bare word is reported rather than read (item 70's note made the same
 /// call). A name that matches no curve is refused by name, not skipped: a loft of the wrong
 /// sections is a solid that looks nearly right.
+///
+/// **A section may be named by its profile row** as well as by a curve (backlog item 154): the
+/// panel offers a loft profiles, so a line has to be able to say what the panel says.
+/// `profile_named` answers a row's name -- the one it was given, or "Profile N" -- with the curve
+/// that heads its loop, which is what a section holds. A curve's own name is asked first, so a
+/// script that already names curves reads as it did.
 pub(crate) fn loft_asked(
     doc: &fieldform_scene::Document,
     loops: &[Vec<CurveId>],
+    profile_named: &dyn Fn(&str) -> Option<CurveId>,
     args: &Args,
 ) -> Result<(Vec<CurveId>, Option<CurveId>, fieldform_scene::LoftSmooth), String> {
     let by_name = |name: &str| -> Result<CurveId, String> {
@@ -155,6 +162,10 @@ pub(crate) fn loft_asked(
             .find(|(_, c)| c.name.eq_ignore_ascii_case(name.trim()))
             .map(|(id, _)| *id)
             .ok_or_else(|| format!("No curve is named {name:?}"))
+    };
+    let section_named = |name: &str| -> Result<CurveId, String> {
+        by_name(name)
+            .or_else(|_| profile_named(name.trim()).ok_or_else(|| format!("No curve or profile is named {name:?}")))
     };
     // `spine=none` is the centerline built from the end sections, said out loud: the one word that
     // empties a slot everywhere else (`console_keys::NOTHING`), and the echo's spelling of a loft
@@ -171,7 +182,7 @@ pub(crate) fn loft_asked(
         Some(list) => list
             .split(',')
             .filter(|w| !w.trim().is_empty())
-            .map(by_name)
+            .map(section_named)
             .collect::<Result<Vec<_>, _>>()?,
         None => {
             // A closed curve is its own section; a loop of several is one section, named by

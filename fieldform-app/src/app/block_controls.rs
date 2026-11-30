@@ -710,6 +710,8 @@ impl App {
             Node::Plane { origin, flipped, turn } => {
                 self.plane_controls(ui, id, origin, flipped, turn)
             }
+            // An emptied variable: what it takes, and how to fill it (the notebook spec §6.5).
+            Node::Empty => self.empty_variable_controls(ui, id),
             Node::Point { at } => match self.doc.surface_points.get(&id).copied() {
                 Some(record) => self.surface_point_controls(ui, id, at, record),
                 None => self.point_controls(ui, id, at),
@@ -893,7 +895,7 @@ impl App {
         ui.separator();
         let new_law = self.sweep_law_controls(ui, id, &law, held, outline.is_wall());
         ui.separator();
-        let new_rims = self.rims_controls(ui, rims);
+        let new_rims = self.rims_controls(ui, rims, [&new_outline]);
         if new_outline != outline
             || chosen != spine
             || held != section
@@ -1011,7 +1013,7 @@ impl App {
         // brought are said to be refused rather than shown as a row that does nothing.
         let new_rims = if partial {
             ui.separator();
-            self.rims_controls(ui, rims)
+            self.rims_controls(ui, rims, [&new_outline])
         } else {
             if !rims.is_plainly_hard() {
                 ui.label(

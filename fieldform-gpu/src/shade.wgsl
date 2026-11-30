@@ -60,6 +60,9 @@ struct Shading {
     // end at equal steps -- the same table the legend is drawn from.
     ramp: array<vec4<f32>, 5>,
     paints: array<Paint, 8>,
+    // The light-and-shadow block's point lights, two rows each: xyz where it is and w how far it
+    // reaches (nought, no dimming), then rgb its radiance. `paint_count.y` says how many.
+    points: array<vec4<f32>, 10>,
 }
 
 // One body painted with a read in place of its light, or tinted over it by a draft read. See
@@ -358,9 +361,31 @@ fn shade_surface(s: Surface) -> vec3<f32> {
 
     // The analytic lights. Only the key was shadow-marched; the fill and rim are the soft
     // wrap-around light a studio has, and a hard shadow from either would read as a second sun.
-    for (var i = 0u; i < 3u; i = i + 1u) {
-        let l = shading.light_dirs[i].xyz;
-        let radiance = shading.light_colors[i].rgb * shading.light_dirs[i].w;
+    // After the three, the light-and-shadow block's point lights, lit by the same lobe: toward
+    // the light from this point, dimming smoothly to nothing at its reach.
+    let lights = 3u + min(shading.paint_count.y, 5u);
+    for (var i = 0u; i < lights; i = i + 1u) {
+        var l = vec3<f32>(0.0, 0.0, 1.0);
+        var radiance = vec3<f32>(0.0);
+        if i < 3u {
+            l = shading.light_dirs[i].xyz;
+            radiance = shading.light_colors[i].rgb * shading.light_dirs[i].w;
+        } else {
+            let at = shading.points[2u * (i - 3u)];
+            let to = at.xyz - s.p;
+            let far = length(to);
+            if far <= 0.0 {
+                continue;
+            }
+            l = to / far;
+            var dim = 1.0;
+            if at.w > 0.0 {
+                let r = far / at.w;
+                dim = clamp(1.0 - r * r, 0.0, 1.0);
+                dim = dim * dim;
+            }
+            radiance = shading.points[2u * (i - 3u) + 1u].rgb * dim;
+        }
         let n_dot_l = dot(n, l);
         if n_dot_l <= 0.0 {
             continue;
@@ -856,6 +881,65 @@ fn paint_body(pixel: vec2<u32>, index: u32, g: vec4<f32>, e: u32) -> vec3<f32> {
 // surface reads as open and lit, which is also what a still reads with no `occlude` to measure it.
 // The measured pixel moves round its block from frame to frame (`MEASURED_CORNERS` in render.rs),
 // so every pixel is measured itself in one frame of each four and the still's average holds that.
+// How much of the catcher's light reaches the plane behind pixel `q`, or -1 where the pixel shows
+// no catcher: the reading the occlusion pass left at a pixel that missed the part.
+fn caught_light(q: vec2<u32>, at: u32) -> f32 {
+    if gbuffer[at].w >= 0.0 || catcher_distance(camera, primary_ray(camera, q)) < 0.0 {
+        return -1.0;
+    }
+    return clamp(unpack2x16float(extras[at]).y, 0.0, 1.0);
+}
+
+// **How much of the background shows behind `pixel` once the catcher's shadow is on it** (backlog
+// item 164): one where there is no catcher this frame or no shadow, less by the plane's darkness
+// where its lights are hidden from it, and faded out over the last quarter of the disc it is drawn
+// over so the plane has no edge of its own.
+//
+// **At a pixel that hit the part, the plane behind it is read from a neighbour that missed.** The
+// still blends a silhouette's edge with what is behind it by coverage, and the frame that hit has
+// no reading of the plane of its own; taking the unshadowed background there drew a light rim
+// wherever the part meets its shadow, which is where a shadow most often is.
+fn backdrop_shade(pixel: vec2<u32>, index: u32, hit: bool) -> f32 {
+    if camera.catcher_look.w < 0.5 || camera.key_light.w < 0.5 {
+        return 1.0;
+    }
+    var lit = -1.0;
+    var behind = pixel;
+    if !hit {
+        lit = caught_light(pixel, index);
+    } else {
+        let width = camera.frame.x;
+        var sum = 0.0;
+        var count = 0.0;
+        for (var k = 0u; k < 4u; k = k + 1u) {
+            var q = pixel;
+            if k == 0u && pixel.x > 0u { q.x = pixel.x - 1u; }
+            if k == 1u && pixel.x + 1u < width { q.x = pixel.x + 1u; }
+            if k == 2u && pixel.y > 0u { q.y = pixel.y - 1u; }
+            if k == 3u && pixel.y + 1u < camera.frame.y { q.y = pixel.y + 1u; }
+            if all(q == pixel) {
+                continue;
+            }
+            let read = caught_light(q, q.y * width + q.x);
+            if read >= 0.0 {
+                sum = sum + read;
+                count = count + 1.0;
+                behind = q;
+            }
+        }
+        if count > 0.0 {
+            lit = sum / count;
+        }
+    }
+    if lit < 0.0 {
+        return 1.0;
+    }
+    let ray = primary_ray(camera, behind);
+    let at = ray.origin + ray.dir * catcher_distance(camera, ray);
+    let rim = 1.0 - smoothstep(0.75 * camera.catcher_disc.w, camera.catcher_disc.w, length(at - camera.catcher_disc.xyz));
+    return 1.0 - camera.catcher_look.x * (1.0 - lit) * rim;
+}
+
 fn measured_light(pixel: vec2<u32>, index: u32, p: vec3<f32>, n: vec3<f32>, t: f32) -> vec2<f32> {
     let own = unpack2x16float(extras[index]);
     if own.x >= 0.0 {
@@ -940,7 +1024,10 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     // lighting is untouched -- the dome still lights and reflects in the part; only the backdrop
     // behind the silhouette goes.
     let transparent = shading.background.w > 0.5;
-    var color = select(shading.background.rgb, vec3<f32>(0.0), transparent);
+    // The background with the catcher's shadow on it, where there is one. A transparent picture
+    // has no background to darken, so it carries no shadow either.
+    let backdrop_here = shading.background.rgb * backdrop_shade(pixel, index, hit);
+    var color = select(backdrop_here, vec3<f32>(0.0), transparent);
     if hit {
         if slice {
             color = field_slice(pixel, index, g);
@@ -1032,7 +1119,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         if mean.a > 0.0 {
             // The mean of the samples that hit: the backdrop's share taken out, or nought of
             // it when the picture is transparent and a miss added nothing.
-            let backdrop = select(shading.background.rgb, vec3<f32>(0.0), transparent);
+            let backdrop = select(backdrop_here, vec3<f32>(0.0), transparent);
             lit = max((mean.rgb - (1.0 - mean.a) * backdrop) / mean.a, vec3<f32>(0.0));
             if !painted {
                 lit = agx(lit * shading.look.y);
@@ -1050,7 +1137,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
             textureStore(present, vec2<i32>(pixel), vec4<f32>(shown, mean.a));
             return;
         }
-        let over = mix(encode_srgb(shading.background.rgb), shown, mean.a);
+        let over = mix(encode_srgb(backdrop_here), shown, mean.a);
         textureStore(present, vec2<i32>(pixel), vec4<f32>(over, 1.0));
         return;
     }

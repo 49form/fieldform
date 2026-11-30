@@ -123,6 +123,7 @@ fn lipschitz_of_node(document: &Document, graph: &Graph, node: NodeId, depth: us
         | Node::Capsule { .. }
         | Node::Plane { .. }
         | Node::Point { .. }
+        | Node::Empty
         | Node::Pipe { .. }
         // Divided by its own stretch already, as a twist and an attractor are.
         | Node::Coil { .. }
@@ -372,6 +373,7 @@ fn true_distance_at(document: &Document, graph: &Graph, node: NodeId, depth: usi
         | Node::Capsule { .. }
         | Node::Plane { .. }
         | Node::Point { .. }
+        | Node::Empty
         | Node::Pipe { .. } => {
             let _ = document;
             true
@@ -1092,6 +1094,7 @@ pub(crate) fn driven_refusal(node: &Node) -> Option<CompileError> {
         Node::Extrude { .. } => "an extrude's height or sweep",
         Node::Revolve { .. } => "a revolve's frame",
         Node::Point { .. } => "a point's position",
+        Node::Empty => "an empty variable",
         // The phase's own number may follow a ramp -- a graded wall, density or strut -- and
         // nothing else on the block may. A cell size that varies is not a number that varies:
         // it is a coordinate warp, and the graded lattice spec section 5 says why that is a

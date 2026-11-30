@@ -48,6 +48,8 @@ pub(crate) enum BlockRef {
     Comb(fieldform_scene::CombId),
     /// A surface read: isophotes, highlight lines or a curvature map on a body (`read_block.rs`).
     Read(fieldform_scene::ReadId),
+    /// The light-and-shadow block (`light_block.rs`). One a document at most, so no id.
+    Lighting,
     Import(fieldform_scene::id::SourceId),
     /// A profile row, by its first curve. Selecting it selects every curve of the loop, so
     /// Delete takes them all, as one entry.
@@ -600,7 +602,7 @@ impl App {
         {
             return Ok(field);
         }
-        GraphField::compile_graph(
+        GraphField::compile_graph_for_output(
             &self.doc,
             &input.graph,
             (input.tolerance.min_cell_mm * 0.5).max(1e-4),
@@ -1510,6 +1512,10 @@ impl App {
             BlockRef::Image(id) => self.delete_image_block(id),
             BlockRef::Comb(id) => self.delete_comb(id),
             BlockRef::Read(id) => self.delete_read(id),
+            BlockRef::Lighting => {
+                self.set_lighting(None, false);
+                self.say("Deleted the light-and-shadow block: the view lights the part with its own lights again");
+            }
             BlockRef::Import(source) => self.delete_import(source),
             BlockRef::Profile(key) => self.delete_profile(key),
         }
@@ -1616,6 +1622,8 @@ impl App {
             BlockRef::Image(id) => self.rename_image_block(id, text),
             BlockRef::Comb(id) => self.rename_comb(id, text),
             BlockRef::Read(id) => self.rename_read(id, text),
+            // The block has no name of its own: there is one a document.
+            BlockRef::Lighting => {}
             BlockRef::Profile(key) => self.rename_profile(key, text),
             BlockRef::Import(source) => {
                 // An import is called what its file is called until renamed, and an empty name
@@ -1638,6 +1646,18 @@ impl App {
 
     /// The right-click menu of a block that is not a node.
     pub(crate) fn block_menu(&mut self, ui: &mut egui::Ui, block: BlockRef) {
+        use crate::blocks::list::Block;
+        let row = match block {
+            BlockRef::Tessellation(id) => Some(Block::Tessellation(id)),
+            BlockRef::Export(id) => Some(Block::Export(id)),
+            BlockRef::Image(id) => Some(Block::Image(id)),
+            BlockRef::Import(id) => Some(Block::Import(id)),
+            BlockRef::Profile(id) => Some(Block::Profile(id)),
+            BlockRef::Comb(_) | BlockRef::Read(_) | BlockRef::Lighting => None,
+        };
+        if let Some(row) = row {
+            self.section_submenu(ui, row);
+        }
         match block {
             BlockRef::Tessellation(id) => {
                 if self.outputs.tessellating.contains_key(&id) {
@@ -1676,7 +1696,7 @@ impl App {
                     ui.close();
                 }
             }
-            BlockRef::Read(_) | BlockRef::Import(_) => {}
+            BlockRef::Read(_) | BlockRef::Import(_) | BlockRef::Lighting => {}
             // An open profile is held by the continuity at each join, so Join and Ungroup -- a
             // loop's corners all at once -- have nothing to say about it; Break at a join does.
             BlockRef::Profile(key) if self.curve_ui.profiles.is_open(key) => {}
@@ -1749,7 +1769,7 @@ impl App {
                 ui.close();
             }
         }
-        if ui.button("Rename").clicked() {
+        if block != BlockRef::Lighting && ui.button("Rename").clicked() {
             let (key, current) = match block {
                 BlockRef::Tessellation(id) => (
                     RowKey::Tessellation(id),
@@ -1775,6 +1795,7 @@ impl App {
                 ),
                 BlockRef::Comb(id) => (RowKey::Comb(id), self.comb_given_name(id)),
                 BlockRef::Read(id) => (RowKey::Read(id), self.read_given_name(id)),
+                BlockRef::Lighting => (RowKey::Lighting, String::new()),
                 BlockRef::Import(source) => (
                     RowKey::Import(source),
                     self.doc.sources.get(&source).map(|s| s.name.clone()).unwrap_or_default(),
@@ -2587,6 +2608,102 @@ mod tests {
             .expect("the verb reported");
         assert!(line.0, "a run that fits is said, not warned: {}", line.1);
         assert!(line.1.contains("memory about") && line.1.contains("1.0 GB"), "{}", line.1);
+    }
+
+    /// Builds a reference part from its script, line by line as `--run` would, leaving out the
+    /// line that saves it; tessellates it at `detail` with the export's own defaults; and answers
+    /// the mesh that came back, judged against the field the export compiled, with the chord it
+    /// was asked to keep and the field's own volume.
+    fn reference_part_exported(script: &str, detail: &str) -> Option<(fieldform_field::MeshJudgement, f64, f64)> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../benchmarks/reference-cad").join(script);
+        let text = std::fs::read_to_string(&path).expect("the reference script is in the repository");
+        exported(script, &text, detail)
+    }
+
+    /// [`reference_part_exported`] for console lines given here. The volume is the part's as
+    /// drawn -- compiled finely enough that nothing bakes -- and not the export field's own, which
+    /// would agree with a mesh of a biased field.
+    fn exported(script: &str, text: &str, detail: &str) -> Option<(fieldform_field::MeshJudgement, f64, f64)> {
+        let mut app = crate::app_tests::headless_app()?;
+        crate::app_tests::frame(&mut app, Vec::new());
+        app.outputs.memory_override = Some(4 << 30);
+        for line in text.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') || line.starts_with("saveas") {
+                continue;
+            }
+            let warned = app.console.warnings;
+            app.run_command(line);
+            assert_eq!(app.console.warnings, warned, "{script}: {line:?} was refused: {:?}", app.console.log.last().map(|l| &l.text));
+        }
+        crate::app_tests::frame(&mut app, Vec::new());
+        app.run_command(&format!("tessellate detail={detail}"));
+        let t = app.doc.tessellations.last().cloned().expect("a Tessellate block");
+        let started = std::time::Instant::now();
+        let mesh = loop {
+            crate::app_tests::frame(&mut app, Vec::new());
+            if let Some(outcome) = app.outputs.tessellated.get(&t.id) {
+                break outcome.mesh.clone().expect("the part meshes").0;
+            }
+            assert!(started.elapsed().as_secs() < 600, "{script} at {detail} did not finish meshing");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let input = app.tessellation_input(&t).expect("its input");
+        let field = app.prepared_field(t.id, &input).expect("its field");
+        let (lo, hi) = input.bounds;
+        let grown = nalgebra::Vector3::repeat(input.tolerance.min_cell_mm * 4.0);
+        let chord = input.tolerance.chord_mm;
+        let judged = fieldform_field::judge_mesh(&*field, (lo - grown, hi + grown), &mesh.positions, &mesh.triangles, chord);
+        let e = hi - lo;
+        let mut h = (e.x.max(e.y).max(e.z) / 512.0).max(1.0 / 64.0);
+        let drawn = GraphField::compile_graph(&app.doc, &input.graph, 1e-4).expect("the part compiles");
+        let volume = loop {
+            match fieldform_field::MassProperties::anchored(&drawn, (lo, hi), h) {
+                fieldform_field::Anchored::Measured(m) => break m.props.volume_mm3,
+                fieldform_field::Anchored::TooFine { .. } => h *= 2.0,
+                fieldform_field::Anchored::Empty => panic!("{script} has no volume"),
+            }
+        };
+        Some((judged, chord, volume))
+    }
+
+    /// **The gate on a reference part's export (backlog item 152)**: the same path a person's
+    /// export takes -- the part built from its script, a Tessellate block with the export's own
+    /// defaults, the mesh it hands back -- judged against the field. The shouldered spacer at
+    /// Coarse is held to everything the closed forms are: one closed shell facing out, within
+    /// three chords both ways, its volume the field's to within what that allows. The heatsink
+    /// top at Normal is held to what item 148 mended, one closed shell with no edge shared by more
+    /// than two triangles and no pinched vertex; it still has a few triangles facing in beside its
+    /// drill points (item 149's remainder), so outward is not asked of it.
+    #[test]
+    fn a_reference_parts_export_is_the_part() {
+        let Some((spacer, chord, volume)) = reference_part_exported("d2mi-905.ffc", "coarse") else { return };
+        assert!(spacer.is_closed() && spacer.shells == 1, "the spacer is not one closed shell: {spacer:?}");
+        assert!(spacer.is_outward(), "the spacer is not outward: {spacer:?}");
+        assert!(spacer.is_settled() && spacer.hausdorff() <= 3.0 * chord, "the spacer stands {:.2} chords off", spacer.hausdorff() / chord);
+        assert!(
+            (spacer.volume_mm3 - volume).abs() <= spacer.volume_slack(),
+            "the spacer's volume {:.3} against the field's {volume:.3}, more than {:.3}",
+            spacer.volume_mm3,
+            spacer.volume_slack()
+        );
+        let Some((top, _, _)) = reference_part_exported("d2mi-906.ffc", "normal") else { return };
+        assert!(top.is_closed() && top.shells == 1, "the heatsink top is not one closed shell: {top:?}");
+    }
+
+    /// **A wall exports as thick as it is drawn** (backlog item 150). A thin extrude of an open
+    /// curve is baked at an export's tolerance, and its grid reads the walk less a margin, so
+    /// every face stood out by up to that margin: this one exported 5.2 % over its own volume at
+    /// Coarse. The export now reads a wall exactly near its surface, so the mesh holds the
+    /// volume the part has to within what its distance allows, and to a tenth of that 5 %.
+    #[test]
+    fn a_walls_export_holds_the_volume_it_is_drawn_with() {
+        let lines = "curve p=0,0,0;20,25,0;40,0,0;60,25,0;80,0,0 'wave'
+extrude curve=wave wall=2 height=20 'skin'";
+        let Some((skin, chord, volume)) = exported("a wave's wall", lines, "coarse") else { return };
+        assert!(skin.is_closed() && skin.shells == 1, "the wall is not one closed shell: {skin:?}");
+        assert!(skin.hausdorff() <= 4.0 * chord, "the wall stands {:.2} chords off", skin.hausdorff() / chord);
+        let off = (skin.volume_mm3 - volume) / volume;
+        assert!(off.abs() < 0.005, "the wall exported {:+.3} % of its own volume", off * 100.0);
     }
 
     /// Inputs that cannot be meshed wait for the geometry to change, rather than trying and

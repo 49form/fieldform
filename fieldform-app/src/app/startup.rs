@@ -255,6 +255,7 @@ impl App {
                 graph_followed: None,
                 ref_edit: None,
                 completing_a_move: None,
+                asked_to_replace: None,
                 hosted: None,
                 naming_parameter: None,
                 name_drafts: std::collections::HashMap::new(),
@@ -325,6 +326,7 @@ impl App {
             images: image_block::ImageRuns::default(),
             comb_runs: comb_block::CombRuns::default(),
             read_runs: read_block::ReadRuns::default(),
+            light_gesture: light_block::LightGesture::default(),
             written: WrittenState {
                 verdicts: std::collections::HashMap::new(),
                 drafts: std::collections::HashMap::new(),
@@ -403,6 +405,7 @@ impl App {
                 marquee: false,
                 curve: false,
                 selection: false,
+                cube: CubeCover::Nothing,
             },
             sketch_projection_before: None,
             gizmo_drag: None,

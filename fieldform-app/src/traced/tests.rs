@@ -753,6 +753,7 @@
             section_field: None,
             environment: EnvironmentChoice::Studio,
             paints: Vec::new(),
+            lights: None,
             max_pixels: 0,
             interactive_pixels: INTERACTIVE_PIXELS,
             still_frames: STILL_FRAMES,
@@ -820,6 +821,11 @@
             painted(0, fieldform_gpu::Paint::Curvature(fieldform_gpu::CurvatureColour { measure, limit }))
         };
         let mean = fieldform_scene::CurvatureMeasure::Mean;
+        let rig_at = |z: f32| fieldform_gpu::Rig {
+            studio: Vec::new(),
+            points: vec![fieldform_gpu::PointLight { position: [0.0, 0.0, z], color: [1.0; 3], intensity: 1.0, reach: 0.0 }],
+            plane: None,
+        };
         assert!(key(&base()) == key(&base()), "the same frame twice is one key");
 
         // Every field, by name: one added to `View` stops this compiling until it is named here,
@@ -842,6 +848,7 @@
             section_field: _,
             environment: _,
             paints: _,
+            lights: _,
             max_pixels: _,
             interactive_pixels: _,
             still_frames: _,
@@ -901,6 +908,8 @@
                 }],
                 ..base()
             }),
+            ("a light-and-shadow block", base(), View { lights: Some(fieldform_gpu::Rig::default()), ..base() }),
+            ("a point light's place", View { lights: Some(rig_at(100.0)), ..base() }, View { lights: Some(rig_at(101.0)), ..base() }),
             ("the still's size", base(), View { max_pixels: 1440, ..base() }),
             ("the drag frame's size", base(), View { interactive_pixels: 480, ..base() }),
             ("the still's frame count", base(), View { still_frames: 4, ..base() }),

@@ -595,6 +595,7 @@ impl App {
             section_field: self.section_field(),
             environment: self.view.environment,
             paints: self.body_paints(),
+            lights: self.view_lights(),
             still_frames: self.view.quality.still_frames(),
         })
     }

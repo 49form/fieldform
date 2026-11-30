@@ -83,7 +83,7 @@ pub fn verb_of(node: &Node) -> Option<(&'static str, &'static str)> {
         Node::Loft { .. } => ("loft", "create.loft"),
         Node::Pipe { .. } => ("pipe", "create.pipe"),
         Node::Cage(_) => ("cage", "create.cage"),
-        Node::Mesh(_) | Node::Unknown(_) => return None,
+        Node::Mesh(_) | Node::Unknown(_) | Node::Empty => return None,
     })
 }
 
@@ -186,7 +186,7 @@ pub fn node_with_keys(node: Node, args: &Args, cx: &Context) -> Result<Node, Str
         Node::Pipe { .. } => pipe_with_keys(node, args, lookup, cx),
         // A cage reads no key, and `refusal` has said so of any given.
         Node::Cage(_) => Ok(node),
-        Node::Mesh(_) | Node::Unknown(_) => unreachable!("refused above"),
+        Node::Mesh(_) | Node::Unknown(_) | Node::Empty => unreachable!("refused above"),
     }
 }
 

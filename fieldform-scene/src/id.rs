@@ -146,6 +146,8 @@ stable_id!(SaveImageId, "Identifies a Save Image block: the viewport written as 
 stable_id!(SectionCutId, "Identifies a section cut: a plane the viewport cuts the part away at.");
 stable_id!(CombId, "Identifies a curvature comb: a curve's curvature, drawn along it.");
 stable_id!(ReadId, "Identifies a surface read: a body painted with a diagnostic of its surface.");
+stable_id!(LightId, "Identifies one light of the light-and-shadow block.");
+stable_id!(NotebookSectionId, "Identifies a notebook section: a named run of the block list's rows.");
 stable_id!(NodeId, "Identifies a node inside one part's composition graph.");
 
 /// Draws a fresh 64-bit value.

@@ -47,6 +47,7 @@ pub fn operation_word(node: &Node) -> &'static str {
         Node::Revolve { .. } => "Revolve",
         Node::Plane { .. } => "Plane",
         Node::Point { .. } => "Point",
+        Node::Empty => "Empty",
         Node::Torus { .. } => "Torus",
         Node::Oloid { .. } => "Oloid",
         Node::Capsule { .. } => "Capsule",

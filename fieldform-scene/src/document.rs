@@ -526,6 +526,11 @@ pub struct Document {
     /// the same layout). Presentation only (G1): nothing reads it to build, evaluate or write
     /// generated source. Its own archive entry, for the reason `arrangement` has one.
     pub graph_layout: GraphLayout,
+
+    /// The notebook's sections: which heading each top-level row of the block list is drawn under
+    /// (backlog item 112, phase B). Presentation only, like `arrangement` and `graph_layout`: nothing
+    /// that builds, evaluates or writes a shader reads it. Its own archive entry, for their reason.
+    pub notebook: crate::Notebook,
     /// [`Self::created`], for curves.
     ///
     /// A second map rather than one keyed by something both ids fit into, because the first is
@@ -630,6 +635,10 @@ pub struct Document {
     /// nothing and does not own its body, so adding one moves no row (see
     /// [`crate::SurfaceRead`]).
     pub reads: Vec<crate::SurfaceRead>,
+    /// The light-and-shadow block, at most one: the document's own lights and the plane their
+    /// shadows fall on. `None` while the view lights the part with its own (see
+    /// [`crate::LightRig`]).
+    pub lighting: Option<crate::LightRig>,
     /// Where each node is drawn in the list: inside the one block that owns it, free, or a
     /// variable — see [`Ownership`] and the block ownership spec.
     ///
@@ -854,6 +863,7 @@ impl Document {
             created: HashMap::new(),
             arrangement: HashMap::new(),
             graph_layout: GraphLayout::default(),
+            notebook: crate::Notebook::default(),
             curves_created: HashMap::new(),
             profile_names: HashMap::new(),
             declared_curves: std::collections::BTreeSet::new(),
@@ -868,6 +878,7 @@ impl Document {
             sections: Vec::new(),
             combs: Vec::new(),
             reads: Vec::new(),
+            lighting: None,
             ownership_nodes: HashMap::new(),
             ownership_curves: HashMap::new(),
             pending_ownership_changes: Vec::new(),

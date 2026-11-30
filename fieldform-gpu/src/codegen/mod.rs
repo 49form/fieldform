@@ -1269,10 +1269,10 @@ fn generate_inner(
     // graph to compile to the same bytes.
     for id in &order {
         let runs: Vec<OperandRun> = match graph.node(*id) {
-            Some(Node::Boolean { op, inputs }) => looped_run(*op, graph, inputs, run_floor).into_iter().collect(),
+            Some(Node::Boolean { op, inputs }) => looped_run(*op, document, graph, inputs, run_floor).into_iter().collect(),
             // A blend's runs of pipes read their spines the same way, so they are made here too,
             // each run's together and in list order.
-            Some(Node::Blend { op, inputs, fillet }) => blend_runs(*op, graph, inputs, fillet, run_floor),
+            Some(Node::Blend { op, inputs, fillet }) => blend_runs(*op, document, graph, inputs, fillet, run_floor),
             _ => Vec::new(),
         };
         for run in runs {
@@ -1370,7 +1370,7 @@ fn generate_inner(
     // And up to thirty-two operands of its joins: see `OperandMasks`.
     let mut operand_masks = OperandMasks { on: mask_operands, used: 0, of: Vec::new() };
     let mut run_tables: Vec<(usize, Vec<ParamRef>)> = Vec::new();
-    let run_members = primitive_run_members(graph, &order, run_floor);
+    let run_members = primitive_run_members(document, graph, &order, run_floor);
     for (index, (parent, node_id, offset)) in plan.contexts.iter().enumerate() {
         let point = PointEmitter {
             document,
@@ -1493,6 +1493,9 @@ fn generate_inner(
             }
             // The one left unlowered is a block with a hole in it, by `with_infills_lowered`.
             Node::Infill { .. } => return Err(CodegenError::EmptySlot(id)),
+            // An empty variable is incomplete and passed over with what reads it; refused by name
+            // if a path ever reaches it, as the compile refuses it (the notebook spec §6.5).
+            Node::Empty => return Err(CodegenError::EmptySlot(id)),
             Node::Sweep { outline, spine, section, law, rims } => {
                 let spine = spine.source().ok_or(CodegenError::WaitsForCurve(id))?;
                 emit.sweep(outline, &spine, section, law, rims)?
@@ -2474,7 +2477,8 @@ impl NodeEmitter<'_> {
             extrude_is_upright(document, draft, sides),
         );
         let (at, euler, dir) = extrude_placement(&mut params, document, outline, sweep);
-        let depth = depth_slots(&mut params, document, start, height, draft, sides);
+        let thin = graph.node(id).is_some_and(|node| reads_thin(document, node));
+        let depth = depth_slots(&mut params, document, start, height, draft, sides, thin);
         // **A hard rim is the call it always was, byte for byte**; a rim is the `_rim_` call
         // with one more argument, its reach a slot so dragging it refills a buffer and its shape
         // a literal, as a blend's is. Pushed last of all the extrude's slots, after a wall's four
@@ -2738,7 +2742,7 @@ impl NodeEmitter<'_> {
             // for which operands qualify and `pipe_run_distance` for why it is worth it. The
             // run stands in the list where its first member stood, so the fold's order is
             // still the order the graph holds, and the operands around it are untouched.
-            let run = looped_run(*op, graph, inputs, run_floor);
+            let run = looped_run(*op, document, graph, inputs, run_floor);
             // Each entry is the operand's name and the node behind it — `None` for the run,
             // which has no node of its own and is **not masked**. A mask is a function per
             // operand and a bit per operand, and a run has collapsed exactly that distinction:
@@ -2793,7 +2797,7 @@ impl NodeEmitter<'_> {
                                 unreachable!("`looped_run` admits only extrudes here")
                             };
                             extrude_placement(&mut params, document, outline, sweep);
-                            depth_slots(&mut params, document, start, height, draft, sides);
+                            depth_slots(&mut params, document, start, height, draft, sides, false);
                             if outline.is_wall() {
                                 wall_slots(&mut params, document, graph, *member, outline);
                             }
@@ -2934,7 +2938,7 @@ impl NodeEmitter<'_> {
             // run has taken away the per-operand distinction it works by, as a union's run
             // does; the run's own walk rules its far members out instead, per reading rather
             // than per cell (`spine_distance_within`, `blend_run_passes_over`).
-            let runs = walked_blend_runs(&curves, graph, *op, inputs, fillet, run_floor);
+            let runs = walked_blend_runs(&curves, document, graph, *op, inputs, fillet, run_floor);
             if !runs.is_empty() {
                 let r = params.len();
                 params.push(fillet.radius);
@@ -4136,7 +4140,7 @@ fn normal_function(
     // keeps their parameter counting in step. See `looped_run`.
     run_floor: usize,
 ) -> Result<String, CodegenError> {
-    let run_members = primitive_run_members(graph, order, run_floor);
+    let run_members = primitive_run_members(document, graph, order, run_floor);
     let mut slot: HashMap<(NodeId, usize), usize> = HashMap::new();
     let mut params = 0usize;
 
@@ -4673,7 +4677,7 @@ fn normal_function(
                 // (`depth_slots`): the two passes agree by counting rather than by reasoning,
                 // so a slot added to one and not the other shifts every number after it,
                 // silently.
-                let depth = depth_read(params);
+                let depth = depth_read(params, reads_thin(document, node));
                 params += DEPTH_SLOTS;
                 let local = format!("to_local({p}, {at}, {euler}, 1.0)");
                 // The miters, where the value pass bound them -- found by asking the same
@@ -4904,23 +4908,35 @@ fn normal_function(
                 let (ga, gb) = (normal_of(&slot, (*a, inner))?, normal_of(&slot, (*b, inner))?);
                 // Counted the same way as the value pass: a slot pushed in one and not the
                 // other shifts every parameter after it, silently.
-                let amount = match t.driver() {
+                let (amount, rate) = match t.driver() {
                     None => {
                         let i = params;
                         params += 1;
-                        format!("params[{i}]")
+                        (format!("params[{i}]"), None)
                     }
-                    Some(driver) => value_of(&slot, (driver, ctx))?,
+                    Some(driver) => (value_of(&slot, (driver, ctx))?, Some(normal_of(&slot, (driver, ctx))?)),
                 };
                 // The gradient of `(1 − t)·A + t·B` is `(1 − t)·∇A + t·∇B`, which is exact
                 // rather than a plausible mix — and the fallback matters: where the two
                 // gradients oppose, the combination is near zero and normalizing it returns
                 // rounding noise. Below the threshold this takes whichever operand is nearer
                 // its own surface, which is the one deciding the value there.
+                //
+                // **And `(B − A)·∇t` where `t` is driven**, nought where it is clamped. Left out,
+                // a knob morphed from a cylinder to a fin up a ramp shaded its flare as a wall --
+                // the flare leans because `t` changes up it -- and in chrome reflected the floor
+                // where it should have the sky; `gpu_matches_cpu`'s driven morph read 2.4 degrees
+                // off on average and 24.6 at worst against the field's own gradient.
                 let t = format!("clamp({amount}, 0.0, 1.0)");
+                let driven = match rate {
+                    Some(rate) => format!(
+                        " + select(vec3<f32>(0.0), ({vb} - {va}) * {rate}, {amount} > 0.0 && {amount} < 1.0)"
+                    ),
+                    None => String::new(),
+                };
                 blocks_before.push(format!(
                     "    let mt{n} = {t};\n\
-                     \x20   let mg{n} = mix({ga}, {gb}, mt{n});\n\
+                     \x20   let mg{n} = mix({ga}, {gb}, mt{n}){driven};\n\
                      \x20   let mn{n} = select(select({gb}, {ga}, abs({va}) <= abs({vb})), \
                      normalize(mg{n}), length(mg{n}) > 1e-6);\n"
                 ));
@@ -4933,7 +4949,7 @@ fn normal_function(
                 // every slot after it with nothing to say so. The `_nearest` loop walks the run
                 // once and hands back the winning member's normal in `xyz` and its value in `w`,
                 // which is one call where the fold would otherwise have had two names an operand.
-                let run = looped_run(*op, graph, inputs, run_floor);
+                let run = looped_run(*op, document, graph, inputs, run_floor);
                 let mut values: Vec<String> = Vec::new();
                 let mut normals: Vec<String> = Vec::new();
                 match run.as_ref().zip(run_first_curve(curves, run.as_ref())) {
@@ -4990,9 +5006,9 @@ fn normal_function(
             // walk hands back the chain's gradient in `xyz` and its value in `w`, which is the
             // `let` pair a written-out step makes, in one name.
             Node::Blend { op, inputs, fillet }
-                if !walked_blend_runs(curves, graph, *op, inputs, fillet, run_floor).is_empty() =>
+                if !walked_blend_runs(curves, document, graph, *op, inputs, fillet, run_floor).is_empty() =>
             {
-                let runs = walked_blend_runs(curves, graph, *op, inputs, fillet, run_floor);
+                let runs = walked_blend_runs(curves, document, graph, *op, inputs, fillet, run_floor);
                 let r = params;
                 params += 1;
                 let k = format!("params[{r}]");
@@ -5367,21 +5383,31 @@ fn normal_function(
             // value decides, is exactly right. Worth stating rather than discovering.
             Node::Offset { input, distance } => {
                 let body = value_of(&slot, (*input, inner))?;
-                let value = match distance.driver() {
+                let inside = normal_of(&slot, (*input, inner))?;
+                let (value, normal) = match distance.driver() {
                     None => {
                         let d = params;
                         params += 1;
-                        format!("{body} - params[{d}]")
+                        (format!("{body} - params[{d}]"), inside)
                     }
                     Some(driver) => {
                         let amount = value_of(&slot, (driver, ctx))?;
                         // Counted as the value pass pushed it.
                         let d = params;
                         params += 1;
-                        format!("(({body}) - ({amount})) / params[{d}]")
+                        // **`∇F − ∇d`, not the body's normal**: an offset that varies with
+                        // height leans its wall by how fast it varies, and taken from the body
+                        // alone a body offset up a ramp read 8.2 degrees off on average. The
+                        // divisor is a positive constant and leaves the direction alone.
+                        let rate = normal_of(&slot, (driver, ctx))?;
+                        let lean = format!("({inside} - {rate})");
+                        (
+                            format!("(({body}) - ({amount})) / params[{d}]"),
+                            format!("select({inside}, normalize({lean}), length({lean}) > 1e-6)"),
+                        )
                     }
                 };
-                (value, normal_of(&slot, (*input, inner))?)
+                (value, normal)
             }
             // The scale multiplies the value and cancels out of the gradient entirely, so
             // the normal is the inner one merely rotated — which is why a placed body shades
@@ -5404,22 +5430,27 @@ fn normal_function(
                     format!("normalize({} / {f})", normal_of(&slot, (*input, inner))?),
                 )
             }
-            // No surface, so no normal. The vector is never read: a ramp is reached only as an
-            // offset's amount, and that arm takes the *body's* normal rather than this one.
+            // **No surface, so in place of a normal its gradient**: the ramp's slope times its
+            // input's normal, which is the input's gradient for a distance, and nought where the
+            // ramp is clamped. Not a unit vector. It is what a driven amount adds to the normal of
+            // what it drives -- a morph's `(B − A)·∇t`, an offset's `−∇d` -- which those arms read
+            // here; the CPU differences the whole field for the same answer.
             Node::Ramp { input, .. } => {
                 let (lo, span, out_lo, out_span, shape) = ramp_constants(document, node);
+                let reading = value_of(&slot, (*input, inner))?;
                 (
+                    format!("ramp({reading}, {lo:?}, {span:?}, {out_lo:?}, {out_span:?}, {shape:?})"),
                     format!(
-                        "ramp({}, {lo:?}, {span:?}, {out_lo:?}, {out_span:?}, {shape:?})",
-                        value_of(&slot, (*input, inner))?,
+                        "(ramp_rate({reading}, {lo:?}, {span:?}, {out_span:?}, {shape:?}) * {})",
+                        normal_of(&slot, (*input, inner))?,
                     ),
-                    "vec3<f32>(0.0, 0.0, 1.0)".to_string(),
                 )
             }
             Node::Shell { .. } => {
                 unreachable!("lowered into a difference before any point was assigned")
             }
             Node::Infill { .. } => unreachable!("refused in the value pass, which runs first"),
+            Node::Empty => unreachable!("refused in the value pass, which runs first"),
             Node::Sweep { outline, spine, section, law, rims, .. } => {
                 let first = match outline {
                     fieldform_scene::Outline::Closed { .. } => CurveUse::Profile(id),
@@ -5896,6 +5927,7 @@ fn depth_slots(
     height: &ParamRef,
     draft: &ParamRef,
     sides: &fieldform_scene::Sides,
+    thin: bool,
 ) -> String {
     let first = params.len();
     let tangent = |draft: &ParamRef| ParamRef::Literal(resolved(document, draft).to_radians().tan());
@@ -5911,20 +5943,34 @@ fn depth_slots(
     params.push(other_height);
     params.push(other_draft);
     debug_assert_eq!(params.len() - first, DEPTH_SLOTS);
-    depth_read(first)
+    depth_read(first, thin)
 }
 
 /// The `ExtrudeDepth` built from six consecutive slots, for the pass that counts rather than
-/// pushes.
-fn depth_read(first: usize) -> String {
+/// pushes, and its seventh member, which is no slot: whether the section is read against the
+/// edges its walls make ([`reads_thin`]).
+fn depth_read(first: usize, thin: bool) -> String {
     format!(
-        "ExtrudeDepth(params[{first}], params[{}], params[{}], params[{}], params[{}], params[{}])",
+        "ExtrudeDepth(params[{first}], params[{}], params[{}], params[{}], params[{}], params[{}], {})",
         first + 1,
         first + 2,
         first + 3,
         first + 4,
         first + 5,
+        if thin { "1.0" } else { "0.0" },
     )
+}
+
+/// Whether an extrude's section is read against the edges its walls make where its draft has
+/// eaten what lay between two of them: the kernel's own reading
+/// (`fieldform_field::extrude_thin_inset`), so that the shader reads the pairs exactly where
+/// the field does and whoever lays the section out has put them there.
+///
+/// **A predicate on a number, written into the source**, as `extrude_is_upright` is: the pairs
+/// are four records read at every sample, and a branch on a buffer value is one no compiler
+/// removes. So a draft dragged from outward to inward changes the text, once.
+fn reads_thin(document: &fieldform_scene::Document, node: &Node) -> bool {
+    fieldform_field::extrude_thin_inset(document, node).is_some()
 }
 
 /// The three polylines a wall is read from, in the order they are bound and passed.
@@ -8599,12 +8645,17 @@ fn run_table_start(kind: &RunKind, header: usize) -> String {
 ///
 /// One function for both passes, over the same order, so they skip the same nodes -- a union's
 /// run and a blend's runs alike, which lay their tables the same way.
-fn primitive_run_members(graph: &Graph, order: &[NodeId], floor: usize) -> HashSet<NodeId> {
+fn primitive_run_members(
+    document: &fieldform_scene::Document,
+    graph: &Graph,
+    order: &[NodeId],
+    floor: usize,
+) -> HashSet<NodeId> {
     let mut members = HashSet::new();
     for id in order {
         let runs: Vec<OperandRun> = match graph.node(*id) {
-            Some(Node::Boolean { op, inputs }) => looped_run(*op, graph, inputs, floor).into_iter().collect(),
-            Some(Node::Blend { op, inputs, fillet }) => blend_runs(*op, graph, inputs, fillet, floor),
+            Some(Node::Boolean { op, inputs }) => looped_run(*op, document, graph, inputs, floor).into_iter().collect(),
+            Some(Node::Blend { op, inputs, fillet }) => blend_runs(*op, document, graph, inputs, fillet, floor),
             _ => Vec::new(),
         };
         for run in runs {
@@ -8664,6 +8715,7 @@ fn primitive_run_members(graph: &Graph, order: &[NodeId], floor: usize) -> HashS
 /// ribs in one union loop the blades or the ribs and not both.
 fn looped_run(
     op: BooleanOp,
+    document: &fieldform_scene::Document,
     graph: &Graph,
     inputs: &[Operand],
     floor: usize,
@@ -8680,7 +8732,7 @@ fn looped_run(
     };
     // The longest, and the earlier of two as long.
     let mut best: Option<OperandRun> = None;
-    for run in run_among(graph, inputs, start, floor, true) {
+    for run in run_among(document, graph, inputs, start, floor, true) {
         if best.as_ref().is_none_or(|b| run.len() > b.len()) {
             best = Some(run);
         }
@@ -8755,6 +8807,7 @@ fn looped_run(
 /// for ruling far members out.
 fn blend_runs(
     op: BooleanOp,
+    document: &fieldform_scene::Document,
     graph: &Graph,
     inputs: &[Operand],
     fillet: &fieldform_scene::Fillet,
@@ -8767,7 +8820,7 @@ fn blend_runs(
     {
         return Vec::new();
     }
-    run_among(graph, inputs, 0, floor, false)
+    run_among(document, graph, inputs, 0, floor, false)
 }
 
 /// A blend's runs that both passes walk, each with where its bindings start: the ones whose
@@ -8776,13 +8829,14 @@ fn blend_runs(
 /// slots.
 fn walked_blend_runs(
     curves: &[CurveUse],
+    document: &fieldform_scene::Document,
     graph: &Graph,
     op: BooleanOp,
     inputs: &[Operand],
     fillet: &fieldform_scene::Fillet,
     floor: usize,
 ) -> Vec<(OperandRun, usize)> {
-    blend_runs(op, graph, inputs, fillet, floor)
+    blend_runs(op, document, graph, inputs, fillet, floor)
         .into_iter()
         .filter_map(|run| {
             let first = run_first_curve(curves, Some(&run))?;
@@ -8795,6 +8849,7 @@ fn walked_blend_runs(
 /// `looped_run`'s search and `blend_runs`', which differ in where a run may begin, in whether an
 /// extrude may be one (`extrudes`), and in how many of the stretches they take.
 fn run_among(
+    document: &fieldform_scene::Document,
     graph: &Graph,
     inputs: &[Operand],
     start: usize,
@@ -8851,6 +8906,11 @@ fn run_among(
         // **A rimmed extrude compiles to the `_rim_` call**, which the loop body has no slot
         // for, so it ends a run the way a pipe beside an extrude does.
         if !rims.is_plainly_hard() {
+            return None;
+        }
+        // **And one read against the edges its walls make is its own call too**: whether it
+        // is so read is written into the call, and a loop's body is one text for every member.
+        if graph.node(id).is_some_and(|node| reads_thin(document, node)) {
             return None;
         }
         Some(id)

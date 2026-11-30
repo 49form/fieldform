@@ -18,6 +18,7 @@ mod image_export;
 mod image_block;
 mod comb_block;
 mod read_block;
+mod light_block;
 mod memory;
 mod menu_hover;
 mod preview;
@@ -137,10 +138,12 @@ use nalgebra::{Matrix4, Point3, Rotation3, Similarity3, Unit, UnitQuaternion, Ve
 use render::{CageDrawCallback, CageRenderResources};
 use traced::TracedView;
 use camera::OrbitCamera;
-use view_cube::{show_view_cube, view_cube_controls_rect, view_cube_faces, CubeRegion, SNAP_SECONDS};
+use view_cube::{
+    show_view_cube, view_cube_cover, view_cube_faces, CubeCover, CubeRegion, SNAP_SECONDS,
+};
 #[cfg(test)]
 use view_cube::{
-    view_cube_cells, view_cube_grid_rect, view_cube_home_rect, view_cube_projection_rect,
+    view_cube_controls_rect, view_cube_grid_rect, view_cube_home_rect, view_cube_projection_rect,
     view_cube_rect, VIEWCUBE_MIN_VIEWPORT,
 };
 use overlay_draw::{
@@ -646,6 +649,7 @@ struct App {
     comb_runs: comb_block::CombRuns,
     /// Everything about editing the surface reads, none of it saved (`read_block`).
     read_runs: read_block::ReadRuns,
+    light_gesture: light_block::LightGesture,
     /// The Expression blocks' running state, none of it saved.
     written: WrittenState,
     /// Where the cursor is over the viewport this frame, with the aspect and rect a pick

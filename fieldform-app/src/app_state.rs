@@ -242,6 +242,13 @@ pub(crate) struct Presses {
     /// Answered at the press and remembered, because by the time egui calls it a drag the
     /// pointer has moved and where the gesture started can no longer be asked.
     pub(crate) selection: bool,
+    /// What the press landed on, of the view cube's: its body, one of its buttons, or neither.
+    ///
+    /// Kept until the cube has read the release, so the click that a press turned out to be
+    /// still knows which region it began on. The pointer is not asked again: by the time egui
+    /// calls a press a drag, the pointer has moved off whatever it began on, and a drag begun in
+    /// the open that crosses the cube's corner is not a press on the cube.
+    pub(crate) cube: CubeCover,
 }
 
 /// Points on a surface: what each one's last solve said, and one being edited or slid.
@@ -386,6 +393,10 @@ pub(crate) struct NotebookState {
     /// Presentation state in the sense `notebook.ref_edit` is: it lives for part of one frame and nothing
     /// in the document depends on it.
     pub(crate) completing_a_move: Option<(NodeId, NodeId)>,
+    /// A block dropped onto a variable that already holds something, waiting on the question the
+    /// notebook spec §6.5 says that drop asks: (the variable, the block). Nothing is changed until
+    /// it is answered, and either answer clears it.
+    pub(crate) asked_to_replace: Option<(NodeId, NodeId)>,
     /// A parameter whose name field should take the keyboard on the next frame.
     ///
     /// **Set where a variable is *made* from a field, not where one is edited.** Naming a

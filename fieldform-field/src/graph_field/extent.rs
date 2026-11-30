@@ -411,6 +411,8 @@ fn extent_of(
         // A zero-radius source. Its surface is the single point it sits at, and it encloses no
         // volume at all — so it draws nothing as a body, and bounds tightly as an operand.
         Node::Point { at: p } => Extent::at(at(p)),
+        // An empty variable holds nothing, and reaches nowhere.
+        Node::Empty => Extent::Empty,
         // The profile's own reach, carried into place by the frame. Taken from the curve's
         // points rather than its control polygon, which is what the solid is actually built
         // from — a control point can sit well outside the curve it shapes.

@@ -84,12 +84,20 @@ pub struct MeshField {
     /// the crease shades with its own normal right up to the crease, where a per-vertex normal
     /// would blend the two across a whole row of triangles. Empty on an uncreased cage.
     crease_corners: HashMap<u32, [Vector3<f64>; 3]>,
+    /// The edges whose two triangles carry different normals at both ends: the creases, as
+    /// tessellated. A point whose nearest place is on one reads the two sides' bisector; one
+    /// on any other edge of a triangle with normals of its own reads that triangle's.
+    crease_keys: std::collections::HashSet<(u32, u32)>,
     face_normals: Vec<Vector3<f64>>,
     /// Angle-weighted vertex pseudonormals (Bærentzen & Aanæs). The angle weighting is
     /// what makes the inside/outside test correct rather than merely usually-right.
     vertex_pseudonormals: Vec<Vector3<f64>>,
     /// Sum of the two adjacent faces' normals, keyed by the edge's ordered endpoints.
     edge_pseudonormals: HashMap<(u32, u32), Vector3<f64>>,
+    /// Whether each vertex ends an edge whose faces fold by more than [`CREASE_ANGLE_DEG`]:
+    /// what a bake asks to know that a closest point on a vertex is on a crease. See
+    /// [`MeshField::closest_and_crease`].
+    crease_vertices: Vec<bool>,
     /// Spatial index over `triangles`, so a query does not scan all of them.
     bvh: Bvh,
 }
@@ -172,6 +180,7 @@ impl MeshField {
             weld_coincident(&shared.positions, &shared.normals, &shared.triangles, &shared.crease_corner_normals);
         let mut field = Self::from_triangles(shared.positions.clone(), shared.normals.clone(), triangles);
         field.crease_corners = crease_corners;
+        field.crease_keys = field.crease_sides();
         Ok(field)
     }
 
@@ -233,6 +242,7 @@ impl MeshField {
         let mut field = Self::from_triangles(positions, placeholder, triangles);
         field.shading_normals = field.vertex_pseudonormals.clone();
         field.corner_normals = field.crease_corner_normals();
+        field.crease_keys = field.crease_sides();
         Ok(field)
     }
 
@@ -391,6 +401,14 @@ impl MeshField {
             }
         }
 
+        let mut crease_vertices = vec![false; positions.len()];
+        for (&(a, b), sum) in &edge_pseudonormals {
+            if folds_as_crease(sum) {
+                crease_vertices[a as usize] = true;
+                crease_vertices[b as usize] = true;
+            }
+        }
+
         let bvh = Bvh::build(&positions, &triangles);
         Self {
             positions,
@@ -398,9 +416,11 @@ impl MeshField {
             shading_normals,
             corner_normals: Vec::new(),
             crease_corners: HashMap::new(),
+            crease_keys: std::collections::HashSet::new(),
             face_normals,
             vertex_pseudonormals,
             edge_pseudonormals,
+            crease_vertices,
             bvh,
         }
     }
@@ -416,9 +436,35 @@ impl MeshField {
     /// That is what makes a finer triangulation affordable, and a finer triangulation is what
     /// makes composed surfaces shade smoothly — see [`crate::bvh`] for the measurements.
     pub fn closest(&self, p: Point3<f64>) -> ClosestPoint {
+        self.closest_with_feature(p).0
+    }
+
+    /// [`Self::closest`], and whether the shading normal there is the wrong plane for a bake:
+    /// the closest point is an edge or a vertex that touches a crease -- an edge whose two faces
+    /// fold by more than [`CREASE_ANGLE_DEG`], the same threshold that splits the shading, so a
+    /// bake and the shading agree about what a crease is.
+    ///
+    /// **Touches, not only lies along.** A vertex on a crease shades with the bisector of its
+    /// two sides, and an edge's shading normal is interpolated from its ends, so an edge running
+    /// *off* the crease carries part of the bisector too. On the table leg's cap those edges
+    /// tilted their samples' planes across the crease and bevelled it by up to 0.45 of a cell
+    /// at a few places (`fieldform-gpu/examples/crease_bake_probe.rs`). A closest point on a
+    /// *face* is never one: a face beside a crease shades with its own side's corner normals.
+    pub fn closest_and_crease(&self, p: Point3<f64>) -> (ClosestPoint, bool) {
+        let (closest, feature) = self.closest_with_feature(p);
+        let on_crease = match feature {
+            Feature::Face(_) => false,
+            Feature::Edge(a, b) => self.crease_vertices[a as usize] || self.crease_vertices[b as usize],
+            Feature::Vertex(v) => self.crease_vertices[v as usize],
+        };
+        (closest, on_crease)
+    }
+
+    fn closest_with_feature(&self, p: Point3<f64>) -> (ClosestPoint, Feature) {
         let mut best_dist_sq = f64::INFINITY;
         let mut best_point = Point3::origin();
         let mut best_feature = Feature::Face(0);
+        let mut best_triangle = 0usize;
 
         self.bvh.nearest(p, |i| {
             let i = i as usize;
@@ -432,6 +478,7 @@ impl MeshField {
                 best_dist_sq = d_sq;
                 best_point = q;
                 best_feature = feature;
+                best_triangle = i;
             }
             d_sq
         });
@@ -444,11 +491,14 @@ impl MeshField {
             1.0
         };
 
-        ClosestPoint {
-            point: best_point,
-            signed_distance: sign * best_dist_sq.sqrt(),
-            normal: self.shading_normal(best_point, best_feature),
-        }
+        (
+            ClosestPoint {
+                point: best_point,
+                signed_distance: sign * best_dist_sq.sqrt(),
+                normal: self.shading_normal(best_point, best_feature, best_triangle),
+            },
+            best_feature,
+        )
     }
 
     /// The pseudonormal used for the inside/outside sign test — a flat-facet or
@@ -470,8 +520,22 @@ impl MeshField {
     /// `shading_normals` rather than from `face_normals`/the pseudonormals above — those
     /// exist only to get the *sign* right near edges and vertices, and using them for shading
     /// is exactly the flat-facet artifact `shading_normals` was built to avoid.
-    fn shading_normal(&self, point: Point3<f64>, feature: Feature) -> Vector3<f64> {
+    ///
+    /// **On an edge, the normals of the triangle it was found on, unless the edge is a crease.**
+    /// A vertex on a crease carries the bisector of its two sides, which is the right answer
+    /// on the crease and the wrong one anywhere off it: an edge running out from a crease
+    /// interpolated from the bisector at one end, and every point whose nearest place was on
+    /// such an edge shaded tilted toward the other side. Down the middle line of a table leg's
+    /// creased end, where the tessellation's edges run square off the rim, that was 28 degrees
+    /// a third of a metre from a rim whose side is flat. The triangle's own corners carry its
+    /// side's normal at the crease, as its face already reads.
+    fn shading_normal(&self, point: Point3<f64>, feature: Feature, triangle: usize) -> Vector3<f64> {
+        let own_corners =
+            self.corner_normals.get(triangle).or_else(|| self.crease_corners.get(&(triangle as u32))).is_some();
         match feature {
+            Feature::Edge(a, b) if own_corners && !self.crease_keys.contains(&edge_key(a, b)) => {
+                self.shading_normal(point, Feature::Face(triangle), triangle)
+            }
             Feature::Vertex(v) => self.shading_normals[v as usize],
             Feature::Edge(a, b) => {
                 let pa = self.positions[a as usize];
@@ -566,6 +630,48 @@ fn weld_coincident(
 
 fn edge_key(a: u32, b: u32) -> (u32, u32) {
     if a < b { (a, b) } else { (b, a) }
+}
+
+impl MeshField {
+    /// The edges whose two triangles carry different normals at both ends: the creases, as the
+    /// per-corner normals have them -- a cage's crease corners, or an import's corner normals.
+    /// An edge between two triangles with the same normals at its ends lies within one side.
+    fn crease_sides(&self) -> std::collections::HashSet<(u32, u32)> {
+        let corners: Vec<(u32, &[Vector3<f64>; 3])> = if self.corner_normals.is_empty() {
+            self.crease_corners.iter().map(|(t, c)| (*t, c)).collect()
+        } else {
+            self.corner_normals.iter().enumerate().map(|(t, c)| (t as u32, c)).collect()
+        };
+        // Each triangle's side of each of its edges: the normals it gives the lesser end and the
+        // greater.
+        let mut sides: HashMap<(u32, u32), Vec<(Vector3<f64>, Vector3<f64>)>> = HashMap::new();
+        for (t, corners) in corners {
+            let tri = self.triangles[t as usize];
+            for k in 0..3 {
+                let (i, j) = (tri[k], tri[(k + 1) % 3]);
+                let (ni, nj) = (corners[k], corners[(k + 1) % 3]);
+                sides.entry(edge_key(i, j)).or_default().push(if i < j { (ni, nj) } else { (nj, ni) });
+            }
+        }
+        let differ = |a: Vector3<f64>, b: Vector3<f64>| a.dot(&b) < 1.0 - 1e-9;
+        sides
+            .into_iter()
+            .filter_map(|(key, two)| match two.as_slice() {
+                [one, other] if differ(one.0, other.0) && differ(one.1, other.1) => Some(key),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// Whether an edge whose two face normals sum to `sum` folds by more than [`CREASE_ANGLE_DEG`].
+///
+/// Two unit normals an angle `θ` apart sum to a length of `2 cos(θ/2)`, so the edge
+/// pseudonormal already holds the fold and nothing new need be stored per edge. A degenerate
+/// face contributes a zero normal and makes its edges read as creases, which costs a bake one
+/// sample read as a plane through that edge and nothing else.
+fn folds_as_crease(sum: &Vector3<f64>) -> bool {
+    sum.norm() < 2.0 * (CREASE_ANGLE_DEG.to_radians() * 0.5).cos()
 }
 
 /// Barycentric weights of `p` with respect to triangle `abc`. Assumes `p` already lies in the
@@ -878,6 +984,46 @@ mod tests {
         (positions, triangles)
     }
 
+    /// What a bake is told about a box: beyond an edge its closest point is on a crease and the
+    /// direction it stores is the one *from the edge*, which a plane through the edge needs; over
+    /// the middle of a face it is not, and it stores the face's own normal.
+    #[test]
+    fn a_box_edge_is_a_crease_and_the_bake_is_given_the_direction_from_it() {
+        let (positions, triangles) = box_mesh(5.0);
+        let mesh = MeshField::from_mesh(positions, triangles).expect("a closed box");
+
+        let beyond_edge = Point3::new(7.0, 0.5, 6.0);
+        let (closest, on_crease) = mesh.closest_and_crease(beyond_edge);
+        assert!(on_crease, "the +X/+Z edge folds by 90°");
+        assert_relative_eq!(closest.point, Point3::new(5.0, 0.5, 5.0), epsilon = 1e-9);
+        let (value, normal, crease) = mesh.bake_sample(beyond_edge);
+        assert!(crease);
+        assert_relative_eq!(value, 5f64.sqrt(), epsilon = 1e-9);
+        assert_relative_eq!(normal.expect("a normal"), Vector3::new(2.0, 0.0, 1.0).normalize(), epsilon = 1e-9);
+
+        let over_face = Point3::new(1.0, -1.5, 8.0);
+        let (_, on_crease) = mesh.closest_and_crease(over_face);
+        assert!(!on_crease, "the middle of a face is no crease");
+        let (_, normal, crease) = mesh.bake_sample(over_face);
+        assert!(!crease);
+        assert_relative_eq!(normal.expect("a normal"), Vector3::z(), epsilon = 1e-9);
+    }
+
+    /// A smooth cage tells a bake about no crease anywhere, so its bake is what it always was.
+    #[test]
+    fn an_uncreased_cage_reports_no_crease_to_a_bake() {
+        let cage = Cage::cube_of(100.0);
+        let field = MeshField::from_cage(&cage, 4).expect("a cube subdivides");
+        for i in 0..400 {
+            let a = i as f64 * 2.399_963_23;
+            let dir = Vector3::new(a.cos(), a.sin(), (i as f64 * 0.37).sin()).normalize();
+            for reach in [10.0, 40.0, 70.0] {
+                let (_, _, crease) = field.bake_sample(Point3::origin() + dir * reach);
+                assert!(!crease, "a smooth limit surface has no fold of 30° anywhere");
+            }
+        }
+    }
+
     /// The test that says the whole thing works: a mesh of a cube has to agree with the cube.
     ///
     /// It checks the sign and the distance together against a field whose answer is known
@@ -1058,6 +1204,38 @@ mod tests {
         };
         assert!(far_flips(&unwelded) > 0, "the control: unwelded, the creased rim reads inside far off its corners");
         assert_eq!(far_flips(&fc), 0, "welded, no sign far from both surfaces differs from the smooth cage's");
+    }
+
+    /// **Beside a crease the field shades with that side's normal on every feature, not only on
+    /// faces.** Down the middle of the table leg's creased end the tessellation's edges run
+    /// square off the rim, so a point there finds its nearest place on an edge whose rim end is
+    /// a crease vertex, carrying the bisector of the two sides. Interpolated from it, the flat
+    /// side beside the rim read 28 degrees off a third of a metre out; read from the triangle's
+    /// own corners, it reads the side's normal all the way to the rim.
+    #[test]
+    fn beside_a_crease_every_feature_shades_with_its_own_sides_normal() {
+        let (_, creased, _) = creased_table_leg();
+        let field = MeshField::from_cage(&creased, 4).unwrap();
+        // The side's surface `s` along from the rim at `y`, found straight down from above.
+        let side_at = |y: f64, s: f64| {
+            let x = -100_000.0 + s;
+            let (mut out, mut inn) = (5_000.0, -5_000.0);
+            for _ in 0..60 {
+                let mid = 0.5 * (out + inn);
+                if field.distance(Point3::new(x, y, mid)) <= 0.0 { inn = mid } else { out = mid }
+            }
+            Point3::new(x, y, inn)
+        };
+        let mut worst: f64 = 0.0;
+        for k in 1..=30 {
+            let s = 50.0 * k as f64;
+            // The side's own normal on the middle line: the mean of two read inside triangles
+            // either side of it, where the side turns alike each way.
+            let side = (field.closest(side_at(9_850.0, s)).normal + field.closest(side_at(10_150.0, s)).normal).normalize();
+            let n = field.closest(side_at(10_000.0, s)).normal;
+            worst = worst.max(n.dot(&side).clamp(-1.0, 1.0).acos().to_degrees());
+        }
+        assert!(worst < 0.5, "the side beside the rim reads up to {worst} degrees off its own normal");
     }
 
     /// The weld leaves the field's mesh closed -- every edge two triangles -- and takes the

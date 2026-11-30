@@ -647,7 +647,7 @@ pub fn keys_of(node: &Node, n: &Names) -> Result<Written, String> {
             keys.push(("curve", n.curve_slot(curve)?));
             keys.push(("radius", value(radius, n)?));
         }
-        Node::Mesh(_) | Node::Unknown(_) => unreachable!("verb_of has no verb for these"),
+        Node::Mesh(_) | Node::Unknown(_) | Node::Empty => unreachable!("verb_of has no verb for these"),
     }
     Ok(Written { verb, keys, after })
 }

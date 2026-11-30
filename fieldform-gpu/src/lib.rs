@@ -49,12 +49,12 @@ pub use environment::{
 pub use render::{field_band_step, FIELD_PLANE, 
     BuildCost,
     bake_resolution_limit, compiled_source, required_limits, timing_features, Camera, Hit,
-    ImageTile, Occlusion, PipelineShelf, ReflectedLobe, Reflections, RenderError, Renderer, RendererBytes,
+    ImageTile, Occlusion, PipelineShelf, ReflectedLobe, Reflections, RenderError, Renderer, RendererBytes, ShadowCatcher,
     Sections, SkipGridReading,
     TileMaskReading, MAX_SECTIONS,
 };
 pub use shading::{
-    halton_jitter, DisplayImage, DisplayImageF32, BodyPaint, CurvatureColour, Draft, Highlights, Isophotes, Light, Look, Paint,
+    halton_jitter, DisplayImage, DisplayImageF32, BodyPaint, CurvatureColour, Draft, Highlights, Isophotes, Light, Look, Paint, PointLight, Rig, RigPlane, StudioLamp,
     PresentFormat,
     ShadingResources, SubmissionCost, SubmissionTicket,
 };

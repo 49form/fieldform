@@ -12,27 +12,27 @@
 //! of reach 36.5 mm to a fuselage ends. An aerofoil 250 mm in chord, extruded 460 mm along a line
 //! swept 45 degrees and drafted one degree inward. The step is in the field and is the draft's:
 //!
-//! | span | fuselage off the wing's edge | part's edge aft of the wing's, drafted | undrafted |
-//! |---|---|---|---|
-//! | 72 mm | 5 mm | 15.6 mm | 12.8 mm |
-//! | 80 | 13 | 8.5 | 4.3 |
-//! | 84 | 18 | 7.9 | 2.3 |
-//! | 88 | 22 | 6.5 | 1.0 |
-//! | 92 | 26 | 4.2 | 0.3 |
-//! | 96 | 30 | 0.6 | 0.05 |
-//! | 100 | 35 | 0.02 | 0.00 |
+//! | span | fuselage off the wing's edge | part's edge aft of the wing's, drafted | undrafted | drafted, read against its walls' edge |
+//! |---|---|---|---|---|
+//! | 72 mm | 5 mm | 15.6 mm | 12.8 mm | 13.4 mm |
+//! | 80 | 13 | 8.5 | 4.3 | 4.18 |
+//! | 84 | 18 | 7.9 | 2.3 | 3.10 |
+//! | 88 | 22 | 6.5 | 1.0 | 1.12 |
+//! | 92 | 26 | 4.2 | 0.3 | 1.31 |
+//! | 96 | 30 | 0.6 | 0.05 | 0.20 |
+//! | 100 | 35 | 0.02 | 0.00 | 0.02 |
 //!
 //! Undrafted the fillet's last sliver fades out. Drafted it holds 4 to 8 mm of ledge out to 26 mm
 //! from the fuselage and is gone 4 mm of span later. The cause is the second table, what the
 //! wing's own field reads at points straight behind its edge:
 //!
-//! | behind the edge by | drafted, span 100 | drafted, span 200 | undrafted |
-//! |---|---|---|---|
-//! | 1 mm | 0.098 mm | 0.074 mm | 0.701 mm |
-//! | 5 | 0.50 | 0.37 | 3.51 |
-//! | 10 | 1.02 | 0.76 | 7.0 |
-//! | 20 | 7.74 | 1.58 | 14.03 |
-//! | 80 | 49.3 | 35.5 | 56.1 |
+//! | behind the edge by | drafted, span 100 | drafted, span 200 | undrafted | read against the walls' edge, 100 / 200 |
+//! |---|---|---|---|---|
+//! | 1 mm | 0.098 mm | 0.074 mm | 0.701 mm | 0.126 / 0.236 mm |
+//! | 5 | 0.50 | 0.37 | 3.51 | 3.11 / 3.17 |
+//! | 10 | 1.02 | 0.76 | 7.0 | 6.98 / 7.24 |
+//! | 20 | 7.74 | 1.58 | 14.03 | 13.2 / 14.9 |
+//! | 80 | 49.3 | 35.5 | 56.1 | 49.3 / 36.6 |
 //!
 //! The undrafted reading is the distance to the edge, the sine of the sweep a millimetre. The
 //! drafted one is a seventh to a tenth of it for as far back as the undrafted section's tail
@@ -40,6 +40,14 @@
 //! inset, and behind a tail the inset has eaten that is the distance to the planes of the two
 //! faces, which meet at a thin angle, not to the edge they meet in. A blend mixes by the reading,
 //! so where the wing reads a tenth of the distance the fillet reaches ten times as far.
+//!
+//! **The last column of each is the drafted wing read against the edge its two walls make**
+//! (`ThinGrid` in `fieldform-field`), the same day. The ledge is the undrafted wing's to within a
+//! millimetre from 80 mm of span out, and gone by the same place. The first millimetres behind
+//! the edge still read short, an eighth of the distance at 1 mm: a pair counts only as far as the
+//! nodes about a point name it, and where that was looked at, at span 300, three of the four
+//! nodes about such a point named none. That is the millimetre of ledge left at 92 mm, where the
+//! undrafted wing has a third of one.
 
 use fieldform_field::{GraphField, ScalarField};
 use fieldform_scene::{Document, Graph, Node, NodeId, ParamRef};

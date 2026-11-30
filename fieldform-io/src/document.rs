@@ -178,6 +178,16 @@ pub(crate) const COMBS_PATH: &str = "history/combs.json";
 /// that change none of it; left out when there are none.
 pub(crate) const READS_PATH: &str = "history/reads.json";
 
+/// The light-and-shadow block (3.39): the document's own lights and the plane their shadows fall
+/// on. Its own entry, so an older build lights the part with the view's lights as it always did
+/// and carries the entry through. Absent while there is no block.
+pub(crate) const LIGHTING_PATH: &str = "history/lighting.json";
+
+/// The notebook's sections (backlog item 112, phase B): which heading each top-level row is drawn
+/// under. Presentation only, in an entry of its own so an older build carries it through, and left
+/// out while the notebook is the one section every document starts with.
+pub(crate) const NOTEBOOK_PATH: &str = "history/notebook.json";
+
 /// Directory prefix holding one entry per cage.
 pub(crate) const CAGES_PREFIX: &str = "cages/";
 
@@ -436,10 +446,21 @@ pub fn update_archive(archive: &mut Archive, document: &Document) -> Result<(), 
     } else {
         archive.put_json(COMBS_PATH, &document.combs)?;
     }
+    match &document.lighting {
+        None => {
+            archive.remove(LIGHTING_PATH);
+        }
+        Some(rig) => archive.put_json(LIGHTING_PATH, rig)?,
+    }
     if document.reads.is_empty() {
         archive.remove(READS_PATH);
     } else {
         archive.put_json(READS_PATH, &document.reads)?;
+    }
+    if document.notebook.is_default() {
+        archive.remove(NOTEBOOK_PATH);
+    } else {
+        archive.put_json(NOTEBOOK_PATH, &document.notebook)?;
     }
     if document.curves_created.is_empty() {
         archive.remove(CURVES_CREATED_PATH);
@@ -696,6 +717,9 @@ pub fn from_archive(archive: &Archive) -> Result<Document, FormatError> {
     let reads = archive
         .get_json::<Vec<fieldform_scene::SurfaceRead>>(READS_PATH)?
         .unwrap_or_default();
+    // Absent in every document written before 3.39, which reads as the view's own lights.
+    let lighting = archive.get_json::<fieldform_scene::LightRig>(LIGHTING_PATH)?;
+    let notebook = archive.get_json::<fieldform_scene::Notebook>(NOTEBOOK_PATH)?.unwrap_or_default();
 
     let curves_created = archive
         .get_json::<std::collections::BTreeMap<CurveId, u64>>(CURVES_CREATED_PATH)?
@@ -783,6 +807,8 @@ pub fn from_archive(archive: &Archive) -> Result<Document, FormatError> {
         sections,
         combs,
         reads,
+        lighting,
+        notebook,
         meshes,
         curves: json.curves.into_iter().collect(),
         parameters: parameters_from_json(json.parameters)?,
@@ -1510,6 +1536,47 @@ mod tests {
         plain.graph_layout = Default::default();
         let archive = to_archive(&plain).unwrap();
         assert!(archive.get(GRAPH_LAYOUT_PATH).is_none(), "nothing written when nothing was done");
+    }
+
+    /// **The notebook's sections survive a save, and a notebook nobody sectioned writes no entry**
+    /// (backlog item 112, phase B). Its own entry, so an older build carries it through; absent, every
+    /// row is in the one section a document starts with, which is how a file written before sections
+    /// existed reads.
+    #[test]
+    fn a_light_and_shadow_block_survives_a_save_and_none_writes_no_entry() {
+        let mut doc = populated();
+        assert!(round_trip(&doc).lighting.is_none());
+        assert!(to_archive(&doc).unwrap().get(LIGHTING_PATH).is_none(), "nothing written when there is no block");
+        let mut rig = fieldform_scene::LightRig::studio();
+        rig.lights.push(fieldform_scene::LightRig::point(fieldform_scene::Place::at(0.0, 0.0, 200.0), 800.0));
+        doc.lighting = Some(rig);
+        assert_eq!(round_trip(&doc).lighting, doc.lighting);
+    }
+
+    #[test]
+    fn the_notebooks_sections_survive_a_save_and_none_write_no_entry() {
+        let mut doc = populated();
+        assert!(round_trip(&doc).notebook.is_default());
+        assert!(to_archive(&doc).unwrap().get(NOTEBOOK_PATH).is_none(), "nothing written when nothing was done");
+        let id = doc.parts.values().flat_map(|p| p.graph.nodes().map(|(id, _)| id)).next().expect("a node");
+        let home = doc.notebook.shown()[0].id;
+        let wheels = doc.notebook.add(Some(home), "Wheels").unwrap();
+        doc.notebook.assign(fieldform_scene::SectionRow::Node(id), wheels).unwrap();
+        doc.notebook.set_collapsed(wheels, true).unwrap();
+        // The model's inputs and output ride in the same entry (phase D).
+        doc.notebook.add_input(fieldform_scene::SectionRow::Node(id), "2 to 10 mm");
+        doc.notebook.output = Some(fieldform_scene::SectionRow::Node(id));
+        // And an emptied variable with the type it was declared (phase C): the node is written as
+        // `empty` and the type rides in the notebook, so it comes back still taking a sphere.
+        let part = *doc.parts.keys().next().expect("a part");
+        let held = doc.parts[&part].graph.nodes().map(|(n, _)| n).last().expect("a node");
+        *doc.parts.get_mut(&part).unwrap().graph.node_mut(held).unwrap() = fieldform_scene::Node::Empty;
+        doc.notebook.declare(held, "sphere");
+        let back = round_trip(&doc);
+        assert_eq!(back.notebook, doc.notebook);
+        assert!(matches!(back.parts[&part].graph.node(held), Some(fieldform_scene::Node::Empty)));
+        assert_eq!(back.notebook.declared_kind(held), Some("sphere"));
+        assert_eq!(back.notebook.section_of(fieldform_scene::SectionRow::Node(id)), wheels);
     }
 
     /// An arrangement survives a save for the same reason a creation time does: where a person

@@ -203,6 +203,7 @@ impl App {
             section_field: self.section_field(),
             environment: self.view.environment,
             paints,
+            lights: self.view_lights(),
             max_pixels: self.view.quality.still_pixels(),
             interactive_pixels: self.view.quality.drag_pixels(),
             still_frames: self.view.quality.still_frames(),

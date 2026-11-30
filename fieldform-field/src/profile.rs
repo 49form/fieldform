@@ -28,6 +28,7 @@
 
 use nalgebra::{Point2, Point3, Vector2, Vector3};
 
+use crate::thin_walls::Carried;
 use crate::{Normalization, ScalarField};
 
 /// A closed polyline in a plane, as a signed distance.
@@ -59,6 +60,40 @@ pub struct Profile {
     /// [`crate::outline_index`]. Shared, because a profile is copied and its boundary is not
     /// changed.
     index: Option<std::sync::Arc<crate::outline_index::OutlineIndex>>,
+    /// The pairs of walls an inward draft closes on, where this section is an extrude's and its
+    /// draft moves its walls in ([`crate::thin_walls`]). `None` for every other.
+    thin: Option<std::sync::Arc<crate::thin_walls::ThinGrid>>,
+    /// Each vertex where the outline turns gently, with the radius it turns at there, sorted
+    /// along `x`: what [`Profile::tightest_turn_within`] answers a mesher from. Shared for the
+    /// reason the index is.
+    turns: std::sync::Arc<Vec<(Point2<f64>, f64)>>,
+}
+
+/// The sharpest turn at one vertex that is still read as part of a curve rather than a corner,
+/// in radians. A curve flattened to a chord turns a few degrees a segment; a corner where two
+/// curves meet turns at once, and its radius would be its shorter edge over the angle -- a
+/// tessellation step, which would divide every cell beside every corner down to the floor.
+const GENTLE_TURN: f64 = 25.0 * std::f64::consts::PI / 180.0;
+
+/// The radius the outline turns at, vertex by vertex, where it turns gently: half the two edges'
+/// length over the angle between them, which is the radius for a circle flattened evenly and
+/// near it for one flattened unevenly. Sorted along `x` for a box to search.
+fn turns_of(points: &[Point2<f64>]) -> Vec<(Point2<f64>, f64)> {
+    let n = points.len();
+    let mut turns: Vec<(Point2<f64>, f64)> = (0..n)
+        .filter_map(|i| {
+            let (a, b, c) = (points[(i + n - 1) % n], points[i], points[(i + 1) % n]);
+            let (u, v) = (b - a, c - b);
+            let (lu, lv) = (u.norm(), v.norm());
+            if lu <= 0.0 || lv <= 0.0 {
+                return None;
+            }
+            let angle = (u.dot(&v) / (lu * lv)).clamp(-1.0, 1.0).acos();
+            (angle > 1e-9 && angle <= GENTLE_TURN).then(|| (b, 0.5 * (lu + lv) / angle))
+        })
+        .collect();
+    turns.sort_by(|p, q| p.0.x.total_cmp(&q.0.x));
+    turns
 }
 
 /// How close two curve ends must be to count as meeting, in millimetres.
@@ -1368,7 +1403,28 @@ impl Profile {
         let miters = miters_of(&kept);
         let index = (kept.len() >= crate::outline_index::WORTH_INDEXING)
             .then(|| std::sync::Arc::new(crate::outline_index::OutlineIndex::of(&kept)));
-        Ok(Self { points: kept, miters, baked: None, index })
+        let turns = std::sync::Arc::new(turns_of(&kept));
+        Ok(Self { points: kept, miters, baked: None, index, turns, thin: None })
+    }
+
+    /// The tightest radius the outline turns at among its vertices inside the box `lo`-`hi`, or
+    /// `None` where none turns gently there (backlog item 151).
+    ///
+    /// **What lets an extrude or a revolve say how small its own round details are**, which a
+    /// mesher needs where a detail can fall between every pair of its cells' edges: a circle of
+    /// 2 mm extruded through a plate meshed in cells of 5, or a groove turned into a shaft. A
+    /// cylinder said so from its radius; an extrude of the same circle said nothing and was lost.
+    /// Read from vertices rather than from segments, since a round thing is flattened into many
+    /// of them and a box its surface passes through holds some; a corner is not a round thing
+    /// and is left out ([`GENTLE_TURN`]).
+    pub(crate) fn tightest_turn_within(&self, lo: Point2<f64>, hi: Point2<f64>) -> Option<f64> {
+        let first = self.turns.partition_point(|(p, _)| p.x < lo.x);
+        self.turns[first..]
+            .iter()
+            .take_while(|(p, _)| p.x <= hi.x)
+            .filter(|(p, _)| p.y >= lo.y && p.y <= hi.y)
+            .map(|(_, r)| *r)
+            .reduce(f64::min)
     }
 
     /// Where each corner goes per millimetre a draft offsets the section, when the draft
@@ -1403,6 +1459,30 @@ impl Profile {
             self.points.len(),
             q,
         )
+    }
+
+    /// This section, read against the edges its own walls make where an inward draft of
+    /// tangent `slope`, `deepest` at most, has eaten what lay between two of them: see
+    /// [`crate::thin_walls`]. Nought, and a section no two walls close on, leave it reading as
+    /// it did.
+    pub fn thinned(mut self, deepest: f64, slope: f64) -> Self {
+        self.thin = crate::thin_walls::ThinGrid::build(&self.points, deepest, slope).map(std::sync::Arc::new);
+        self.carry_thin()
+    }
+
+    /// The pairs of walls an inward draft closes on, where [`Self::thinned`] found any.
+    pub fn thin(&self) -> Option<&crate::thin_walls::ThinGrid> {
+        self.thin.as_deref()
+    }
+
+    /// The bake told of the pairs, so that whoever hands the bake to a shader hands them too.
+    /// A bake out of a cache was another section's with these points, and may be carrying
+    /// pairs found for another draft.
+    fn carry_thin(mut self) -> Self {
+        if let Some(bake) = &mut self.baked {
+            bake.set_thin(self.thin.clone());
+        }
+        self
     }
 
     /// Builds one from a curve's tessellated points, read in a frame.
@@ -1622,7 +1702,7 @@ impl Profile {
     /// — see [`bake_cells`] — and a caller that asks for nothing keeps the exact boundary.
     pub fn baked(mut self, cells: usize, reads: (f64, f64)) -> Self {
         self.baked = Some(Box::new(crate::BakedProfile::new(&self, cells, reads)));
-        self
+        self.carry_thin()
     }
 
     /// [`Self::baked`], for a grid read further off the outline than a ray can land: a bake made
@@ -1631,7 +1711,7 @@ impl Profile {
     /// [`crate::BakedProfile::landing`].
     pub fn baked_landing(mut self, cells: usize, reads: (f64, f64), lands: (f64, f64)) -> Self {
         self.baked = Some(Box::new(crate::BakedProfile::landing(&self, cells, reads, lands)));
-        self
+        self.carry_thin()
     }
 
     /// Whether this profile answers from a grid.
@@ -1669,12 +1749,25 @@ impl Profile {
     /// bake taken under an equal key is *this* profile's bake, not a near one.
     pub(crate) fn with_bake(mut self, bake: crate::BakedProfile) -> Self {
         self.baked = Some(Box::new(bake));
-        self
+        self.carry_thin()
     }
 
     /// The grid, for a caller that has to hand it to a shader.
     pub fn bake(&self) -> Option<&crate::BakedProfile> {
         self.baked.as_deref()
+    }
+
+    /// What a shader is handed for this section beside its points: the grid, carrying the pairs
+    /// of walls an inward draft closes on ([`Self::thinned`]), or where there is no grid and
+    /// there are pairs, the pairs alone -- the field reads them either way, so a section too
+    /// fine to bake that left them behind would be read short by the shader and not by the
+    /// field. `None` for a section with neither.
+    pub fn shader_bake(&self) -> Option<crate::BakedProfile> {
+        match (&self.baked, &self.thin) {
+            (Some(bake), _) => Some((**bake).clone()),
+            (None, Some(thin)) => Some(crate::BakedProfile::pairs_only(thin.clone())),
+            (None, None) => None,
+        }
     }
 
     /// The distance to the boundary, as walking every segment of it gives it.
@@ -1693,6 +1786,98 @@ impl Profile {
             Some(index) => index.walk(&self.points, q),
             None => walk_points(self.points.iter().copied(), self.points.len(), q),
         }
+    }
+}
+
+/// What the inset gains for each millimetre `along` the sweep from the start: the negative of
+/// how [`grown_and_slab`]'s offset changes, arm for arm. **Nought where two walls' planes on
+/// this side would not hold the other side**, which is what stops the edge being read there.
+///
+/// The edge two drafted walls meet in bounds the solid because the solid lies inside both
+/// planes. One side from its start does, being all on the side the planes were drafted for.
+/// Half each way does: the planes carried back past the start open outward, and the other half
+/// closes inward. Two sides with drafts of their own do only where the other side's walls do
+/// not move out at all: a second side drafted outward by more than the first is drafted inward
+/// stands outside the planes carried back, and the edge read from the first claimed 0.89 mm
+/// more room than there was; and one drafted outward by less is a section grown, which a wall's
+/// bulge was not measured for.
+fn inset_slope(along: f64, height: f64, tangent: f64, depth: Depth) -> f64 {
+    match depth {
+        Depth::One => -height.signum() * tangent,
+        Depth::Symmetric => -along.signum() * tangent,
+        Depth::Two { draft_tangent: other, .. } => {
+            let forward = if height < 0.0 { -1.0 } else { 1.0 };
+            // How fast each side's walls move out, going away from the start.
+            let (here, there) = if along * forward >= 0.0 { (tangent, other) } else { (other, tangent) };
+            if there > 0.0 || !(here < 0.0) {
+                return 0.0;
+            }
+            if along * forward >= 0.0 { -forward * tangent } else { forward * other }
+        }
+    }
+}
+
+/// The furthest a draft moves a wall *in* anywhere on the solid, or nought where it moves none
+/// in: what [`crate::thin_walls::ThinGrid`] is built for.
+pub(crate) fn deepest_inset(height: f64, tangent: f64, depth: Depth) -> f64 {
+    let inward = |length: f64, tangent: f64| if tangent < 0.0 { (length * tangent).abs() } else { 0.0 };
+    match depth {
+        Depth::One => inward(height, tangent),
+        Depth::Symmetric => inward(height * 0.5, tangent),
+        Depth::Two { height: other, draft_tangent: other_tangent } => {
+            inward(height, tangent).max(inward(other, other_tangent))
+        }
+    }
+}
+
+/// The deepest inset an extrusion's section is read against its walls' edges for, and the
+/// tangent of the draft that makes it, or `None` where it is not read so: a draft that moves no
+/// wall in, or one that mitres its corners, whose walls meet in edges of their own and are
+/// walked. **One reading for the compile, for whoever lays the section out for the shader, and
+/// for the shader's own call**, which have to agree on whether the pairs are there.
+pub(crate) fn thin_inset(
+    height: f64,
+    tangent: f64,
+    depth: Depth,
+    corners: fieldform_scene::Corners,
+) -> Option<(f64, f64)> {
+    let deepest = deepest_inset(height, tangent, depth);
+    // The steeper of the drafts that move a wall in: the one two walls side by side close
+    // soonest under.
+    let slope = match depth {
+        Depth::Two { draft_tangent: other, .. } => (-tangent).max(-other),
+        _ => -tangent,
+    };
+    (matches!(corners, fieldform_scene::Corners::Round) && deepest > 0.0 && deepest.is_finite() && slope > 0.0)
+        .then_some((deepest, slope))
+}
+
+/// `plain`, a drafted extrusion's reading, raised toward the edge the draft has left where it
+/// has eaten the section between two walls ([`crate::thin_walls`]). Unchanged where the wall
+/// has not moved in, and for a section with no pairs.
+///
+/// **Wherever the point is, and not only outside the drafted wall as `plain` reads it.** A pair
+/// reads a reach above nought only where the point is outside both its walls' drafted planes,
+/// which the solid lies inside, so a positive reach is a point outside the solid whatever
+/// `plain` says; and inside the solid a pair reads nothing. Asked only outside, it left a bake's
+/// own error where the two disagree: a bake reads the ridge down a thin tail a margin deep and
+/// more, so its drafted wall ran on past the tip the draft had left, and a draft drawn from it
+/// put the tail's end 0.4 mm beyond the field's, on the tail's axis, where the pair said plainly
+/// that nothing was.
+fn thin_raised(
+    footprint: &crate::Footprint,
+    corners: fieldform_scene::Corners,
+    q: Point2<f64>,
+    grown: f64,
+    sweep: Carried,
+    plain: f64,
+) -> f64 {
+    if !(grown < 0.0) || sweep.slope == 0.0 || !matches!(corners, fieldform_scene::Corners::Round) {
+        return plain;
+    }
+    match footprint.thin() {
+        Some(grid) => grid.lift(q, -grown, sweep, plain),
+        None => plain,
     }
 }
 
@@ -1942,11 +2127,28 @@ impl ScalarField for SkewExtrusion {
         // surface.
         // The corner needs the two measurements square to each other, which a lean destroys and
         // a draft tilts — so it is taken only when there is neither.
+        // **Behind an edge the draft has eaten, toward the edge itself** (`thin_walls`): the
+        // two walls' planes as the lean carries them, so a distance in space already, and each
+        // reading below is raised toward it.
+        let raised = |plain: f64| {
+            thin_raised(
+                &self.footprint,
+                self.corners,
+                Point2::new(landed.x, landed.y),
+                grown,
+                Carried {
+                    slope: inset_slope(t - self.start, self.height, self.draft_tangent, self.depth),
+                    lean: Vector2::new(self.direction.x, self.direction.y) / self.direction.z,
+                    rise: 1.0 / self.direction.z,
+                },
+                plain,
+            )
+        };
         if !self.rims.is_hard() {
             // Through the blend's bound, which holds at any angle between the two readings, so
             // the lean's and the draft's divisor is all it needs -- see `Rim::join`.
             let toward = toward_end(t - self.start, self.height, self.depth);
-            return self.rims.join_ends(plane, slab, toward) / extrude_divisor(along, steepest);
+            return raised(self.rims.join_ends(plane, slab, toward) / extrude_divisor(along, steepest));
         }
         if along >= 1.0 - 1e-9 && steepest == 0.0 && plane > 0.0 && slab > 0.0 {
             return plane.hypot(slab);
@@ -1954,7 +2156,7 @@ impl ScalarField for SkewExtrusion {
         // Divided by what a lean and a draft together cost, which is more than each alone --
         // `extrude_divisor` says how much and why. With two sides the slope is the steeper
         // side's: the bound has to hold on both.
-        plane.max(slab) / extrude_divisor(along, steepest)
+        raised(plane.max(slab) / extrude_divisor(along, steepest))
     }
 
     fn normalization(&self) -> Normalization {
@@ -2201,7 +2403,20 @@ impl ScalarField for Extrusion {
         } else {
             plane.max(slab)
         };
-        combined * self.honesty()
+        // **Behind an edge the draft has eaten, toward the edge itself** (`thin_walls`): a
+        // distance in space already.
+        thin_raised(
+            &self.footprint,
+            self.corners,
+            Point2::new(p.x, p.y),
+            grown,
+            Carried {
+                slope: inset_slope(p.z - self.start, self.height, self.draft_tangent, self.depth),
+                lean: Vector2::zeros(),
+                rise: 1.0,
+            },
+            combined * self.honesty(),
+        )
     }
 
     fn normalization(&self) -> Normalization {
@@ -2220,6 +2435,22 @@ impl ScalarField for Extrusion {
         // constant does not change how fast a function moves. Unchanged by a draft either, since
         // the correction is exactly what puts the rate back to one.
         1.0
+    }
+
+    /// The tightest round detail of the section where the box reaches it (backlog item 151):
+    /// the section is the same at every height, so a box is asked across its plane alone.
+    /// Given up on under a draft, which moves every radius by the offset at its height, and for
+    /// a wall, whose two faces are its curve's offsets and not its curve.
+    fn detail_within(&self, lo: Point3<f64>, hi: Point3<f64>) -> Option<f64> {
+        let crate::Footprint::Closed(profile) = &self.footprint else { return None };
+        if steepest_tangent(self.draft_tangent, self.depth) != 0.0 {
+            return None;
+        }
+        let (least, most) = self.interval(lo, hi);
+        if least > 0.0 || most < 0.0 {
+            return None;
+        }
+        profile.tightest_turn_within(Point2::new(lo.x, lo.y), Point2::new(hi.x, hi.y))
     }
 }
 
@@ -2244,6 +2475,23 @@ impl ScalarField for Revolution {
 
     fn lipschitz(&self) -> f64 {
         1.0
+    }
+
+    /// The tightest round detail of the section where the box reaches it (backlog item 151): a
+    /// groove of radius `r` in the section is a ring of that radius about the axis, so the box
+    /// is asked of the section across the distances from the axis it spans and its heights.
+    fn detail_within(&self, lo: Point3<f64>, hi: Point3<f64>) -> Option<f64> {
+        let crate::Footprint::Closed(profile) = &self.footprint else { return None };
+        let (least, most) = self.interval(lo, hi);
+        if least > 0.0 || most < 0.0 {
+            return None;
+        }
+        // The nearest and furthest the box comes to the axis.
+        let near = |a: f64, b: f64| if a <= 0.0 && b >= 0.0 { 0.0 } else { a.abs().min(b.abs()) };
+        let far = |a: f64, b: f64| a.abs().max(b.abs());
+        let r_lo = near(lo.x, hi.x).hypot(near(lo.y, hi.y));
+        let r_hi = far(lo.x, hi.x).hypot(far(lo.y, hi.y));
+        profile.tightest_turn_within(Point2::new(r_lo, lo.z), Point2::new(r_hi, hi.z))
     }
 }
 
@@ -2409,6 +2657,69 @@ pub(crate) fn baked_normalization(profile: &Profile) -> Normalization {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A circle of `radius` about `at`, flattened into `sides` segments.
+    fn circle(at: Point2<f64>, radius: f64, sides: usize) -> Profile {
+        let step = std::f64::consts::TAU / sides as f64;
+        Profile::new((0..sides).map(|i| at + Vector2::new((i as f64 * step).cos(), (i as f64 * step).sin()) * radius).collect())
+            .expect("a circle is a profile")
+    }
+
+    /// **An outline says the radius it turns at, and a corner is not a radius** (backlog item
+    /// 151): a flattened circle reads its own radius wherever a box holds part of it, and a
+    /// square, which only has corners, reads nothing anywhere.
+    #[test]
+    fn an_outline_says_the_radius_it_turns_at_and_a_corner_is_not_one() {
+        let ring = circle(Point2::new(5.0, -3.0), 1.5, 64);
+        let r = ring.tightest_turn_within(Point2::new(6.0, -4.0), Point2::new(7.0, -2.0)).expect("part of the ring");
+        assert!((r - 1.5).abs() < 0.01, "{r}");
+        assert_eq!(ring.tightest_turn_within(Point2::new(20.0, 20.0), Point2::new(30.0, 30.0)), None, "nowhere near it");
+        assert_eq!(square(10.0).tightest_turn_within(Point2::new(-20.0, -20.0), Point2::new(20.0, 20.0)), None);
+    }
+
+    /// A plate 2 mm thick with an extruded circle taken out of it, saying the circle's detail as
+    /// a boolean does -- or not, for the control.
+    struct ExtrudedHole {
+        pin: Extrusion,
+        says: bool,
+    }
+    impl ScalarField for ExtrudedHole {
+        fn distance(&self, p: Point3<f64>) -> f64 {
+            (p.z.abs() - 1.0).max(-self.pin.distance(p))
+        }
+        fn detail_within(&self, lo: Point3<f64>, hi: Point3<f64>) -> Option<f64> {
+            if self.says { self.pin.detail_within(lo, hi) } else { None }
+        }
+    }
+
+    /// **A hole made by extruding a circle is found between every edge, as a cylinder's is**
+    /// (backlog item 151). The same plate and hole the mesher's own test lays, the hole an extrude
+    /// of a 64-sided circle rather than a field that declares its radius: told by the extrude, the
+    /// mesher divides round the hole until a grid line passes through it, and the silent control
+    /// misses it whole.
+    #[test]
+    fn a_hole_extruded_from_a_circle_is_found_between_every_edge() {
+        use crate::{mesh_field_adaptive, MeshTolerance};
+        let at = Point2::new(5.3, 9.7);
+        let pin = Extrusion {
+            rims: Default::default(),
+            footprint: circle(at, 1.5, 64).into(),
+            start: -5.0,
+            height: 10.0,
+            depth: Depth::One,
+            draft_tangent: 0.0,
+            corners: fieldform_scene::Corners::Round,
+        };
+        let tol = MeshTolerance { chord_mm: 0.05, angle_deg: 20.0, max_edge_mm: 0.0, min_cell_mm: 0.25 };
+        let bounds = (Point3::new(-32.0, -32.0, -32.0), Point3::new(32.0, 32.0, 32.0));
+        let on_the_wall = |says: bool| {
+            let field = ExtrudedHole { pin: pin.clone(), says };
+            let mesh = mesh_field_adaptive(&field, bounds, &tol);
+            mesh.positions.iter().filter(|p| p.z.abs() < 0.9 && (p.x - at.x).hypot(p.y - at.y) < 1.8).count()
+        };
+        assert!(on_the_wall(true) >= 8, "the extruded hole's wall has {} vertices", on_the_wall(true));
+        assert_eq!(on_the_wall(false), 0, "the control should miss the hole: the grid found it unasked");
+    }
 
     fn square(half: f64) -> Profile {
         Profile::new(vec![

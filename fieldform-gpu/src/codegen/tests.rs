@@ -454,6 +454,59 @@
         );
     }
 
+    /// **A driven amount's change enters the normal of what it drives.** A morph whose `t`
+    /// follows a ramp leans where `t` changes, by `(B − A)·∇t`, and an offset that varies with
+    /// height by `−∇d`; the shader's normal is analytic and used to leave both out, so a knob
+    /// morphed up a ramp shaded its flare as a wall. The ramp's slot in the normal pass is its
+    /// gradient, and both arms read it: `gpu_matches_cpu`'s driven morph and driven offset now
+    /// read 0.011 and 0.012 degrees from the field's own gradient, where they read 2.4 and 8.2.
+    #[test]
+    fn a_driven_amounts_change_enters_the_normal_of_what_it_drives() {
+        let lit = ParamRef::Literal;
+        let doc = fieldform_scene::Document::new();
+        let compiled = |morph: bool| {
+            let mut graph = Graph::empty();
+            let plane = graph.add(Node::Plane {
+                origin: fieldform_scene::Place::At([lit(0.0), lit(0.0), lit(0.0)]),
+                flipped: false,
+                turn: fieldform_scene::no_turn(),
+            });
+            let ramp = graph.add(Node::Ramp {
+                input: plane.into(),
+                in_min: lit(0.0),
+                in_max: lit(30.0),
+                out_min: lit(0.0),
+                out_max: lit(1.0),
+                shape: fieldform_scene::RampShape::Smoother,
+            });
+            let ball = graph.add(Node::Sphere {
+                centre: fieldform_scene::Place::At([lit(0.0), lit(0.0), lit(10.0)]),
+                radius: lit(20.0),
+            });
+            if morph {
+                let block = graph.add(Node::Cuboid {
+                    edge: Default::default(),
+                    centre: fieldform_scene::Place::At([lit(0.0), lit(0.0), lit(10.0)]),
+                    size: [lit(30.0), lit(8.0), lit(40.0)],
+                    turn: fieldform_scene::no_turn(),
+                });
+                graph.add(Node::Morph { a: ball.into(), b: block.into(), t: ParamRef::Field(ramp) });
+            } else {
+                graph.add(Node::Offset { input: ball.into(), distance: ParamRef::Field(ramp) });
+            }
+            let program = generate(&doc, &graph).expect("the shader compiles");
+            validate(&program.source).expect("and validates");
+            program.source
+        };
+        for (what, source) in [("a morph", compiled(true)), ("an offset", compiled(false))] {
+            let normals = &source[source.find("fn body_normal_0").expect("a body's normal")..];
+            assert!(normals.contains("ramp_rate("), "{what}'s normal reads its ramp's slope");
+        }
+        let morph = compiled(true);
+        let lean = morph.lines().find(|l| l.trim_start().starts_with("let mg")).expect("the morph's mixed gradient");
+        assert!(lean.contains("+ select(vec3<f32>(0.0), ("), "the morph's lean is added where `t` is not clamped: {lean}");
+    }
+
     /// **A varying fillet radius divides by the number the field divides by**, and reaches the
     /// buffer as a divisor and not as a slot (the round chamfer spec §9.1). The pipe's test
     /// below, for the pipe's reason: the two paths lower the radius separately and the divisor

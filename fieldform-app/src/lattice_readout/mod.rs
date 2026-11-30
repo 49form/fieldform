@@ -1242,6 +1242,7 @@ pub(crate) fn changes_the_cells(consumer: &Node, from: NodeId) -> bool {
         | Node::Revolve { .. }
         | Node::Plane { .. }
         | Node::Point { .. }
+        | Node::Empty
         | Node::Torus { .. }
         | Node::Oloid { .. }
         | Node::Capsule { .. }

@@ -412,7 +412,10 @@ impl Graph {
             // kind over: a pipe with no curve has no value either. Read here so that everything
             // asking "what cannot be evaluated" -- the viewport's prune, the gate, the compile's
             // refusal -- gets both answers from the one walk.
-            if holed || node.waits_for_a_curve() {
+            // **And an empty variable** (the notebook spec §6.5): the hole is the block itself, and
+            // everything that reads it is closed downstream with it, so the compile refuses it as
+            // the empty slot it is and the viewport draws the rest.
+            if holed || node.waits_for_a_curve() || matches!(node, Node::Empty) {
                 found.insert(id);
             }
         }

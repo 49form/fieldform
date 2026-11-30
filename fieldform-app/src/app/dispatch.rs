@@ -219,6 +219,7 @@ impl App {
             "block.make_variable" => self.variable_from_console(args),
             // `rename 'Sphere_0' to=ball`, and with no name the selected row's field opened.
             "block.rename" => self.rename_from_console(args),
+            "notebook.sections" => self.notebook_from_console(args),
             "block.put_back_inside" => self.inline_from_console(args),
             // `lock target=Sphere_0` and `unlock target=Sphere_0` state it, so a line run twice
             // leaves the block as asked. Alone, `lock` turns the selected block's lock over, as
@@ -323,6 +324,9 @@ impl App {
             "cage.check" => self.check_from_console(),
             "select.loop" | "select.ring" | "select.grow" | "select.shrink" => self.select_along(op),
             "view.environment" => self.set_environment_from_console(args),
+            "view.lights" => self.lights_from_console(args),
+            "view.light" => self.light_from_console(args),
+            "view.shadow_plane" => self.shadow_plane_from_console(args),
             "evaluate.isophotes" => self.read_command(read_block::ReadVerb::Isophotes, args),
             "evaluate.highlights" => self.read_command(read_block::ReadVerb::Highlights, args),
             "evaluate.curvature" => self.read_command(read_block::ReadVerb::Curvature, args),

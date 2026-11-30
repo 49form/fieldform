@@ -1849,7 +1849,7 @@ dependencies = [
 
 [[package]]
 name = "fieldform-app"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "bytemuck",
  "eframe",
@@ -1880,7 +1880,7 @@ dependencies = [
 
 [[package]]
 name = "fieldform-cage"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "nalgebra",
  "serde",
@@ -1890,7 +1890,7 @@ dependencies = [
 
 [[package]]
 name = "fieldform-field"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "approx",
  "fidget-core",
@@ -1910,7 +1910,7 @@ dependencies = [
 
 [[package]]
 name = "fieldform-gpu"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "bytemuck",
  "fieldform-cage",
@@ -1931,14 +1931,14 @@ dependencies = [
 
 [[package]]
 name = "fieldform-import"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "fieldform-io",
 ]
 
 [[package]]
 name = "fieldform-io"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "fieldform-cage",
  "fieldform-field",
@@ -1958,14 +1958,14 @@ dependencies = [
 
 [[package]]
 name = "fieldform-mcp"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "tokio",
 ]
 
 [[package]]
 name = "fieldform-ops"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "fieldform-cage",
  "fieldform-scene",
@@ -1978,7 +1978,7 @@ dependencies = [
 
 [[package]]
 name = "fieldform-scene"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "fieldform-cage",
  "nalgebra",
@@ -1990,7 +1990,7 @@ dependencies = [
 
 [[package]]
 name = "fieldform-subd"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "approx",
  "fieldform-cage",

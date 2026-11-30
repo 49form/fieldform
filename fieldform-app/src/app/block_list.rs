@@ -354,7 +354,8 @@ impl App {
             | Block::Export(_)
             | Block::Image(_)
             | Block::Comb(_)
-            | Block::Read(_) => 0,
+            | Block::Read(_)
+            | Block::Lighting => 0,
         };
         let mut out: Vec<Block> = variables.into_iter().map(Block::Parameter).collect();
         // **With the inputs, above the things that read them.** A surface is not built from
@@ -2043,6 +2044,9 @@ impl App {
                     self.chose_from_list(RowKey::Node(id));
                 }
                 row.context_menu(|ui| self.row_menu(ui, Row::Node { id, is_body }));
+                if is_variable {
+                    self.variable_row_drop(ui, &row, id);
+                }
             })
             .body(|ui| {
                 self.tools.focus_first_number = awaiting;
@@ -2232,6 +2236,7 @@ impl App {
             Block::Image(id) => app.image_block(ui, id),
             Block::Comb(id) => app.comb_block(ui, id),
             Block::Read(id) => app.read_block(ui, id),
+            Block::Lighting => app.light_block(ui),
             Block::Node(id) => {
                 app.node_block(ui, id, &row.inside, &row.references, row.nested, nesting, holder)
             }
@@ -2351,6 +2356,7 @@ impl App {
                 .curve_ui.profiles
                 .members(key)
                 .is_some_and(|m| !m.is_empty() && m.iter().all(|c| self.curve_ui.hidden.contains(c))),
+            Block::Lighting => self.doc.lighting.as_ref().is_some_and(|r| r.hidden),
             _ => false,
         }
     }
@@ -2580,6 +2586,7 @@ impl App {
                 RowKey::Image(_) => fieldform_scene::SaveImage::DEFAULT_NAME.to_string(),
                 RowKey::Comb(_) => fieldform_scene::CurvatureComb::DEFAULT_NAME.to_string(),
                 RowKey::Read(id) => self.surface_read(id).map(|r| r.default_name()).unwrap_or("Read").to_string(),
+                RowKey::Lighting => "Light and shadow".to_string(),
                 RowKey::Import(_) => "Import".to_string(),
                 RowKey::Profile(key) => {
                     format!("Profile {}", self.curve_ui.profiles.number(key).unwrap_or(0))
@@ -2636,6 +2643,7 @@ impl App {
                     }
                     RowKey::Comb(id) => self.rename_comb(id, text.trim()),
                     RowKey::Read(id) => self.rename_read(id, text.trim()),
+                    RowKey::Lighting => {}
                     RowKey::Import(source) => {
                         self.rename_output(outputs::BlockRef::Import(source), text.trim())
                     }
@@ -2702,6 +2710,7 @@ impl App {
                     .unwrap_or_default(),
                 RowKey::Comb(id) => self.comb_given_name(id),
                 RowKey::Read(id) => self.read_given_name(id),
+                RowKey::Lighting => String::new(),
                 RowKey::Export(id) => self
                     .doc
                     .exports
@@ -3320,6 +3329,11 @@ impl App {
     /// already, and a parameter, which always is one, are answered rather than refused: what the
     /// line asked for is already true.
     pub(crate) fn variable_from_console(&mut self, args: &Args) {
+        // What a variable holds and takes (the notebook spec §6.4, §6.5): `contents=` and `type=`.
+        if args.get("contents").is_some() || args.get("type").is_some() {
+            self.variable_contents_from_console(args);
+            return;
+        }
         let what = match self.row_from_console("variable", args) {
             Some(Ok(what)) => what,
             Some(Err(id)) => {
@@ -3410,7 +3424,7 @@ impl App {
     /// The one row in the list called `wanted`, or `None` once the refusal is warned: what
     /// [`Self::row_from_console`] and `rename` both find, so a line names a row one way whatever
     /// it then does to it.
-    fn row_called_from_console(&mut self, word: &str, wanted: &str) -> Option<RowCalled> {
+    pub(crate) fn row_called_from_console(&mut self, word: &str, wanted: &str) -> Option<RowCalled> {
         let wanted = wanted.trim().to_string();
         self.refresh_profiles();
         let mut named = Vec::new();
@@ -3625,6 +3639,13 @@ impl App {
     /// Everything here acts on the *selection*, because those operations do. The right-click
     /// selects the row before the menu opens, so the two agree.
     fn row_menu(&mut self, ui: &mut egui::Ui, row: Row) {
+        if let Row::Node { id, .. } = row {
+            self.variable_menu_items(ui, id);
+        }
+        self.section_submenu(ui, match row {
+            Row::Node { id, .. } => crate::blocks::list::Block::Node(id),
+            Row::Curve { id, .. } => crate::blocks::list::Block::Curve(id),
+        });
         // **A selected block counts as something, which it did not.** `select_block` clears both the
         // body and the curve selection, so Cut, Copy and Delete went grey the moment a profile row was
         // picked -- while `delete_selection` tests `selected_block` *first* and would have handled it.

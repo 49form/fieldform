@@ -302,6 +302,11 @@ pub enum Node {
         /// Which way the plane faces, turned from `+Z`.
         turn: Turn,
     },
+    /// An empty variable: its name, its row and every reader's chip to it kept, with nothing
+    /// inside (the notebook spec §6.5, phase C). What reads it is refused by both compilers as a
+    /// block not yet told what to read, and fills again when a block of its declared type is put
+    /// in it. Never a body: there is nothing to draw.
+    Empty,
     /// A single point, as a field: the distance to it.
     ///
     /// Encloses no volume, so as a body it draws nothing — which is not a defect. Its use is
@@ -1187,6 +1192,7 @@ impl Node {
                 out.extend(turn.params());
             }
             Node::Point { at } => out.extend(at),
+            Node::Empty => {}
             Node::Pipe { radius, .. } => out.push(radius),
             // Two curves, a wall's thickness, and what the law carries: a taper, a twist and
             // the two ends of its extent.
@@ -1385,6 +1391,7 @@ impl Node {
                 out.extend(turn.params_mut());
             }
             Node::Point { at } => out.extend(at.iter_mut()),
+            Node::Empty => {}
             Node::Pipe { radius, .. } => out.push(radius),
             Node::Sweep { outline, law, rims, .. } => {
                 out.extend(outline.params_mut());
@@ -1591,6 +1598,7 @@ impl Node {
             | Node::Hole { .. }
             | Node::Plane { .. }
             | Node::Point { .. }
+            | Node::Empty
             | Node::Lattice { .. }
             | Node::Mesh(_)
             | Node::Unknown(_) => {}
@@ -1703,6 +1711,7 @@ impl Node {
             | Node::Hole { .. }
             | Node::Plane { .. }
             | Node::Point { .. }
+            | Node::Empty
             | Node::Lattice { .. }
             | Node::Mesh(_)
             | Node::Unknown(_) => Vec::new(),
@@ -2231,7 +2240,7 @@ impl Node {
     /// for geometry that had not moved (the profile group spec §4.5). A point a block reads --
     /// a place, a blend to a point -- was never a body either way.
     pub fn is_body(&self) -> bool {
-        !matches!(self, Node::Ramp { .. } | Node::Point { .. })
+        !matches!(self, Node::Ramp { .. } | Node::Point { .. } | Node::Empty)
     }
 
     /// Whether this node's field has an inside — somewhere it reads negative.

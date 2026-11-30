@@ -778,6 +778,8 @@ impl Serialize for Node {
                 ("turn", json(turn)?),
             ]),
             Node::Point { at } => json_object([(KIND, json(&"point")?), ("at", json(at)?)]),
+            // 3.39's: an emptied variable, a kind and nothing else.
+            Node::Empty => json_object([(KIND, json(&"empty")?)]),
             Node::Capsule { ends, start_radius, end_radius } => json_object([
                 (KIND, json(&"capsule")?),
                 ("ends", json(ends)?),
@@ -1214,6 +1216,7 @@ impl<'de> Deserialize<'de> for Node {
             ],
             "plane" => &[KIND, "origin", "flipped", "turn"],
             "point" => &[KIND, "at"],
+            "empty" => &[KIND],
             "capsule" => &[KIND, "ends", "start_radius", "end_radius"],
             // Format 3.24's two helical blocks. A coil carries the two of its three size
             // numbers its `size` tag names, never all three.
@@ -1620,6 +1623,7 @@ impl<'de> Deserialize<'de> for Node {
                 turn: read_turn(kind, object)?,
             },
             "point" => Node::Point { at: read(kind, "at", field("at")?)? },
+            "empty" => Node::Empty,
             "capsule" => Node::Capsule {
                 ends: read(kind, "ends", field("ends")?)?,
                 start_radius: read(kind, "start_radius", field("start_radius")?)?,

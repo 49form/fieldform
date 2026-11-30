@@ -117,3 +117,125 @@ fn two_solids_touching_at_a_corner_are_pinched_there() {
     assert_eq!(t.pinched, 1);
     assert_eq!(t.shells, 1, "joined at the corner, so one piece by vertices");
 }
+
+/// A closed form, its box, and its volume on paper.
+type Closed = (&'static str, Box<dyn ScalarField + Sync>, Vector3<f64>, f64);
+
+fn closed_forms() -> Vec<Closed> {
+    use std::f64::consts::PI;
+    struct Sdf<F: Fn(Point3<f64>) -> f64 + Send + Sync>(F);
+    impl<F: Fn(Point3<f64>) -> f64 + Send + Sync> ScalarField for Sdf<F> {
+        fn distance(&self, p: Point3<f64>) -> f64 {
+            (self.0)(p)
+        }
+    }
+    let sphere = |c: Point3<f64>, r: f64| move |p: Point3<f64>| (p - c).norm() - r;
+    let (ra, rb) = (sphere(Point3::new(-5.0, 0.0, 0.0), 10.0), sphere(Point3::new(5.0, 0.0, 0.0), 10.0));
+    let half_box = Vector3::new(10.0, 15.0, 20.0);
+    let (a, b, c, d) = (20.0, 30.0, 40.0, 3.0);
+    let cuboid = move |p: Point3<f64>| {
+        let q = p.coords.abs() - half_box;
+        q.sup(&Vector3::zeros()).norm() + q.max().min(0.0)
+    };
+    vec![
+        ("ball", Box::new(Sdf(sphere(Point3::origin(), 10.0))), Vector3::repeat(10.0), 4.0 / 3.0 * PI * 1000.0),
+        ("box", Box::new(Sdf(cuboid)), half_box, a * b * c),
+        (
+            "box grown 3",
+            Box::new(Sdf(move |p| cuboid(p) - d)),
+            half_box.add_scalar(d),
+            a * b * c + 2.0 * d * (a * b + b * c + c * a) + PI * d * d * (a + b + c) + 4.0 / 3.0 * PI * d.powi(3),
+        ),
+        ("lens", Box::new(Sdf(move |p| ra(p).max(rb(p)))), Vector3::new(5.0, 8.7, 8.7), PI * 50.0 * 100.0 / 12.0),
+        (
+            "bicylinder",
+            Box::new(Sdf(|p: Point3<f64>| p.y.hypot(p.z).max(p.x.hypot(p.z)) - 10.0)),
+            Vector3::repeat(10.0),
+            16.0 * 1000.0 / 3.0,
+        ),
+        (
+            "torus",
+            Box::new(Sdf(|p: Point3<f64>| (p.x.hypot(p.y) - 30.0).hypot(p.z) - 5.0)),
+            Vector3::new(35.0, 35.0, 5.0),
+            2.0 * PI * PI * 30.0 * 25.0,
+        ),
+    ]
+}
+
+/// What the exporter makes of `field` at `detail`, shaped as it is by default and reduced as well
+/// when asked, with its judgement and the chord it was asked to keep.
+fn exported(
+    field: &(dyn ScalarField + Sync),
+    half: Vector3<f64>,
+    detail: fieldform_scene::MeshDetail,
+    improve: bool,
+    reduce: bool,
+) -> (MeshJudgement, f64) {
+    let bounds = (Point3::from(-half), Point3::from(half));
+    let tolerance = detail.tolerance(2.0 * half.max());
+    let mesh = tessellate(field, bounds, &tolerance, improve, reduce, &Cancel::new(), &Progress::default())
+        .expect("not cancelled")
+        .mesh;
+    (judge_mesh(field, bounds, &mesh.positions, &mesh.triangles, tolerance.chord_mm), tolerance.chord_mm)
+}
+
+/// **The gate on the mesher (backlog item 152): every closed form, at Coarse and Normal, shaped
+/// and reduced, is one closed shell facing out, within three chords of its field both ways, with
+/// its volume the closed form's to within what that distance allows.** The judge had unit tests
+/// and two examples that print; nothing failed when a mesh got worse. The worst reading these
+/// shapes give is 2.2 chords (the bicylinder's crossing at Normal), so three leaves room for a
+/// tree that settles differently and none for a fault. `examples/mesh_export_judged.rs` prints the
+/// table, Full among it.
+#[test]
+fn every_closed_form_exports_closed_outward_and_within_three_chords() {
+    use fieldform_scene::MeshDetail;
+    let mut faults = Vec::new();
+    for (name, field, half, volume) in closed_forms() {
+        for detail in [MeshDetail::Coarse, MeshDetail::Normal] {
+            for (passes, reduce) in [("shaped", false), ("reduced", true)] {
+                let (j, chord) = exported(field.as_ref(), half, detail, true, reduce);
+                let at = format!("{name} at {} {passes}", detail.label());
+                if !j.is_closed() || j.shells != 1 {
+                    faults.push(format!(
+                        "{at}: not one closed shell ({} open, {} overloaded, {} pinched, {} degenerate, {} shells)",
+                        j.open_edges, j.overloaded_edges, j.pinched_vertices, j.degenerate, j.shells
+                    ));
+                }
+                if !j.is_outward() {
+                    faults.push(format!(
+                        "{at}: not outward ({} misoriented, {} inward shells, {} facing in at {:?})",
+                        j.misoriented_edges, j.inward_shells, j.facing_in, j.facing_in_at
+                    ));
+                }
+                if !j.is_settled() || j.hausdorff() > 3.0 * chord {
+                    faults.push(format!("{at}: {:.2} chords from its field", j.hausdorff() / chord));
+                }
+                if (j.volume_mm3 - volume).abs() > j.volume_slack() {
+                    faults.push(format!(
+                        "{at}: volume {:.4} against {volume:.4}, more than the {:.4} its distance allows",
+                        j.volume_mm3,
+                        j.volume_slack()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// **The slivers a coarse cell leaves are turned the right way out** (backlog item 149). Where a
+/// coarse leaf meets finer ones the contouring's ring names the coarse cell twice and collapses to
+/// one triangle whose corners it cannot choose; beside a coarse cell that triangle is tens of
+/// chords long, and on a torus at Normal sixteen of them are wound inside out though every corner
+/// sits on the surface. The shape pass's flip across the long edge mends each, and was refused
+/// them for their length alone. The first half holds that the case is still made, so the second
+/// still tests something: if the mesher stops making them, it is the first half that goes.
+#[test]
+fn the_slivers_a_coarse_cell_leaves_are_turned_the_right_way_out() {
+    let (_, torus, half, _) = closed_forms().pop().expect("the torus is last");
+    let (as_meshed, _) = exported(torus.as_ref(), half, fieldform_scene::MeshDetail::Normal, false, false);
+    assert!(as_meshed.facing_in > 0, "the mesher no longer leaves a folded sliver here; this test's first half can go");
+    let (shaped, _) = exported(torus.as_ref(), half, fieldform_scene::MeshDetail::Normal, true, false);
+    assert_eq!(shaped.facing_in, 0, "facing in at {:?}", shaped.facing_in_at);
+    assert!(shaped.is_closed() && shaped.is_outward());
+}

@@ -73,7 +73,7 @@ pub use resolve::{
 };
 pub use sections::{
     ExtrudeSection, block_wall, extrude_section, outline_miters, outline_wall, outline_wall_baked,
-    revolve_is_whole, revolve_wedge, sweep_lean_degrees, sweep_outline_section,
+    extrude_thin_inset, extrude_thinned, revolve_is_whole, revolve_wedge, sweep_lean_degrees, sweep_outline_section,
 };
 pub(crate) use resolve::resolve_point;
 use blend::{blend, blend_divisor, pattern_join_divisor, smooth_min_interval, tapered};
@@ -404,7 +404,9 @@ fn bake_to_tolerance<S: crate::baked_profile::Bakes>(
     tolerance_mm: f64,
     reads: (f64, f64),
     cache: Option<&mut LeafCache>,
+    exact: bool,
 ) -> S {
+    let finished = |baked: S| if exact { baked.read_exactly() } else { baked };
     let (lo, hi) = profile.bounds();
     let span = (hi - lo).max();
     // A profile too small or too coarse to be worth a grid keeps its polyline, and is not
@@ -413,7 +415,7 @@ fn bake_to_tolerance<S: crate::baked_profile::Bakes>(
         return profile;
     };
     let Some(cache) = cache else {
-        return profile.baked(cells, reads);
+        return finished(profile.baked(cells, reads));
     };
     // **This is the one place all three arms meet.** A sweep, an extrude and a revolve reach the
     // bake by different routes -- two through `Profile::in_plane` and one through
@@ -424,13 +426,13 @@ fn bake_to_tolerance<S: crate::baked_profile::Bakes>(
     let key = (cells, band.0.to_bits(), band.1.to_bits(), profile.fingerprint());
     cache.profiles_used.insert(key);
     if let Some(found) = cache.profiles.get(&key) {
-        return profile.with_bake(found.clone());
+        return finished(profile.with_bake(found.clone()));
     }
     let baked = profile.baked(cells, reads);
     if let Some(grid) = baked.bake() {
         cache.profiles.insert(key, grid.clone());
     }
-    baked
+    finished(baked)
 }
 
 /// The range of contours, either side of a profile's own boundary, that will be read off it.
@@ -656,6 +658,12 @@ mod thin_revolve_and_sweep_tests;
 /// solid they must equal.
 #[cfg(test)]
 mod extrude_sides_tests;
+
+/// An inward draft's reading behind the edges it leaves: the edge two walls make where the
+/// draft has eaten the section between them, in closed form on flat walls and held to the
+/// contract on a hollow tail, a neck and a comb.
+#[cfg(test)]
+mod thin_tail_tests;
 
 /// A sweep's reading held to the contract where it was caught claiming too much: a held
 /// section's end caps, the tube's cap on held sections and moving laws, and a closed polyline

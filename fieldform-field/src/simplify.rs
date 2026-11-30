@@ -739,7 +739,9 @@ enum Stays {
 ///
 /// - an edge not shared by exactly two triangles, since a flip is only defined for a pair;
 /// - a flip whose new edge already exists, which would give two triangles the same three corners;
-/// - a flip that turns either triangle over, or that leaves the pair no better than it found it.
+/// - a flip that turns either triangle over, or that leaves the pair no better than it found it
+///   -- where turning a triangle that faced into the part the right way out counts as better
+///   whatever the angles do.
 ///
 /// Returns how many flips were made.
 pub fn improve_shape(
@@ -925,7 +927,27 @@ fn flip_pass(mesh: &mut FieldMesh, field: &(dyn ScalarField + Sync), tolerance_m
                     return None;
                 }
                 let after = smallest_angle(p(b), p(a), p(d)).min(smallest_angle(p(b), p(d), p(c)));
-                if after <= before {
+                // Whether either of the pair faces into the part: asked once, and only where the
+                // answer changes what is done. **The field is asked only of a triangle that
+                // disagrees with its own corners' normals**, which the mesh already holds: a fold
+                // the shape pass can mend has every corner on the surface facing out and the
+                // triangle between them facing in, and asking the field of every pair the angle
+                // rule refuses read it half a million times more on a part of 100 000 triangles.
+                let folded = std::cell::OnceCell::new();
+                let is_folded = || {
+                    *folded.get_or_init(|| {
+                        [mesh.triangles[first], mesh.triangles[second]].iter().any(|t| {
+                            let facing = t.iter().map(|v| mesh.normals[*v as usize]).sum::<Vector3<f64>>();
+                            (p(t[1]) - p(t[0])).cross(&(p(t[2]) - p(t[0]))).dot(&facing) <= 0.0
+                                && !faces_outward(field, p(t[0]), p(t[1]), p(t[2]))
+                        })
+                    })
+                };
+                // **A fold mended is better, even by a thinner pair.** Along a knife edge the one
+                // flip that turns a sliver the right way out can leave a sharper corner than it
+                // found (a lens at Normal: 0.6 degrees to 0.4), and a sliver facing out is a shape
+                // where one facing in is a fault.
+                if after <= before && !is_folded() {
                     return None;
                 }
                 // Whether the two are already joined, in the mesh as the pass found it. An edge
@@ -944,9 +966,20 @@ fn flip_pass(mesh: &mut FieldMesh, field: &(dyn ScalarField + Sync), tolerance_m
                 // A flip moves no vertex, but the two new triangles are not the two old ones — a
                 // flat pair replacing a folded one cuts a corner the old pair followed. Same check
                 // a collapse makes, for the same reason.
-                let fits = |t: [u32; 3]| {
-                    within_tolerance(field, p(t[0]), p(t[1]), p(t[2]), tolerance_mm, Made::ByFlip)
+                // **A pair one of whose triangles faces into the part is mended whatever its
+                // length** ([`Made::ByMend`]). Where a coarse cell meets finer ones the mesher's
+                // ring collapses to one triangle it cannot choose the corners of, and beside a
+                // coarse cell that triangle is a sliver tens of tolerances long, wound inside out
+                // (backlog item 149: every inward triangle of a torus at Normal was one). The flip
+                // across its long edge mends it, and it was refused for its length alone. Asked
+                // only of a pair too long for a plain flip, so every other pair costs what it did.
+                let long = [one, two].iter().any(|t| too_long_to_flip(p(t[0]), p(t[1]), p(t[2]), tolerance_mm));
+                let made = match (long, long && is_folded()) {
+                    (false, _) => Made::ByFlip,
+                    (true, true) => Made::ByMend,
+                    (true, false) => return None,
                 };
+                let fits = |t: [u32; 3]| within_tolerance(field, p(t[0]), p(t[1]), p(t[2]), tolerance_mm, made);
                 if !fits(one) || !fits(two) {
                     return None;
                 }
@@ -1036,7 +1069,11 @@ fn flip_pass(mesh: &mut FieldMesh, field: &(dyn ScalarField + Sync), tolerance_m
 /// measure the reduced mesh at five times the rows it was judged by.
 ///
 /// **The flips still refuse** ([`Made::ByFlip`]), and not for a reason of their own: a
-/// tessellation that reduces nothing is to come out the mesh it always did.
+/// tessellation that reduces nothing is to come out the mesh it always did. **Except to mend a
+/// fold** ([`Made::ByMend`], 2026-11-28): a pair one of whose triangles faces into the part is
+/// sampled at the twelve rows like a collapse, because the slivers a coarse cell's collapsed ring
+/// leaves are long by construction and were the only thing standing between the shape pass and
+/// every inward triangle it was handed.
 ///
 /// # Beside the corner a collapse moved
 ///
@@ -1059,7 +1096,7 @@ fn within_tolerance(
     let longest = (p1 - p0).norm().max((p2 - p1).norm()).max((p0 - p2).norm());
     // One row per tolerance of edge, so neighbouring samples are about a tolerance apart.
     let wanted = (longest / tolerance_mm.max(1e-9)).ceil() as usize;
-    if wanted > MOST_ROWS && made == Made::ByFlip {
+    if made == Made::ByFlip && too_long_to_flip(p0, p1, p2, tolerance_mm) {
         return false;
     }
     let rows = wanted.clamp(1, MOST_ROWS);
@@ -1109,17 +1146,31 @@ fn sampled(
 /// so this is most of what reducing a prismatic part costs.
 const EXACT_ROWS: usize = 6;
 
+/// Whether a plain flip refuses a triangle for its length: one more than [`MOST_ROWS`]
+/// tolerances long cannot be sampled a tolerance apart.
+fn too_long_to_flip(p0: Point3<f64>, p1: Point3<f64>, p2: Point3<f64>, tolerance_mm: f64) -> bool {
+    let longest = (p1 - p0).norm().max((p2 - p1).norm()).max((p0 - p2).norm());
+    (longest / tolerance_mm.max(1e-9)).ceil() as usize > MOST_ROWS
+}
+
 /// The most rows of samples a triangle is ever given. One up to this many tolerances long is
 /// sampled about a tolerance apart; what becomes of a longer one is up to how it was [`Made`].
 const MOST_ROWS: usize = 12;
 
 /// How the triangle [`within_tolerance`] is asked about came to be, which is what there is to
 /// look for in it.
+// Each says what a triangle was made by, and "by" is the word that says it.
+#[allow(clippy::enum_variant_names)]
 #[derive(Clone, Copy, PartialEq)]
 enum Made {
     /// By a flip, which moves no corner. A pair too long to sample a tolerance apart is refused
     /// outright, as every such triangle used to be.
     ByFlip,
+    /// By a flip that turns a triangle facing into the part the right way out. Sampled whatever
+    /// its length, as a collapse's are: a fold left in is a fault every reader of the mesh sees,
+    /// and the pair that mends it lies across what the fold and its neighbour already covered,
+    /// with no corner moved, so there is nothing new for the rows to miss.
+    ByMend,
     /// By a collapse, which moved the first corner given. Sampled whatever its length, and held
     /// a row short of the tolerance beside that corner.
     ByCollapse,

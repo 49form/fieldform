@@ -1135,9 +1135,11 @@ fn wanting(
                     }
                 }
             }
-            if leaf.of_edge.iter().all(|sheet| *sheet == NO_SHEET)
-                && grazed(field, cell, leaf.inside[0], root, root_cell)
-            {
+            if leaf.of_edge.iter().all(|sheet| *sheet == NO_SHEET) {
+                if grazed(field, cell, leaf.inside[0], root, root_cell) {
+                    out.push(cell);
+                }
+            } else if grazed_in_part(field, cell, &leaf.inside, root, root_cell) {
                 out.push(cell);
             }
         }
@@ -1201,8 +1203,104 @@ fn grazed(
                     continue;
                 }
                 let beside = Cell { lo, size: cell.size, depth: cell.depth };
-                if reads_the_other_side(field, sub, beside, &cell, solid) {
+                if reads_the_other_side(field, sub, beside, (cell.lo, cell.hi()), cell.size * 1e-9, solid) {
                     return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether a leaf that does cross the surface is crossed by it again where it cannot see: a face
+/// or an edge whose own corners all read one side, with a finer neighbour's corner on it reading
+/// the other. [`grazed`] for the part of a leaf that has no crossing, where the leaf has some.
+///
+/// **What made a drill point's tip non-manifold** (backlog item 148). A finer cell's edge lying
+/// on this leaf's face or edge crosses there, and the quad round that edge asks this leaf which
+/// of its sheets the crossing belongs to -- by the leaf's own edge at the same corner, which has
+/// no crossing to answer with, so the vertex of sheet nought is taken whatever it is. Round the
+/// tip of a 118-degree cone inside a 2.54 mm plate that joined quads of two sheets through one
+/// vertex: 22 edges with more than two triangles and 2 pinched vertices at Normal, 152 triangles
+/// facing in around them, with no cell at the floor ambiguous at all -- the item's first guess --
+/// and the weld and shape pass not involved. Divided until the corner that reads the other side
+/// is a corner of its own cells, the leaf has a crossing there to answer by: the plate comes out
+/// with none of the three faults and 96 triangles more, and a part with no such leaf comes out
+/// the mesh it was.
+fn grazed_in_part(
+    field: &(dyn ScalarField + Sync),
+    cell: Cell,
+    inside: &[bool; 8],
+    root: &Tree,
+    root_cell: Cell,
+) -> bool {
+    // The faces, and the edges not on such a face, whose corners agree: each as the box it spans
+    // and the side its corners read. Six faces and twelve edges at most, and asked of every leaf
+    // the balance looks at, so kept on the stack.
+    let mut parts = [(Point3::origin(), Point3::origin(), false); 18];
+    let mut count = 0;
+    let mut uniform_face = [[false; 2]; 3];
+    let lo = cell.lo;
+    let hi = cell.hi();
+    for axis in 0..3 {
+        for side in 0..2 {
+            let mut corners = (0..8usize).filter(|c| (c >> axis) & 1 == side);
+            let first = corners.next().expect("a face has corners");
+            if corners.all(|c| inside[c] == inside[first]) {
+                uniform_face[axis][side] = true;
+                let (mut a, mut b) = (lo, hi);
+                a[axis] = if side == 0 { lo[axis] } else { hi[axis] };
+                b[axis] = a[axis];
+                parts[count] = (a, b, inside[first]);
+                count += 1;
+            }
+        }
+    }
+    for axis in 0..3 {
+        for c in (0..8usize).filter(|c| (c >> axis) & 1 == 0) {
+            let d = c | (1 << axis);
+            if inside[c] != inside[d] {
+                continue;
+            }
+            // On a face already listed, it is asked with the face.
+            if (0..3).filter(|a| *a != axis).any(|a| uniform_face[a][(c >> a) & 1]) {
+                continue;
+            }
+            parts[count] = (cell.corner(c), cell.corner(d), inside[c]);
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return false;
+    }
+    let parts = &parts[..count];
+    let near = cell.size * 1e-9;
+    let centre = Point3::from(cell.lo.coords.add_scalar(cell.size * 0.5));
+    for dz in -1i32..=1 {
+        for dy in -1i32..=1 {
+            for dx in -1i32..=1 {
+                let along = [dx, dy, dz].iter().filter(|d| **d != 0).count();
+                if along == 0 || along == 3 {
+                    continue;
+                }
+                let there = Point3::new(
+                    cell.lo.x + f64::from(dx) * cell.size,
+                    cell.lo.y + f64::from(dy) * cell.size,
+                    cell.lo.z + f64::from(dz) * cell.size,
+                );
+                let p = centre + (there - cell.lo);
+                if (0..3).any(|i| p[i] < root_cell.lo[i] || p[i] > root_cell.lo[i] + root_cell.size) {
+                    continue;
+                }
+                let (sub, at) = subtree_at(root, root_cell, p, cell.depth);
+                if at != cell.depth || !sub.is_branch() {
+                    continue;
+                }
+                let beside = Cell { lo: there, size: cell.size, depth: cell.depth };
+                for (part_lo, part_hi, solid) in parts {
+                    if reads_the_other_side(field, sub, beside, (*part_lo, *part_hi), near, *solid) {
+                        return true;
+                    }
                 }
             }
         }
@@ -1216,29 +1314,27 @@ fn reads_the_other_side(
     field: &(dyn ScalarField + Sync),
     tree: &Tree,
     cell: Cell,
-    of: &Cell,
+    (of_lo, of_hi): (Point3<f64>, Point3<f64>),
+    near: f64,
     solid: bool,
 ) -> bool {
     // Two cells beside each other reach the plane between them by different sums, which can
-    // differ in the last place: so "on" is to within a part in a thousand million of the cell.
-    let near = of.size * 1e-9;
-    let touches = (0..3).all(|i| {
-        cell.lo[i] <= of.lo[i] + of.size + near && cell.lo[i] + cell.size >= of.lo[i] - near
-    });
+    // differ in the last place: so "on" is to within `near`, a part in a thousand million of the
+    // cell asked about.
+    let touches = (0..3).all(|i| cell.lo[i] <= of_hi[i] + near && cell.lo[i] + cell.size >= of_lo[i] - near);
     if !touches {
         return false;
     }
     match tree {
         Tree::Branch(kids) => {
-            (0..8).any(|c| reads_the_other_side(field, &kids[c], cell.child(c), of, solid))
+            (0..8).any(|c| reads_the_other_side(field, &kids[c], cell.child(c), (of_lo, of_hi), near, solid))
         }
         // A region the field's own bound puts wholly on one side, and it touches: the surface is
         // between it and the corners of the cell it touches.
         Tree::Empty { inside } => *inside != solid,
         Tree::Leaf(leaf) => (0..8).any(|c| {
             let corner = cell.corner(c);
-            let on = (0..3)
-                .all(|i| corner[i] >= of.lo[i] - near && corner[i] <= of.lo[i] + of.size + near);
+            let on = (0..3).all(|i| corner[i] >= of_lo[i] - near && corner[i] <= of_hi[i] + near);
             // **Read again, and by more than rounding.** A surface lying exactly along the face
             // reads nought at every corner on it, and nought computed two ways can come out
             // either side; that is not the surface crossing the face, and dividing for it would
@@ -2070,6 +2166,64 @@ mod tests {
             worst.1,
             worst.0 / tol.chord_mm
         );
+    }
+
+    /// A plate 2.54 mm thick with one standoff's boss on it, counterbored and drilled to a
+    /// 118-degree point inside the plate: the first boss of the heatsink top the reference parts
+    /// are measured on, in that part's own frame.
+    struct DrilledBoss;
+    impl ScalarField for DrilledBoss {
+        fn distance(&self, p: Point3<f64>) -> f64 {
+            let block = |lo: Vector3<f64>, hi: Vector3<f64>| {
+                let q = (p.coords - (lo + hi) * 0.5).abs() - (hi - lo) * 0.5;
+                q.map(|v| v.max(0.0)).norm() + q.max().min(0.0)
+            };
+            let (x, y) = (60.325, 6.35);
+            let r = (p.x - x).hypot(p.y - y);
+            // A cylinder about the boss's axis, between two heights.
+            let rod = |radius: f64, z0: f64, z1: f64| {
+                let q = Vector3::new(r - radius, (p.z - (z0 + z1) * 0.5).abs() - (z1 - z0) * 0.5, 0.0);
+                Vector3::new(q.x.max(0.0), q.y.max(0.0), 0.0).norm() + q.x.max(q.y).min(0.0)
+            };
+            let plate = block(Vector3::new(0.0, 0.0, 0.0), Vector3::new(103.0, 70.0, 2.54));
+            let boss = rod(4.8, 0.0, 9.5);
+            let counterbore = rod(3.175, 5.715, 12.0);
+            // The drill: its bore down to the point's apex, and the point a cone opening upward
+            // from it at 59 degrees either side of the axis.
+            let apex = 1.3954;
+            let (sin, cos) = 59.0_f64.to_radians().sin_cos();
+            let h = p.z - apex;
+            let cone = if h * sin + r * cos < 0.0 { (r * r + h * h).sqrt() } else { r * cos - h * sin };
+            let drill = rod(1.905, apex, 12.0).max(cone);
+            plate.min(boss).max(-counterbore).max(-drill)
+        }
+    }
+
+    /// **A drill point's tip inside a thin plate meshes manifold** (backlog item 148). Round the
+    /// tip, finer cells have edges lying on a coarser leaf's face or edge whose own corners all
+    /// read one side, and those edges cross: the leaf had no crossing there to say which of its
+    /// sheets the quad belonged to, and sheet nought was taken. On the reference part that was 22
+    /// edges with more than two triangles and 2 pinched vertices at Normal, with no cell at the
+    /// floor ambiguous. Such a leaf is divided now ([`grazed_in_part`]). Measured when this was
+    /// written, with the rule switched off: two overloaded edges at the tip on the first of the
+    /// placements below. With it, none on any.
+    #[test]
+    fn a_drill_points_tip_inside_a_thin_plate_meshes_manifold() {
+        let tol = fieldform_scene::MeshDetail::Normal.tolerance(103.0);
+        let mut faults = Vec::new();
+        for shift in [0.0, 0.37, 1.1] {
+            let pad = tol.min_cell_mm + shift;
+            let bounds = (Point3::new(-pad, -pad, -pad), Point3::new(103.0 + pad, 70.0 + pad, 9.5 + pad));
+            let mesh = mesh_field_adaptive(&DrilledBoss, bounds, &tol);
+            let j = crate::judge_mesh(&DrilledBoss, bounds, &mesh.positions, &mesh.triangles, tol.chord_mm);
+            if j.overloaded_edges > 0 || j.pinched_vertices > 0 || j.open_edges > 0 {
+                faults.push(format!(
+                    "box grown {shift}: {} overloaded, {} pinched, {} open",
+                    j.overloaded_edges, j.pinched_vertices, j.open_edges
+                ));
+            }
+        }
+        assert!(faults.is_empty(), "{}", faults.join("; "));
     }
 
     /// A wall that winds through a ball: thin, curved everywhere, and through a great many cells

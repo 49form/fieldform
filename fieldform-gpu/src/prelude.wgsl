@@ -89,6 +89,17 @@ struct CurveSpan {
     // bake is coarse and a block would list too much of the outline. The lists are laid row by
     // row on that grid, `blocks_wide * 8 / list_cells` across.
     list_cells: u32,
+    // The pairs of walls an inward draft closes on (`fieldform_field::ThinGrid`): one entry a
+    // node from `thin_start` in `profile_bakes`, row by row over a grid `thin_wide` by
+    // `thin_high` whose lower corner is `thin_lo` and whose nodes are `thin_cell` apart, and
+    // straight after them the pairs they name, ten numbers each. `thin_wide` of nought where
+    // the section has none.
+    thin_start: u32,
+    thin_wide: u32,
+    thin_high: u32,
+    thin_lo_x: f32,
+    thin_lo_y: f32,
+    thin_cell: f32,
 }
 @group(0) @binding(2) var<storage, read> curve_spans: array<CurveSpan>;
 
@@ -459,6 +470,23 @@ fn ramp(value: f32, in_min: f32, in_span: f32, out_min: f32, out_span: f32, shap
         eased = t * t * (3.0 - 2.0 * t);
     }
     return out_min + out_span * eased;
+}
+
+// How fast `ramp` changes with its input's value: its slope there, nought where it is clamped.
+// Times the input's gradient it is the ramp's gradient, which is what a driven amount adds to
+// the normal of whatever it drives (`ramp`'s arm in the generator's normal pass).
+fn ramp_rate(value: f32, in_min: f32, in_span: f32, out_span: f32, shape: f32) -> f32 {
+    let t = (value - in_min) / in_span;
+    if (t <= 0.0 || t >= 1.0) {
+        return 0.0;
+    }
+    var slope = 1.0;
+    if (shape > 1.5) {
+        slope = 30.0 * t * t * (1.0 - t) * (1.0 - t);
+    } else if (shape > 0.5) {
+        slope = 6.0 * t * (1.0 - t);
+    }
+    return out_span * slope / in_span;
 }
 
 // The blend's own normal, which is not the mix the polynomial form used.
@@ -3173,6 +3201,144 @@ fn sample_bake(span: CurveSpan, x: f32, y: f32) -> f32 {
     return here - sign(here) * span.coarse_margin;
 }
 
+// ---- an inward draft, read against the edges its walls make ----
+//
+// **A draft's reading is the section's distance plus the inset, and behind an edge the draft has
+// eaten that is the distance to the planes of two walls, not to where they meet.** So where two
+// walls close on a point it is read against the edge the two make once each is drafted and
+// carried: `fieldform_field::thin_walls`, which says why that is a bound, and these are its
+// functions line for line. Outside the region below, so the normal pass reads these very ones.
+
+// The cosine between two walls' outward normals at which their edge starts to be read, and at
+// which it is read in full: 84 degrees between the walls, and 60.
+const THIN_FROM: f32 = -0.104528463;
+const THIN_FULL: f32 = -0.5;
+
+// The distance to where two drafted walls meet, from a point reading `u` outside one and `v`
+// outside the other, the readings rising through space along `g1` and `g2`: the distance to the
+// intersection of two half-spaces.
+fn drafted_wedge(u: f32, v: f32, g1: vec3<f32>, g2: vec3<f32>) -> f32 {
+    let l1 = length(g1);
+    let l2 = length(g2);
+    if (!(l1 > 0.0 && l2 > 0.0)) {
+        return max(u, v);
+    }
+    let a = u / l1;
+    let b = v / l2;
+    let c = clamp(dot(g1, g2) / (l1 * l2), -1.0, 1.0);
+    if (a <= 0.0 && b <= 0.0) {
+        return max(a, b);
+    }
+    if (a > 0.0 && b - a * c <= 0.0) {
+        return a;
+    }
+    if (b > 0.0 && a - b * c <= 0.0) {
+        return b;
+    }
+    // The sine from the cross product: two walls side by side close at a cosine a hair off one.
+    let across = cross(g1, g2);
+    let sin2 = dot(across, across) / (l1 * l1 * l2 * l2);
+    if (sin2 <= 1e-12) {
+        return max(a, b);
+    }
+    return sqrt((a * a + b * b - 2.0 * a * b * c) / sin2);
+}
+
+// What a point reads of the pair of walls at `base` in `profile_bakes`: `x` the distance to the
+// edge they make, nought where there is none to read, and `y` how much of it is read.
+// `ThinPair::reading`, with its four steps.
+fn thin_pair(base: u32, q: vec2<f32>, inset: f32, slope_rise: f32, lean: vec2<f32>, rise: f32) -> vec2<f32> {
+    let n1 = vec2<f32>(profile_bakes[base], profile_bakes[base + 1u]);
+    let n2 = vec2<f32>(profile_bakes[base + 5u], profile_bakes[base + 6u]);
+    let closing = (dot(n1, n2) - THIN_FROM) / (THIN_FULL - THIN_FROM);
+    let rising = clamp(closing, 0.0, 1.0);
+    let share = rising * rising * (3.0 - 2.0 * rising);
+    if (share <= 0.0) {
+        return vec2<f32>(0.0, 0.0);
+    }
+    let u = dot(n1, q) + profile_bakes[base + 2u] + inset;
+    let v = dot(n2, q) + profile_bakes[base + 7u] + inset;
+    if (u <= 0.0 && v <= 0.0) {
+        return vec2<f32>(0.0, 0.0);
+    }
+    let g1 = vec3<f32>(n1, slope_rise - dot(n1, lean));
+    let g2 = vec3<f32>(n2, slope_rise - dot(n2, lean));
+    let s1 = abs(n1.x * q.y - n1.y * q.x - profile_bakes[base + 3u]);
+    let s2 = abs(n2.x * q.y - n2.y * q.x - profile_bakes[base + 8u]);
+    let k1 = profile_bakes[base + 4u];
+    let k2 = profile_bakes[base + 9u];
+    // `held` from nought, and where a wall bulges three times more: `top`, then the odd iterates
+    // whose larger is the reach (`ThinPair::reach` says why each is a bound and why no branch
+    // chooses among them). **In one loop with a count the pair decides**, so the edge's distance
+    // is written into the shader once and not four times: it is inlined wherever an extrude is
+    // read, which is what a driver's compile pays for.
+    let readings = select(1u, 4u, k1 > 0.0 || k2 > 0.0);
+    var r = 0.0;
+    var best = 0.0;
+    for (var k = 0u; k < readings; k = k + 1u) {
+        let w = max(r, 0.0) * rise;
+        r = drafted_wedge(u - k1 * (s1 + w) * (s1 + w), v - k2 * (s2 + w) * (s2 + w), g1, g2);
+        if (k == 0u) {
+            if (!(r > 0.0)) {
+                return vec2<f32>(0.0, 0.0);
+            }
+            best = r;
+        } else if (k == 1u) {
+            best = r;
+        } else if (k == 3u) {
+            best = max(best, r);
+        }
+    }
+    // No share where there is no reach: inside the solid a pair reads nothing, and a nought
+    // carrying a share would lift a reading below nought up toward it.
+    return vec2<f32>(max(best, 0.0), select(0.0, share, best > 0.0));
+}
+
+// `plain`, a drafted extrude's reading at a point outside its drafted wall, raised toward the
+// edges the walls about the point make: `ThinGrid::lift`. `q` is where the sweep lands the
+// point, `inset` how far the draft has moved the walls in there, `slope` what the inset gains
+// for each millimetre along the sweep, and `dir` the sweep.
+fn thin_lift(index: u32, q: vec2<f32>, inset: f32, slope: f32, dir: vec3<f32>, plain: f32) -> f32 {
+    let span = curve_spans[index];
+    if (span.thin_wide < 2u || span.thin_high < 2u) {
+        return plain;
+    }
+    let rise = 1.0 / dir.z;
+    let lean = dir.xy * rise;
+    let gx = clamp((q.x - span.thin_lo_x) / span.thin_cell, 0.0, f32(span.thin_wide - 1u));
+    let gy = clamp((q.y - span.thin_lo_y) / span.thin_cell, 0.0, f32(span.thin_high - 1u));
+    let i = min(u32(floor(gx)), span.thin_wide - 2u);
+    let j = min(u32(floor(gy)), span.thin_high - 2u);
+    let fx = gx - f32(i);
+    let fy = gy - f32(j);
+    let node = span.thin_start + j * span.thin_wide + i;
+    let records = span.thin_start + span.thin_wide * span.thin_high;
+    var pairs = array<f32, 4>(
+        profile_bakes[node],
+        profile_bakes[node + 1u],
+        profile_bakes[node + span.thin_wide],
+        profile_bakes[node + span.thin_wide + 1u],
+    );
+    var weights = array<f32, 4>((1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy);
+    // Nodes that name one pair read it once, with their shares of the point together.
+    for (var a = 1u; a < 4u; a = a + 1u) {
+        for (var b = 0u; b < a; b = b + 1u) {
+            if (weights[a] > 0.0 && pairs[a] == pairs[b]) {
+                weights[b] = weights[b] + weights[a];
+                weights[a] = 0.0;
+            }
+        }
+    }
+    var raised = plain;
+    for (var a = 0u; a < 4u; a = a + 1u) {
+        if (weights[a] > 0.0 && pairs[a] >= 0.0) {
+            let read = thin_pair(records + u32(pairs[a]) * 10u, q, inset, slope * rise, lean, abs(rise));
+            raised = raised + weights[a] * read.y * max(read.x - plain, 0.0);
+        }
+    }
+    return raised;
+}
+
 // A profile given thickness along its own normal, centred on its plane.
 //
 // Outside both the profile and the slab the true distance is the diagonal, not the larger of
@@ -3212,6 +3378,12 @@ fn sample_bake(span: CurveSpan, x: f32, y: f32) -> f32 {
 // material begins, and side two's depth and draft tangent, read only for two sides. One struct
 // rather than six scalars, so that a function taking an extrude's numbers takes them once and
 // the run loops build it from their stride.
+//
+// **And a seventh that is no slot: whether the section is read against the edges its walls make**
+// (`thin_lift`), one for an extrude whose draft moves a wall in and rounds its corners and
+// nought for every other. Written into the call rather than read from the buffer, because a
+// compiler cannot remove a branch on a buffer value and these are four pairs of walls read at
+// every sample: as a literal, an extrude that reads none compiles to what it compiled to.
 struct ExtrudeDepth {
     height: f32,
     draft: f32,
@@ -3219,6 +3391,7 @@ struct ExtrudeDepth {
     start: f32,
     height_2: f32,
     draft_2: f32,
+    thin: f32,
 }
 
 fn extrude_distance(index: u32, p: vec3<f32>, dir: vec3<f32>, depth: ExtrudeDepth) -> f32 {
@@ -3247,7 +3420,38 @@ fn extrude_rim_distance(
     }
     let t = p.z / dir.z;
     let landed = p - dir * t;
-    return extrude_over_rim(profile_distance(index, landed.xy), t, dir, depth, rim);
+    let reading = profile_distance(index, landed.xy);
+    let plain = extrude_over_rim(reading, t, dir, depth, rim);
+    if (depth.thin > 0.5) {
+        // Where a wall the draft has moved in, toward the edge it has left: `thin_raised`, which
+        // says why inside the wall as `reading` has it as well as outside.
+        let grown = extrude_grown(t, depth).x;
+        let slope = extrude_inset_slope(t, depth);
+        if (grown < 0.0 && slope != 0.0) {
+            return thin_lift(index, landed.xy, -grown, slope, dir, plain);
+        }
+    }
+    return plain;
+}
+
+// What the inset gains for each millimetre along the sweep, and nought where the two walls'
+// planes on this side would not hold the other side: `inset_slope` in the kernel, arm for arm.
+fn extrude_inset_slope(t_from_plane: f32, depth: ExtrudeDepth) -> f32 {
+    let along = t_from_plane - depth.start;
+    if (depth.sides > 1.5) {
+        let forward = select(1.0, -1.0, depth.height < 0.0);
+        let ahead = along * forward >= 0.0;
+        let here = select(depth.draft_2, depth.draft, ahead);
+        let there = select(depth.draft, depth.draft_2, ahead);
+        if (there > 0.0 || !(here < 0.0)) {
+            return 0.0;
+        }
+        return select(forward * depth.draft_2, -forward * depth.draft, ahead);
+    }
+    if (depth.sides > 0.5) {
+        return -select(1.0, -1.0, along < 0.0) * depth.draft;
+    }
+    return -select(1.0, -1.0, depth.height < 0.0) * depth.draft;
 }
 
 // An extrusion whose draft **mitres** the section's corners rather than rounding them.
@@ -7593,11 +7797,153 @@ fn sample_baked_raw(index: u32, p: vec3<f32>) -> vec4<f32> {
     let c011 = textureLoad(cage_atlas, vec3<i32>(i0.x, i1.y, i1.z + layer), 0);
     let c111 = textureLoad(cage_atlas, vec3<i32>(i1.x, i1.y, i1.z + layer), 0);
 
+    // A cell beside a crease is read as planes (`sample_baked_planes`); the bake says which by
+    // the length of a sample's normal, and every other cell is the trilinear read below,
+    // untouched.
+    if baked_is_plane(c000) || baked_is_plane(c100) || baked_is_plane(c010) || baked_is_plane(c110)
+        || baked_is_plane(c001) || baked_is_plane(c101) || baked_is_plane(c011) || baked_is_plane(c111) {
+        var texels = array<vec4<f32>, 8>(c000, c100, c010, c110, c001, c101, c011, c111);
+        return sample_baked_planes(slab, f, vec3<f32>(i1 - i0), &texels);
+    }
+
     let c00 = mix(c000, c100, f.x);
     let c10 = mix(c010, c110, f.x);
     let c01 = mix(c001, c101, f.x);
     let c11 = mix(c011, c111, f.x);
     return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
+}
+
+// The constants of the plane read, each the same number as its namesake in `bake.rs`, which
+// says why it is that number. `gpu_matches_cpu` holds the two reads together.
+const BAKE_PLANE_MISFIT: f32 = 0.25;
+// cos 20°: `PLANE_SPREAD_DEG`.
+const BAKE_PLANE_SPREAD: f32 = 0.9396926;
+const BAKE_IN_BAND: f32 = 0.999;
+// cos 25° and cos 15°: `SAME_SIDE_DEG`.
+const BAKE_SAME_SIDE_OUTER: f32 = 0.9063078;
+const BAKE_SAME_SIDE_INNER: f32 = 0.9659258;
+
+/// Whether the bake marked this sample for the plane read: its normal is stored at twice its
+/// length (`PLANE_MARK`), or three times (`CREASE_MARK`). Squared lengths one, four and nine.
+fn baked_is_plane(texel: vec4<f32>) -> bool {
+    return dot(texel.xyz, texel.xyz) > 2.0;
+}
+
+/// Whether the sample's closest point is the crease (`CREASE_MARK`): its direction places the
+/// edge and is no side's shading normal.
+fn baked_on_crease(texel: vec4<f32>) -> bool {
+    return dot(texel.xyz, texel.xyz) > 6.0;
+}
+
+/// A cell beside a crease, read as the planes its samples describe: `BakedField::plane_read`,
+/// which carries the reasoning, line for line. Normal in `xyz`, value in `w`, as the trilinear
+/// read returns them.
+///
+/// `step` is how far the far corner is from the near one on each axis, in samples: one, or
+/// nought on the grid's far side, where the two are the same sample.
+fn sample_baked_planes(
+    slab: CageSlab,
+    f: vec3<f32>,
+    step: vec3<f32>,
+    texels: ptr<function, array<vec4<f32>, 8>>,
+) -> vec4<f32> {
+    let cell = 1.0 / slab.inv_cell.x;
+    var d: array<f32, 8>;
+    var n: array<vec3<f32>, 8>;
+    var at: array<vec3<f32>, 8>;
+    var weight: array<f32, 8>;
+    var used: array<bool, 8>;
+    var count = 0u;
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        let bits = vec3<f32>(f32(k & 1u), f32((k >> 1u) & 1u), f32((k >> 2u) & 1u));
+        at[k] = bits * step;
+        let w = mix(vec3<f32>(1.0) - f, f, bits);
+        weight[k] = w.x * w.y * w.z;
+        let texel = (*texels)[k];
+        d[k] = texel.w;
+        let len = length(texel.xyz);
+        n[k] = select(vec3<f32>(0.0, 0.0, 1.0), texel.xyz / max(len, 1e-30), len > 1e-12);
+        used[k] = abs(texel.w) < slab.band * BAKE_IN_BAND;
+        if used[k] {
+            count = count + 1u;
+        }
+    }
+
+    var folds = false;
+    for (var a = 0u; a < 8u; a = a + 1u) {
+        for (var b = a + 1u; b < 8u; b = b + 1u) {
+            if used[a] && used[b] && dot(n[a], n[b]) < BAKE_PLANE_SPREAD {
+                folds = true;
+            }
+        }
+    }
+    var fits = count >= 2u && folds;
+    var convex = true;
+    if fits {
+        var over = 0.0;
+        var under = 0.0;
+        for (var j = 0u; j < 8u; j = j + 1u) {
+            if !used[j] {
+                continue;
+            }
+            var most = -3.0e38;
+            var least = 3.0e38;
+            for (var k = 0u; k < 8u; k = k + 1u) {
+                if !used[k] {
+                    continue;
+                }
+                let q = d[k] + dot(n[k], at[j] - at[k]) * cell;
+                most = max(most, q);
+                least = min(least, q);
+            }
+            over = over + (most - d[j]);
+            under = under + (d[j] - least);
+        }
+        convex = over <= under;
+        fits = min(over, under) / f32(count) <= BAKE_PLANE_MISFIT * cell;
+    }
+
+    if !fits {
+        // Trilinear after all, with the marks taken off so a marked sample weighs as much as
+        // its neighbours and no more.
+        var normal = vec3<f32>(0.0);
+        var value = 0.0;
+        for (var k = 0u; k < 8u; k = k + 1u) {
+            let texel = (*texels)[k];
+            var unmarked = texel.xyz;
+            if baked_on_crease(texel) {
+                unmarked = texel.xyz / 3.0;
+            } else if baked_is_plane(texel) {
+                unmarked = texel.xyz * 0.5;
+            }
+            normal = normal + unmarked * weight[k];
+            value = value + texel.w * weight[k];
+        }
+        return vec4<f32>(normal, value);
+    }
+
+    var value = select(3.0e38, -3.0e38, convex);
+    var winner = 0u;
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        if !used[k] {
+            continue;
+        }
+        let q = d[k] + dot(n[k], f - at[k]) * cell;
+        if (convex && q > value) || (!convex && q < value) {
+            value = q;
+            winner = k;
+        }
+    }
+    var normal = vec3<f32>(0.0);
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        if !used[k] || baked_on_crease((*texels)[k]) {
+            continue;
+        }
+        let near = smoothstep(BAKE_SAME_SIDE_OUTER, BAKE_SAME_SIDE_INNER, dot(n[k], n[winner]));
+        normal = normal + n[k] * (weight[k] * near);
+    }
+    let len = length(normal);
+    return vec4<f32>(select(n[winner], normal / max(len, 1e-30), len > 1e-12), value);
 }
 
 fn sample_baked(index: u32, p: vec3<f32>) -> f32 {
@@ -8250,8 +8596,9 @@ fn torus_blend_run_nearest(
 // buffer means adding a blade to a fan changes no shader text at all.
 // An extrude's six depth slots, read from where a run's member has them.
 fn extrude_depth_at(s: u32) -> ExtrudeDepth {
+    // A member of a run reads no pairs of walls: an extrude that does ends a run.
     return ExtrudeDepth(
-        params[s + 9u], params[s + 10u], params[s + 11u], params[s + 12u], params[s + 13u], params[s + 14u]
+        params[s + 9u], params[s + 10u], params[s + 11u], params[s + 12u], params[s + 13u], params[s + 14u], 0.0
     );
 }
 

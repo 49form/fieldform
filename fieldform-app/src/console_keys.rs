@@ -129,6 +129,9 @@ pub const NOT_A_NODE: &[(&str, &str)] = &[
     ("image.block", "image_tests::every_field_of_the_block_is_a_key_saveimage_reads_or_a_recorded_gap"),
     ("view.section_new", "app_tests::every_field_of_a_section_is_a_key_addsection_reads_or_a_recorded_gap"),
     ("evaluate.comb", "app_tests::every_field_of_a_comb_is_a_key_comb_reads_or_a_recorded_gap"),
+    ("view.lights", "app_tests::every_field_of_the_light_block_is_a_key_its_verbs_read_or_a_recorded_gap"),
+    ("view.light", "app_tests::every_field_of_the_light_block_is_a_key_its_verbs_read_or_a_recorded_gap"),
+    ("view.shadow_plane", "app_tests::every_field_of_the_light_block_is_a_key_its_verbs_read_or_a_recorded_gap"),
     ("evaluate.isophotes", "app_tests::every_field_of_a_read_is_a_key_its_verb_reads_or_a_recorded_gap"),
     ("evaluate.highlights", "app_tests::every_field_of_a_read_is_a_key_its_verb_reads_or_a_recorded_gap"),
     ("evaluate.curvature", "app_tests::every_field_of_a_read_is_a_key_its_verb_reads_or_a_recorded_gap"),
@@ -140,6 +143,15 @@ const READ_NOT_READ: &[(&str, &str)] = &[
     ("id", "drawn fresh"),
     ("part", "the part being edited"),
     ("kind.read", "the verb is the kind"),
+];
+
+/// What the light-and-shadow block's verbs leave unread, each with why. A field is named as its
+/// path in the block's file, `lights.` for one light's.
+const LIGHTS_NOT_READ: &[(&str, &str)] = &[
+    ("lights.id", "drawn fresh"),
+    ("lights.kind.light", "a light added is fixed in the world; the three studio lights come with the block"),
+    ("lights", "each light is `light`'s"),
+    ("plane", "`shadowplane`'s"),
 ];
 
 /// The table. Keys are the block's serialized field names wherever one exists; where the
@@ -672,6 +684,45 @@ pub const VERBS: &[Verb] = &[
     Verb { op: "view.find", keys: Keys::Declared { reads: &[switch("name")], not_read: &[] } },
     Verb { op: "view.environment", keys: Keys::Declared { reads: &[switch("name")], not_read: &[] } },
     // The surface reads (`read_block.rs`): a body painted with a diagnostic. `body=` names it,
+    // The light-and-shadow block (backlog item 164): `lights` the block, `light` one light by its
+    // quoted name, `shadowplane` the plane. Each makes the block when there is none.
+    Verb {
+        op: "view.lights",
+        keys: Keys::Declared {
+            reads: &[key("hidden", &["hidden"]), switch("remove")],
+            not_read: LIGHTS_NOT_READ,
+        },
+    },
+    Verb {
+        op: "view.light",
+        keys: Keys::Declared {
+            reads: &[
+                switch("name"),
+                key("rename", &["lights.name"]),
+                key("at", &["lights.kind.at"]),
+                key("reach", &["lights.kind.reach"]),
+                key("toward", &["lights.kind.toward"]),
+                key("colour", &["lights.colour"]),
+                key("color", &["lights.colour"]),
+                key("intensity", &["lights.intensity"]),
+                switch("remove"),
+            ],
+            not_read: LIGHTS_NOT_READ,
+        },
+    },
+    Verb {
+        op: "view.shadow_plane",
+        keys: Keys::Declared {
+            reads: &[
+                key("origin", &["plane.frame"]),
+                key("axis", &["plane.frame"]),
+                key("on", &["plane.frame"]),
+                key("darkness", &["plane.darkness"]),
+                key("falloff", &["plane.falloff"]),
+            ],
+            not_read: LIGHTS_NOT_READ,
+        },
+    },
     // `block=` names a read that exists to change it, the quoted word is its name; the rest are
     // the numbers of its kind, each a number or a parameter.
     Verb {
@@ -755,11 +806,40 @@ pub const VERBS: &[Verb] = &[
     // `inline 'Sphere'`. The name is the row acted on, so it is read as the verb's own, which is
     // also what lets the quoted word be it. Nothing else: where a row goes is the rule's to say,
     // not the line's, exactly as the V has no second question to ask.
-    Verb { op: "block.make_variable", keys: Keys::Declared { reads: &[switch("name")], not_read: &[] } },
+    // And what a variable holds and takes (phase C): `contents=` a block's name or `none`, `type=`.
+    Verb {
+        op: "block.make_variable",
+        keys: Keys::Declared { reads: &[switch("name"), switch("contents"), switch("type")], not_read: &[] },
+    },
     Verb { op: "block.put_back_inside", keys: Keys::Declared { reads: &[switch("name")], not_read: &[] } },
     // `rename 'Sphere_0' to=ball`: the row by what it is called, as `variable` takes it, and what
     // it is to be called. The echo's spelling of a name typed into a row (the interaction spec §6).
     Verb { op: "block.rename", keys: Keys::Declared { reads: &[switch("name"), switch("to")], not_read: &[] } },
+    // The notebook's sections (backlog item 112, phase B): one action a line, each naming the
+    // section it acts on, and `put=` naming a row as `rename` does.
+    Verb {
+        op: "notebook.sections",
+        keys: Keys::Declared {
+            reads: &[
+                switch("add"),
+                switch("after"),
+                switch("rename"),
+                switch("to"),
+                switch("move"),
+                switch("by"),
+                switch("collapse"),
+                switch("expand"),
+                switch("put"),
+                switch("into"),
+                switch("delete"),
+                switch("input"),
+                switch("describe"),
+                switch("uninput"),
+                switch("output"),
+            ],
+            not_read: &[],
+        },
+    },
     // The picture keys are the Save Image block's own fields, read by `snap` and `saveimage` alike
     // (`image_export::read_image_keys`): `ss` covers `supersample`, `bg` covers `background` and
     // `jpgq` covers `jpeg_quality`, as the design spells them. `size` is read only to be refused by
@@ -1112,6 +1192,9 @@ pub fn reach_of(node: &Node) -> Reach {
         Node::Revolve { .. } => Reach::Ops(&["create.revolve"]),
         Node::Plane { .. } => Reach::Ops(&["create.plane"]),
         Node::Point { .. } => Reach::Ops(&["create.point"]),
+        // Made by emptying a variable, `variable 'ball' empty`, and filled again by `fill=`; it
+        // holds no number for a key to read.
+        Node::Empty => Reach::Ops(&["block.make_variable"]),
         Node::Torus { .. } => Reach::Ops(&["create.torus"]),
         Node::Oloid { .. } => Reach::Ops(&["create.oloid"]),
         Node::Capsule { .. } => Reach::Ops(&["create.capsule"]),
@@ -3590,24 +3673,28 @@ pub(crate) mod tests {
         assert_eq!(help_for("cube", "create.cube").as_deref(), Some("`cube` reads size, centre, turn, edge, edge_continuity"));
     }
 
-    /// **`variable` and `inline` are the V typed, and read the row's name and nothing else**
-    /// (the block ownership spec §5.1, §5.2, §11). The name is their own argument, as a
-    /// parameter's is `param`'s, so a quoted word is it rather than a name for something made;
-    /// any other key is refused by name; and `help` says what each is for before what it reads.
+    /// **`variable` and `inline` are the V typed, and read the row's name** (the block ownership
+    /// spec §5.1, §5.2, §11). The name is their own argument, as a parameter's is `param`'s, so a
+    /// quoted word is it rather than a name for something made; any other key is refused by name;
+    /// and `help` says what each is for before what it reads. `variable` reads what a variable holds
+    /// and takes as well (the notebook spec §6.4, §6.5), and nothing else.
     #[test]
     fn variable_and_inline_read_a_row_s_name_and_refuse_every_other_key() {
         let commands = crate::console_commands();
-        for (word, op) in [("variable", "block.make_variable"), ("inline", "block.put_back_inside")] {
+        for (word, op, reads) in [
+            ("variable", "block.make_variable", "name, contents, type"),
+            ("inline", "block.put_back_inside", "name"),
+        ] {
             assert!(commands.iter().any(|(w, o)| w == word && *o == op), "`{word}` is the console's word for {op}");
             assert!(reads_its_own_name(op), "`{word} 'Sphere'` names the row it acts on");
             assert!(refusal(word, op, &args(&[("name", s("Sphere"))])).is_none());
             assert_eq!(
                 refusal(word, op, &args(&[("radius", Value::Int(5))])).as_deref(),
-                Some(format!("`{word}` doesn't read `radius` — it reads name").as_str()),
+                Some(format!("`{word}` doesn't read `radius` — it reads {reads}").as_str()),
             );
             let help = help_for(word, op).expect("in the table");
             assert!(help.starts_with(&format!("`{word}` — ")), "{help}");
-            assert!(help.ends_with("it reads name"), "{help}");
+            assert!(help.ends_with(&format!("it reads {reads}")), "{help}");
         }
     }
 

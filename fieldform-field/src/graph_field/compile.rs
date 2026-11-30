@@ -1473,7 +1473,7 @@ impl GraphField {
         cache: &mut LeafCache,
     ) -> Result<Self, CompileError> {
         cache.retain_live(document);
-        Self::build(document, graph, tolerance_mm, Some(cache))
+        Self::build(document, graph, tolerance_mm, Some(cache), false)
     }
 
     /// Compiles a graph directly, for callers holding one outside a part.
@@ -1482,7 +1482,19 @@ impl GraphField {
         graph: &Graph,
         tolerance_mm: f64,
     ) -> Result<Self, CompileError> {
-        Self::build(document, graph, tolerance_mm, None)
+        Self::build(document, graph, tolerance_mm, None, false)
+    }
+
+    /// The same, for an output: every grid read exactly near the surface it holds, which a
+    /// mesh wants and a ray does not (backlog item 150). A profile's bake does that whichever
+    /// compile asked for it; a wall's does it only here, since the viewport's shader reads a wall
+    /// from its grid and the two are held to one another. See [`crate::Wall::read_exactly`].
+    pub fn compile_graph_for_output(
+        document: &Document,
+        graph: &Graph,
+        tolerance_mm: f64,
+    ) -> Result<Self, CompileError> {
+        Self::build(document, graph, tolerance_mm, None, true)
     }
 
     fn build(
@@ -1490,6 +1502,7 @@ impl GraphField {
         graph: &Graph,
         tolerance_mm: f64,
         mut cache: Option<&mut LeafCache>,
+        exact: bool,
     ) -> Result<Self, CompileError> {
         // **Bodies that meet face to face by construction are built as one** (backlog item 113),
         // read first and from the same function the shader reads, so the two draw one body. A
@@ -1497,7 +1510,7 @@ impl GraphField {
         // face buried in the solid — reading nought 7.5 mm deep — and every blend grooved along
         // it. Nothing to do, and nothing cloned, for a document without such a mirror.
         if let Some((merged, merged_graph)) = crate::with_shared_faces_merged(document, graph) {
-            return Self::build(&merged, &merged_graph, tolerance_mm, cache);
+            return Self::build(&merged, &merged_graph, tolerance_mm, cache, exact);
         }
         // Per-node numbers the shader has to agree with this field on and cannot work out for
         // itself: a rimmed revolve's square-corner scale, read from its section's distance from
@@ -1532,7 +1545,7 @@ impl GraphField {
         // After the refusal above, so a wall that follows a ramp is told so by name. Nothing to
         // do, and nothing cloned, for a graph without one.
         if let Some(lowered) = super::with_infills_lowered(document, graph)? {
-            return Self::build(document, &lowered, tolerance_mm, cache);
+            return Self::build(document, &lowered, tolerance_mm, cache, exact);
         }
 
         // A block that carries its own turn becomes that block inside a placement, which is
@@ -2017,6 +2030,10 @@ impl GraphField {
                 Node::Point { at } => Op::Leaf(std::sync::Arc::new(crate::Point {
                     at: resolve_point(at, &resolve)?,
                 })),
+                // Incomplete, and skipped above with everything that reads it; answered by name
+                // here too, so a path that reached it some other way still refuses rather than
+                // drawing a hole as something.
+                Node::Empty => return Err(CompileError::EmptySlot { node: *id, slot: 0 }),
                 Node::Capsule {
                     ends,
                     start_radius,
@@ -2169,6 +2186,7 @@ impl GraphField {
                                 tolerance_mm,
                                 profile_reads_out_to(document, graph, *id),
                                 cache.as_deref_mut(),
+                                exact,
                             )
                             .into()
                         }
@@ -2193,6 +2211,7 @@ impl GraphField {
                                     tolerance_mm,
                                     profile_reads_out_to(document, graph, *id),
                                     cache.as_deref_mut(),
+                                    exact,
                                 )
                                 .into()
                             } else {
@@ -2320,6 +2339,7 @@ impl GraphField {
                                 tolerance_mm,
                                 profile_reads_out_to(document, graph, *id),
                                 cache.as_deref_mut(),
+                                exact,
                             )
                             .into()
                         }
@@ -2345,6 +2365,7 @@ impl GraphField {
                                 tolerance_mm,
                                 profile_reads_out_to(document, graph, *id),
                                 cache.as_deref_mut(),
+                                exact,
                             )
                             .into()
                         }
@@ -2464,6 +2485,14 @@ impl GraphField {
                     if leaning.is_none() && steepest == 0.0 {
                         rims.square = Some(1.0);
                     }
+                    // **Where the draft moves the walls in, the section is read against the
+                    // edges its walls make** (`thin_walls`): behind a thin tail the draft has
+                    // eaten, the section's distance and the inset say how far two planes are
+                    // and not the edge they meet in.
+                    let built = match crate::profile::thin_inset(h, draft_tangent, depth, *corners) {
+                        Some((deepest, slope)) => built.thinned(deepest, slope),
+                        None => built,
+                    };
                     let solid = ops.len();
                     ops.push(Op::Leaf(match leaning {
                         None => std::sync::Arc::new(crate::Extrusion {
@@ -2524,6 +2553,7 @@ impl GraphField {
                                 tolerance_mm,
                                 profile_reads_out_to(document, graph, *id),
                                 cache.as_deref_mut(),
+                                exact,
                             )
                             .into()
                         }
@@ -2544,6 +2574,7 @@ impl GraphField {
                                 tolerance_mm,
                                 profile_reads_out_to(document, graph, *id),
                                 cache.as_deref_mut(),
+                                exact,
                             )
                             .into()
                         }
@@ -3231,7 +3262,7 @@ impl GraphField {
                 .max(0.0);
             // No cache handed down: a leaf cache is keyed for one compile's borrow, and a mark
             // is a handful of nodes.
-            let own = Self::build(document, &alone, tolerance_mm, None)?;
+            let own = Self::build(document, &alone, tolerance_mm, None, exact)?;
             protect.push((std::sync::Arc::new(own), clearance));
         }
         let mut field = Self {

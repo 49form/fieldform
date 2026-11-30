@@ -272,6 +272,46 @@ impl App {
 
     /// `move`, `turn` and `scale`: one placement block over the target, or the placement the
     /// target already is, edited in place (`console_keys::placed`).
+    /// The cage block being worked on, while there is cage work: the cage the control mesh is,
+    /// with elements of it picked, a cage tool armed or the view in Cage mode (the test the
+    /// marking menu makes for its cage tables). `None` otherwise.
+    pub(crate) fn cage_in_work(&self) -> Option<NodeId> {
+        let cage_work = self.cage_tool.is_some() || self.cage_session.is_some() || self.view.mode == ViewMode::Polygon;
+        if self.control != ControlMesh::Cage || (self.selection.is_empty() && !cage_work) {
+            return None;
+        }
+        self.part_graph().nodes().find(|(_, n)| matches!(n, Node::Cage(c) if *c == self.active_cage)).map(|(id, _)| id)
+    }
+
+    /// How many placements stand in a chain straight over `target`.
+    pub(crate) fn placements_over(&self, target: NodeId) -> usize {
+        let graph = self.part_graph();
+        let mut at = target;
+        let mut count = 0;
+        while let Some(over) = graph
+            .nodes()
+            .filter(|(_, n)| matches!(n, Node::Transform { input, .. } if input.source() == Some(at)))
+            .map(|(id, _)| id)
+            .max_by_key(|id| id.raw())
+        {
+            at = over;
+            count += 1;
+        }
+        count
+    }
+
+    /// The middle of a cage block's points, in its own coordinates; the origin for anything
+    /// that is not a cage.
+    pub(crate) fn cage_centre(&self, cage_node: NodeId) -> nalgebra::Point3<f64> {
+        let mesh = match self.part_graph().node(cage_node) {
+            Some(Node::Cage(id)) => self.doc.cage_body(*id).map(|b| b.mesh()),
+            _ => None,
+        };
+        mesh.and_then(crate::cage_helpers::cage_hull)
+            .map(|(lo, hi)| nalgebra::center(&lo, &hi))
+            .unwrap_or_else(nalgebra::Point3::origin)
+    }
+
     pub(crate) fn apply_placing(&mut self, placing: console_keys::Placing, args: &Args) {
         let word = placing.word();
         let Ok(named) = self.named_target(word, args) else { return };
@@ -290,11 +330,62 @@ impl App {
         let Some(target) = named
             .and_then(|slot| slot.source())
             .or(self.selected_body.filter(|id| bodies.contains(id)))
+            // In the middle of cage work, the cage being worked on (item 138): Sub-D's Move, Turn
+            // and Scale are run with its elements picked, and no body selected.
+            .or_else(|| self.cage_in_work())
             .or(bodies.first().copied())
         else {
             self.warn(format!("Needs a body to {word}"));
             return;
         };
+        // The block under any placements already over the target: a cage placed once and selected
+        // afterwards is the placement, and is still a cage to place.
+        let base = {
+            let graph = self.part_graph();
+            let mut at = target;
+            while let Some(Node::Transform { input, .. }) = graph.node(at) {
+                match input.source() {
+                    Some(below) => at = below,
+                    None => break,
+                }
+            }
+            at
+        };
+        let on_cage = matches!(self.part_graph().node(base), Some(Node::Cage(_)));
+        // **A cage turns and scales about its own centre unless told otherwise** (item 138, the
+        // owner, 2026-11-12): its points are its only description, so the world's origin is
+        // nowhere in particular to it, and a cage far from it would swing away. Only where the
+        // placement made or edited sits straight over the cage, so the centre is in the frame the
+        // placement reads; under a deeper chain the origin stays the default.
+        let defaulted;
+        let args = if on_cage
+            && placing != console_keys::Placing::Move
+            && args.get("about").is_none()
+            && self.placements_over(base) <= 1
+        {
+            let c = self.cage_centre(base);
+            defaulted = args.clone().with("about", Value::Str(format!("{},{},{}", c.x, c.y, c.z)));
+            &defaulted
+        } else {
+            args
+        };
+        // **Three factors are refused on a cage, for now.** A stretch is a `Node::Scale`, which the
+        // overlay's placement does not compose -- it composes moves, turns and one factor -- so
+        // the surface would stretch away from the cage drawn and picked over it, the
+        // disagreement the picking rule exists to prevent.
+        if on_cage
+            && placing == console_keys::Placing::Scale
+            && args.get("by").is_some_and(|by| {
+                let parts: Vec<String> = by.text().split(',').map(|s| s.trim().to_string()).collect();
+                parts.len() == 3 && !(parts[0] == parts[1] && parts[1] == parts[2])
+            })
+        {
+            self.warn(
+                "A cage scales by one factor for now \u{2014} three would stretch its surface away from \
+                 the cage drawn over it. Scale by one factor, or move the cage's points with the manipulator",
+            );
+            return;
+        }
         // **The outermost placement already over the target is the one edited or wrapped.**
         // `target=part` names the body, and after one `move` the body sits inside a placement
         // the user never named; a second verb that wrapped the body again would place it twice
@@ -2268,7 +2359,19 @@ impl App {
     /// fixed and sections are added or taken out, and the line said afterwards says so.
     pub(crate) fn add_loft_body(&mut self, args: &Args) {
         self.refresh_profiles();
-        let (sections, spine, smooth) = match loft_asked(&self.doc, &self.curve_ui.profiles.loops, args) {
+        // A row's name read without its spaces as well as with them: a quoted word is a block's
+        // name to this console, so "Profile 2" cannot be written inside `sections=`, and
+        // `Profile2` is how a script names a row nobody has named.
+        let squeezed = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+        let profile_named = |name: &str| -> Option<CurveId> {
+            self.curve_ui
+                .profiles
+                .loops
+                .iter()
+                .filter_map(|l| l.first().copied())
+                .find(|key| squeezed(&self.profile_label(*key)) == squeezed(name))
+        };
+        let (sections, spine, smooth) = match loft_asked(&self.doc, &self.curve_ui.profiles.loops, &profile_named, args) {
             Ok(asked) => asked,
             Err(why) => {
                 self.warn(why);

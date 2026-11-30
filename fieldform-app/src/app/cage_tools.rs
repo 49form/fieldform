@@ -830,6 +830,16 @@ impl App {
     /// menu ran it without any: the faces picked for `deletefaces`, the two rims for `bridge`,
     /// the pair for `weld`, the rim edge for `fillhole`, the edge for `insertring`.
     pub(crate) fn cage_selection_args(&self, op: &str, args: &Args) -> Args {
+        // Crease on faces creases the outline of the region they make (item 137, the owner's
+        // ruling 2026-11-27): a patch becomes a sharp-edged panel, and a lone face its four
+        // edges. Picked edges are creased beside it.
+        if matches!(op, "cage.crease" | "cage.uncrease") && args.get("edges").is_none() {
+            let edges = self.crease_targets();
+            if !edges.is_empty() {
+                let text = edges.iter().map(|(a, b)| format!("{}-{}", a.index(), b.index())).collect::<Vec<_>>().join(",");
+                return args.clone().with("edges", Value::Str(text));
+            }
+        }
         let args = args_from_selection(op, args, self.selection.parts());
         // Bridge faces reads two regions, which the mesh tells apart: the selected faces split by
         // shared edges, and exactly two groups are the two sides.
@@ -938,6 +948,47 @@ pub(crate) fn args_from_selection(op: &str, args: &Args, picked: &[Selection]) -
     }
 }
 
+impl App {
+    /// The edges Crease would act on: the picked edges, and the outline of the picked faces.
+    pub(crate) fn crease_targets(&self) -> Vec<(VertexId, VertexId)> {
+        let picked = self.selection.parts();
+        let faces: Vec<FaceId> = picked.iter().filter_map(|s| if let Selection::Face(f) = s { Some(*f) } else { None }).collect();
+        let mut edges: Vec<(VertexId, VertexId)> =
+            picked.iter().filter_map(|s| if let Selection::Edge(a, b) = s { Some((*a, *b)) } else { None }).collect();
+        for e in outline_edges(self.cage(), &faces) {
+            if !edges.iter().any(|&(a, b)| (a, b) == e || (b, a) == e) {
+                edges.push(e);
+            }
+        }
+        edges
+    }
+
+    /// Whether everything Crease would act on is creased already, so its slot reads Uncrease.
+    pub(crate) fn picked_all_creased(&self) -> bool {
+        let edges = self.crease_targets();
+        !edges.is_empty() && edges.iter().all(|&(a, b)| self.cage().is_creased(a, b))
+    }
+}
+
+/// The outline of a region of faces: every edge of theirs that only one of them uses, in the
+/// order the faces and their corners first meet it. A lone face is its four edges; two faces
+/// side by side are six, the shared one inside the region and left out.
+pub(crate) fn outline_edges(mesh: &QuadMesh, faces: &[FaceId]) -> Vec<(VertexId, VertexId)> {
+    let mut seen: Vec<((VertexId, VertexId), usize)> = Vec::new();
+    for &f in faces {
+        let v = mesh.face_vertices(f);
+        for k in 0..4 {
+            let (a, b) = (v[k], v[(k + 1) % 4]);
+            let key = if a.index() < b.index() { (a, b) } else { (b, a) };
+            match seen.iter_mut().find(|(e, _)| *e == key) {
+                Some((_, count)) => *count += 1,
+                None => seen.push((key, 1)),
+            }
+        }
+    }
+    seen.into_iter().filter(|(_, count)| *count == 1).map(|(e, _)| e).collect()
+}
+
 /// Edges grouped into chains by shared vertices.
 fn chains_of(edges: &[(VertexId, VertexId)]) -> Vec<Vec<(VertexId, VertexId)>> {
     let mut chains: Vec<Vec<(VertexId, VertexId)>> = Vec::new();
@@ -985,6 +1036,23 @@ mod tests {
 
     fn text(args: &Args, key: &str) -> Option<String> {
         args.get(key).map(|v| v.text())
+    }
+
+    /// **A region's outline is the edges only one of its faces uses** (item 137's Crease on
+    /// faces): a lone face is its four edges, two neighbours six, and a closed cube none.
+    #[test]
+    fn a_regions_outline_is_the_edges_only_one_of_its_faces_uses() {
+        let cube = fieldform_cage::Cage::cube_of(10.0);
+        let mesh = cube.mesh();
+        let faces: Vec<FaceId> = (0..mesh.face_count()).map(FaceId::from_index).collect();
+        assert_eq!(outline_edges(mesh, &faces[..1]).len(), 4);
+        let neighbour = faces[1..]
+            .iter()
+            .copied()
+            .find(|&f| mesh.face_vertices(f).iter().filter(|v| mesh.face_vertices(faces[0]).contains(v)).count() == 2)
+            .expect("a face beside the first");
+        assert_eq!(outline_edges(mesh, &[faces[0], neighbour]).len(), 6);
+        assert!(outline_edges(mesh, &faces).is_empty(), "a closed cube has no outline");
     }
 
     /// **Every cage verb a key or a menu can run reads its elements from the selection**, under

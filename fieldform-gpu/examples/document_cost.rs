@@ -535,9 +535,11 @@ fn main() {
                         reads = fieldform_field::reads_widened(reads, fieldform_gpu::Occlusion::reach(size * 0.5));
                     }
                     let (lo, hi) = profile.bounds();
-                    let bake = fieldform_field::bake_cells((hi - lo).max(), profile_tolerance(), reads)
-                        .map(|cells| profile.baked_landing(cells, reads, lands))
-                        .and_then(|p| p.bake().cloned());
+                    let profile = match fieldform_field::bake_cells((hi - lo).max(), profile_tolerance(), reads) {
+                        Some(cells) => profile.baked_landing(cells, reads, lands),
+                        None => profile,
+                    };
+                    let bake = fieldform_field::extrude_thinned(doc, graph, node, profile).shader_bake();
                     (points, bake)
                 }
                 // A wall's three polylines and a mitred draft's corners, from the kernel's own
@@ -573,7 +575,8 @@ fn main() {
         // `FIELDFORM_VARIANT` names a piece of the source to cut before the build, so its share is
         // the difference: `no_outline` reads the bake where the march would read the outline,
         // `no_exact_normal` the same in the normal pass, `no_back` leaves out the step back
-        // out of an outline a ray reads itself inside,
+        // out of an outline a ray reads itself inside, `no_thin` reads a drafted section plainly
+        // behind an edge its draft has eaten,
         // `no_wedge_normal` returns a constant for a wedge's differenced normal, `no_normal` for
         // every normal, `no_wedge_outside` reads the wedge's own section where the hard caps would
         // land, `no_rim` makes every rim read the hard corner, `no_shadow` and `no_occlusion` cut
@@ -637,6 +640,9 @@ fn main() {
                 // A field plane read from the bake, as a ray's every other reading is, where it
                 // would walk the outline whole (`whole_reads`).
                 "no_whole" => cut(&mut program.source, "whole_reads = true;", "whole_reads = false;"),
+                // A drafted section read against the edges its walls leave (`thin_lift`), cut: the
+                // plain reading behind an edge the draft has eaten, in both passes.
+                "no_thin" => cut(&mut program.source, "if (depth.thin > 0.5) {", "if (false) {"),
                 // A ray that reads itself inside an outline backing out of it (`EXACT_BACKS`), cut:
                 // what the branch costs a march that never takes it.
                 "no_back" => cut(
@@ -837,6 +843,10 @@ fn main() {
             "  occlude pipeline: module {module_ms:.0} ms, pipeline {occlude_ms:.0} ms{}",
             if variant.is_empty() { String::new() } else { format!(" ({variant})") }
         );
+        // And the shadow catcher's, which only a document with a light-and-shadow block's plane
+        // asks for, compiled beside the occlusion's.
+        let (module_ms, catcher_ms) = renderer.time_catcher_pipeline();
+        println!("  catcher pipeline: module {module_ms:.0} ms, pipeline {catcher_ms:.0} ms");
         // And the reflected march's, which a still of a chrome, glossy or clear-coated part asks
         // for beside the occlusion's: each entry point it is made of, since each is a pipeline
         // and they are compiled side by side.

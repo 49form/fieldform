@@ -179,6 +179,10 @@ pub struct Camera {
     /// third march, after occlusion and the shadow (backlog item 54). A per-frame decision made
     /// from the material by [`Reflections::for_material`], since the material is a uniform.
     pub reflections: Option<Reflections>,
+    /// The light-and-shadow block's plane and the point lights whose shadows it catches, or
+    /// `None` for none this frame (backlog item 164). Marched by the still's occlusion pass at the
+    /// pixels that miss the part and meet the plane, so it is set where occlusion is.
+    pub shadows: Option<ShadowCatcher>,
     /// The image this frame is one tile of, or `None` for a frame that is the whole picture.
     ///
     /// An image too large for one set of targets -- a print at ten thousand pixels across
@@ -387,9 +391,40 @@ impl Camera {
             // The common case: a program generated from the document it is about to draw.
             cull: true,
             reflections: None,
+            shadows: None,
             tile: None,
         }
     }
+}
+
+/// A plane that catches the point lights' shadows (backlog item 164): it shows nothing but the
+/// shadows, darkening the background where they fall, and only over the disc it is given, which
+/// sizes it to the part.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowCatcher {
+    /// Unit normal: the shadows fall on the side it points to.
+    pub normal: Vector3<f64>,
+    /// A point on the plane.
+    pub origin: Point3<f64>,
+    /// The middle of the disc it is drawn over, on the plane.
+    pub centre: Point3<f64>,
+    /// The disc's radius.
+    pub radius: f64,
+    /// How dark a full shadow is, nought to one.
+    pub darkness: f64,
+    /// The shadow's falloff in millimetres: its edge as soft as a light that wide, and its fade
+    /// with distance from what casts it ten times as long.
+    pub falloff: f64,
+    /// The point lights that cast on it: where each is, how bright, and how far it reaches
+    /// (nought, no limit). At most [`ShadowCatcher::MAX_LIGHTS`].
+    pub lights: [([f64; 3], f64, f64); ShadowCatcher::MAX_LIGHTS],
+    /// How many of `lights` there are.
+    pub count: usize,
+}
+
+impl ShadowCatcher {
+    /// The most lights a catcher marches toward, which is the most the block holds.
+    pub const MAX_LIGHTS: usize = 5;
 }
 
 /// Which of a material's specular lobes a reflected ray stands in for.
@@ -482,6 +517,12 @@ pub(crate) struct CameraUniform {
     scene: [f32; 4],
     tile: [u32; 4],
     reflect: [f32; 4],
+    // The shadow catcher: its plane (normal, offset), its disc (centre, radius), how it looks
+    // (darkness, falloff, light count, on) and its lights (where, reach; then brightness).
+    catcher: [f32; 4],
+    catcher_disc: [f32; 4],
+    catcher_look: [f32; 4],
+    catcher_lights: [[f32; 4]; 2 * ShadowCatcher::MAX_LIGHTS],
 }
 
 /// The camera as the shaders read it. Shared by the readback path and the presented one, so
@@ -587,6 +628,34 @@ pub(crate) fn camera_uniform(
             ],
             None => [0.0; 4],
         },
+        catcher: match camera.shadows {
+            Some(s) => {
+                let n = s.normal.try_normalize(1e-12).unwrap_or_else(Vector3::z);
+                [n.x as f32, n.y as f32, n.z as f32, n.dot(&s.origin.coords) as f32]
+            }
+            None => [0.0, 0.0, 1.0, 0.0],
+        },
+        catcher_disc: match camera.shadows {
+            Some(s) => [s.centre.x as f32, s.centre.y as f32, s.centre.z as f32, s.radius as f32],
+            None => [0.0; 4],
+        },
+        // `w` nought is how the shaders read "no catcher this frame".
+        catcher_look: match camera.shadows {
+            Some(s) if s.count > 0 => {
+                [s.darkness.clamp(0.0, 1.0) as f32, s.falloff.max(1e-3) as f32, s.count.min(ShadowCatcher::MAX_LIGHTS) as f32, 1.0]
+            }
+            _ => [0.0; 4],
+        },
+        catcher_lights: {
+            let mut rows = [[0.0; 4]; 2 * ShadowCatcher::MAX_LIGHTS];
+            if let Some(s) = camera.shadows {
+                for (i, (at, brightness, reach)) in s.lights.iter().take(s.count.min(ShadowCatcher::MAX_LIGHTS)).enumerate() {
+                    rows[2 * i] = [at[0] as f32, at[1] as f32, at[2] as f32, reach.max(0.0) as f32];
+                    rows[2 * i + 1] = [brightness.max(0.0) as f32, 0.0, 0.0, 0.0];
+                }
+            }
+            rows
+        },
     }
 }
 
@@ -679,6 +748,16 @@ struct CurveSpan {
     /// Fine cells along the edge of one list cell (`ShaderBake::list_cells`): eight, or four, two
     /// or one. Eight where there is no bake, so that nothing divides by nought.
     list_cells: u32,
+    /// The pairs of walls an inward draft closes on (`ShaderBake::thin`): where the grid's
+    /// nodes start in the bake buffer, one entry a node as `f32` and "no pair" negative, with
+    /// the pairs straight after them at ten numbers each; nodes across and up, nought for a
+    /// section with none; and the grid's lower corner and spacing.
+    thin_start: u32,
+    thin_wide: u32,
+    thin_high: u32,
+    thin_lo_x: f32,
+    thin_lo_y: f32,
+    thin_cell: f32,
 }
 
 /// How many segments a leaf of the segment tree holds, at most. Eight, the top of the plan's
@@ -1220,6 +1299,11 @@ impl StillParts {
         self.make("occlude", "occlude", "still occlusion", "occlusion or shadow")
     }
 
+    /// The shadow catcher's march; see [`Renderer::catch_pipeline`].
+    fn catcher(&self) -> Option<wgpu::ComputePipeline> {
+        self.make("catch shadows", "catch_shadows", "the shadow catcher", "a shadow on the plane")
+    }
+
     /// The still's reflected march and the pipeline that reads its hits' normals; see
     /// [`Renderer::reflect_pipeline`].
     ///
@@ -1286,6 +1370,9 @@ pub struct Renderer {
     /// The still tier's occlusion and shadow, made on the first still frame -- see
     /// [`Pipelines::occlude`].
     occlude_pipeline: std::sync::Arc<std::sync::OnceLock<Option<wgpu::ComputePipeline>>>,
+    /// The shadow catcher's march (backlog item 164), made on the first still frame of a document
+    /// with a catcher and never for one without.
+    catch_pipeline: std::sync::Arc<std::sync::OnceLock<Option<wgpu::ComputePipeline>>>,
     /// The still tier's reflected march and its hits' normals (item 54), made on the first still
     /// frame that asks for them, for the reason `occlude` is lazy: each inlines the whole field
     /// again.
@@ -1367,6 +1454,11 @@ pub struct Renderer {
 /// A drag that costs a section its bake is therefore a new text, and a new pipeline, and never a
 /// stale one reading a grid it does not have.
 ///
+/// **A bake handed up for a section's pairs of walls alone is no bake** (`Profile::shader_bake`):
+/// counted as one, it cut the walk for the very section that needed it, and the normal pass read
+/// that extrude as 1e30 everywhere -- a blend beside it then took its whole normal from the other
+/// operand, 83 degrees off on average, while every surface stood where it should.
+///
 /// **So asking whether a pipeline is the one wanted means asking this**, and never comparing
 /// [`Renderer::source`] with `program.source`. The two differ in every document, since the walk is
 /// in the prelude whatever the graph holds and a graph with no sections has all of them baked. That
@@ -1378,7 +1470,7 @@ pub fn compiled_source(
 ) -> String {
     let every_section_baked = program.curves.iter().zip(curves.iter()).all(|(use_, (_, bake))| {
         !matches!(use_, crate::codegen::CurveUse::Profile(_) | crate::codegen::CurveUse::Wall(..))
-            || bake.is_some()
+            || bake.as_ref().is_some_and(|bake| bake.has_grid())
     });
     if every_section_baked {
         program.source.replacen(
@@ -1485,6 +1577,8 @@ struct Pipelines {
     /// `OnceLock` rather than a `Cell`, because a renderer is handed out behind `&self` and must
     /// stay `Sync`.
     occlude: std::sync::Arc<std::sync::OnceLock<Option<wgpu::ComputePipeline>>>,
+    /// The shadow catcher's march, lazy for the reason `occlude` is.
+    catch: std::sync::Arc<std::sync::OnceLock<Option<wgpu::ComputePipeline>>>,
     /// The still's reflected march and its hits' normals (item 54), lazy for the reason `occlude`
     /// is: each inlines the whole field again, and most frames never ask for them.
     reflect: std::sync::Arc<std::sync::OnceLock<Option<ReflectPipelines>>>,
@@ -1512,6 +1606,7 @@ impl Pipelines {
             skip: self.skip.clone(),
             cull: self.cull.clone(),
             occlude: self.occlude.clone(),
+            catch: self.catch.clone(),
             reflect: self.reflect.clone(),
             still_worker: self.still_worker.clone(),
             module: self.module.clone(),
@@ -1807,6 +1902,14 @@ impl Renderer {
         self.occlude_pipeline.get_or_init(|| self.still_parts().occlude()).as_ref()
     }
 
+    /// The shadow catcher's march, for a still frame with occlusion and a catcher -- made here
+    /// where no worker made it first, for the reason [`Self::occlude_pipeline`] is.
+    pub(crate) fn catch_pipeline(&self, camera: &Camera) -> Option<&wgpu::ComputePipeline> {
+        camera.occlusion?;
+        camera.shadows?;
+        self.catch_pipeline.get_or_init(|| self.still_parts().catcher()).as_ref()
+    }
+
     /// What making the still's two lazy pipelines needs, owned, so a worker can make them.
     fn still_parts(&self) -> StillParts {
         StillParts {
@@ -1822,6 +1925,7 @@ impl Renderer {
     /// Never waits.
     pub fn still_pipelines_ready(&self, camera: &Camera) -> bool {
         (camera.occlusion.is_none() || self.occlude_pipeline.get().is_some())
+            && (camera.occlusion.is_none() || camera.shadows.is_none() || self.catch_pipeline.get().is_some())
             && (camera.reflections.is_none() || self.reflect_pipeline.get().is_some())
     }
 
@@ -1840,6 +1944,7 @@ impl Renderer {
         }
         let parts = self.still_parts();
         let occlude = camera.occlusion.is_some().then(|| self.occlude_pipeline.clone());
+        let catcher = (camera.occlusion.is_some() && camera.shadows.is_some()).then(|| self.catch_pipeline.clone());
         let reflect = camera.reflections.is_some().then(|| self.reflect_pipeline.clone());
         let flag = self.still_worker.clone();
         let spawned = std::thread::Builder::new().name("still pipelines".to_string()).spawn(move || {
@@ -1856,10 +1961,23 @@ impl Renderer {
                     })
                     .expect("a thread to compile on")
             });
+            // The catcher's beside them too: a third pipeline on a third thread.
+            let caught = catcher.map(|cell| {
+                let parts = parts.clone();
+                std::thread::Builder::new()
+                    .name("still pipelines: shadow catcher".to_string())
+                    .spawn(move || {
+                        cell.get_or_init(|| parts.catcher());
+                    })
+                    .expect("a thread to compile on")
+            });
             if let Some(cell) = occlude {
                 cell.get_or_init(|| parts.occlude());
             }
             if let Some(worker) = beside {
+                let _ = worker.join();
+            }
+            if let Some(worker) = caught {
                 let _ = worker.join();
             }
             // Free to send another for a later still that asks for one this one did not.
@@ -1886,6 +2004,12 @@ impl Renderer {
     /// walk's door (spec the round chamfer spec §4.4). The module is dropped on return.
     pub fn time_occlude_pipeline(&self, surgery: &dyn Fn(&str) -> String) -> (f64, f64) {
         self.time_entry_pipeline("occlude", surgery)
+    }
+
+    /// The same for the shadow catcher's `catch_shadows` entry (backlog item 164), which only a
+    /// document with a light-and-shadow block's plane asks for.
+    pub fn time_catcher_pipeline(&self) -> (f64, f64) {
+        self.time_entry_pipeline("catch_shadows", &|s| s.to_string())
     }
 
     /// The same measurement of any entry point of the module, by name. The still's reflected
@@ -1956,6 +2080,14 @@ impl Renderer {
                 pass.dispatch_workgroups(across, down, deep);
             }
         }
+        // The shadow catcher's march, over every pixel of the band: it marches the ones that
+        // missed the part and meet the plane, after `occlude`, which leaves a miss alone.
+        if let Some(catcher) = self.catch_pipeline(camera) {
+            pass.set_pipeline(catcher);
+            pass.set_bind_group(0, groups[0], &[]);
+            pass.set_bind_group(1, groups[1], &[]);
+            pass.dispatch_workgroups(width.div_ceil(8), rows.div_ceil(8), 1);
+        }
         // The reflected march, after the primary one it reads and in the same pass: every hit
         // pixel of the band, as the primary march was dispatched. Nothing at all when the frame
         // does not ask, which is every draft and every still of a matte part.
@@ -1994,6 +2126,7 @@ impl Renderer {
             // Shared, so a rebuild that keeps the pipelines keeps a still that was already made
             // rather than paying for it again on the next still frame.
             occlude: self.occlude_pipeline.clone(),
+            catch: self.catch_pipeline.clone(),
             reflect: self.reflect_pipeline.clone(),
             still_worker: self.still_worker.clone(),
             module: self.module.clone(),
@@ -2213,13 +2346,21 @@ impl Renderer {
                 reach: 0.0,
                 crease_start: 0,
                 list_cells: 8,
+                thin_start: 0,
+                thin_wide: 0,
+                thin_high: 0,
+                thin_lo_x: 0.0,
+                thin_lo_y: 0.0,
+                thin_cell: 1.0,
             };
-            if let Some(baked) = bake {
+            // The grid where there is one -- a section handed up for its wall pairs alone has
+            // none (`Profile::shader_bake`) and is walked -- and the pairs either way.
+            let packed = bake.as_ref().map(|baked| baked.for_shader());
+            if let Some(b) = packed.as_ref().filter(|b| b.wide > 0) {
                 // All three parts in one buffer, in this order, with the span saying where each
                 // begins. The page is written as `f32` alongside the samples rather than as a
                 // buffer of its own: an index survives a round trip through `f32` exactly at
                 // these sizes, and "no block" is any negative number, which an index never is.
-                let b = baked.for_shader();
                 span.coarse_start = bake_values.len() as u32;
                 bake_values.extend_from_slice(b.coarse);
                 span.page_start = bake_values.len() as u32;
@@ -2251,6 +2392,25 @@ impl Renderer {
                 span.cell = b.cell as f32;
                 span.margin = b.margin as f32;
                 span.coarse_margin = b.coarse_margin as f32;
+            }
+            if let Some(thin) = packed.as_ref().and_then(|b| b.thin) {
+                    let (wide, high) = thin.size();
+                    span.thin_start = bake_values.len() as u32;
+                    span.thin_wide = wide as u32;
+                    span.thin_high = high as u32;
+                    span.thin_lo_x = thin.lo().x as f32;
+                    span.thin_lo_y = thin.lo().y as f32;
+                    span.thin_cell = thin.cell() as f32;
+                    bake_values.extend(thin.nodes().iter().map(|pair| {
+                        if *pair == fieldform_field::NO_THIN_PAIR { -1.0 } else { *pair as f32 }
+                    }));
+                    for pair in thin.pairs() {
+                        for wall in [pair.first, pair.second] {
+                            bake_values.extend(
+                                [wall.normal.x, wall.normal.y, wall.offset, wall.at, wall.bulge].map(|v| v as f32),
+                            );
+                        }
+                    }
             }
             // Each point with the arc length from the curve's start in `w`, summed in `f64`
             // from the points as given; then the tree over the segments, so the shader can
@@ -2307,6 +2467,12 @@ impl Renderer {
                 reach: 0.0,
                 crease_start: 0,
                 list_cells: 8,
+                thin_start: 0,
+                thin_wide: 0,
+                thin_high: 0,
+                thin_lo_x: 0.0,
+                thin_lo_y: 0.0,
+                thin_cell: 1.0,
             });
         }
 
@@ -2556,6 +2722,7 @@ impl Renderer {
                 skip,
                 cull,
                 occlude: std::sync::Arc::new(std::sync::OnceLock::new()),
+                catch: std::sync::Arc::new(std::sync::OnceLock::new()),
                 reflect: std::sync::Arc::new(std::sync::OnceLock::new()),
                 still_worker: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 module,
@@ -2603,6 +2770,7 @@ impl Renderer {
             normal_pipeline: pipelines.normal,
             skip_pipeline: pipelines.skip,
             occlude_pipeline: pipelines.occlude,
+            catch_pipeline: pipelines.catch,
             reflect_pipeline: pipelines.reflect,
             still_worker: pipelines.still_worker,
             module: pipelines.module,
@@ -3321,6 +3489,45 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The normal pass keeps its walk for a section handed up with pairs of walls and no
+    /// grid.** Such a section is walked by both passes; counted as baked, its walk was cut and
+    /// the normal pass read it as 1e30 everywhere. A section with a grid is still cut, and one
+    /// with neither still walked.
+    #[test]
+    fn a_section_with_pairs_of_walls_and_no_grid_keeps_the_normal_passs_walk() {
+        use fieldform_scene::{Curve, CurveId, Document, Graph, Node, Outline, ParamRef, Sides, Sweep};
+        let points = [(-300.0, 0.0), (100.0, -30.0), (180.0, 0.0), (100.0, 30.0)];
+        let mut doc = Document::new();
+        let curve = CurveId::new();
+        let world: Vec<Point3<f64>> = points.iter().map(|&(x, y)| Point3::new(x, y, 0.0)).collect();
+        doc.curves.insert(curve, Curve::polyline(curve, "kite", world.clone(), true).expect("closed"));
+        let mut graph = Graph::empty();
+        graph.add(Node::Extrude {
+            rims: Default::default(),
+            outline: Outline::closed(curve),
+            sweep: Sweep::Normal,
+            height: ParamRef::Literal(300.0),
+            start: ParamRef::Literal(0.0),
+            sides: Sides::One,
+            draft: ParamRef::Literal(-3.0),
+            corners: Default::default(),
+        });
+        let program = crate::generate(&doc, &graph).expect("a drafted kite generates");
+        let walk = "    return profile_distance(index, q); // unbaked-section-walk";
+        let flat = || {
+            fieldform_field::Profile::new(points.iter().map(|&(x, y)| nalgebra::Point2::new(x, y)).collect())
+                .expect("a kite")
+        };
+        let thinned = flat().thinned(15.7, 3f64.to_radians().tan());
+        let pairs = thinned.shader_bake().expect("the pairs go up without a grid");
+        assert!(!pairs.has_grid() && pairs.for_shader().thin.is_some());
+        assert!(compiled_source(&program, &[(world.clone(), Some(pairs))]).contains(walk));
+        assert!(compiled_source(&program, &[(world.clone(), None)]).contains(walk));
+        let grid = thinned.baked(256, (0.0, 20.0)).shader_bake().expect("a grid");
+        assert!(grid.has_grid());
+        assert!(!compiled_source(&program, &[(world, Some(grid))]).contains(walk));
+    }
 
     /// **An atlas is kept exactly when it would be packed from the same bands, in the same
     /// order.** The same bands, not equal ones: the order is the slabs' layers, and a band made

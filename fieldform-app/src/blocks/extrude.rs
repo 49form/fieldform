@@ -223,7 +223,7 @@ impl App {
             );
         }
         ui.separator();
-        let new_rims = self.rims_controls(ui, rims);
+        let new_rims = self.rims_controls(ui, rims, [&new_outline]);
         if new_outline != outline
             || new_sweep != sweep
             || new_start != start

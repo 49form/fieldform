@@ -50,7 +50,10 @@ impl App {
         // owner, 2026-10-24: a right-click while inserting an edge opened the field's menu).
         let cage_work = self.cage_tool.is_some() || self.cage_session.is_some() || self.view.mode == ViewMode::Polygon;
         if self.control == ControlMesh::Cage && (!self.selection.is_empty() || cage_work) {
-            return Subject::CageElements;
+            // The kind picked last, and the face table with nothing picked: what most cage work
+            // starts from (item 137). The element under the pointer outranks both, in
+            // `open_marking_menu`.
+            return self.selection.parts().last().and_then(cage_subject_of).unwrap_or(Subject::CageFaces);
         }
         if let Some(id) = self.selected_body {
             return match self.part_graph().node(id) {
@@ -68,18 +71,19 @@ impl App {
 
     pub(crate) fn open_marking_menu(&mut self, at: egui::Pos2) {
         let mut subject = self.marking_subject();
-        // In Field + Cage, a right-click *on the cage* is the cage's menu too, whatever is
-        // selected: the cage is drawn there to be worked on (the owner, 2026-10-24).
-        if subject != Subject::CageElements
-            && self.control == ControlMesh::Cage
+        // A right-click *on the cage* opens the table for the element under the pointer, whatever
+        // is selected: the cage is drawn there to be worked on (the owner, 2026-10-24), and the
+        // menu is aware of what it was opened on (item 137, the owner's ruling 2026-11-27 that a
+        // mixed selection takes the kind under the pointer).
+        if self.control == ControlMesh::Cage
             && self.view.mode.cage_is_editable()
             && let Some(rect) = self.viewport_rect
             && rect.contains(at)
         {
             let aspect = rect.width() / rect.height().max(1.0);
             let under = pick(self.control(), &self.control_placement(), &self.cage_mesh, &self.camera, aspect, rect, at);
-            if !matches!(under, Selection::None) {
-                subject = Subject::CageElements;
+            if let Some(kind) = cage_subject_of(&under) {
+                subject = kind;
             }
         }
         self.tools.marking = Some(MarkingMenu { at, subject, dragging: false, join: None, lead_for: None });
@@ -320,7 +324,16 @@ impl App {
             return;
         }
         let ctx_now = self.command_context();
-        let table = marking::slots(menu.subject);
+        let mut table = marking::slots(menu.subject);
+        // Crease reads Uncrease where everything it would crease already is (item 137): one
+        // direction for the pair, and the word says which it will do.
+        if menu.subject.is_cage_elements() && self.picked_all_creased() {
+            for slot in table.iter_mut() {
+                if *slot == Some("cage.crease") {
+                    *slot = Some("cage.uncrease");
+                }
+            }
+        }
         // What each slot would run, and whether it may. A join's ring is about the join it was
         // opened on, not the selection its entries ask for when run from anywhere else.
         let on_join = menu.join;
@@ -439,5 +452,16 @@ impl App {
             None if close => {}
             None => self.tools.marking = Some(menu),
         }
+    }
+}
+
+/// The cage table for a picked element: faces, edges or vertices (item 137), or `None` for no
+/// element.
+fn cage_subject_of(part: &Selection) -> Option<Subject> {
+    match part {
+        Selection::Face(_) => Some(Subject::CageFaces),
+        Selection::Edge(..) => Some(Subject::CageEdges),
+        Selection::Vertex(_) => Some(Subject::CageVertices),
+        Selection::None => None,
     }
 }

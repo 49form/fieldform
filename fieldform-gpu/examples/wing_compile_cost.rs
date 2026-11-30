@@ -217,9 +217,11 @@ fn curves_for(
                     profile.points().iter().map(|p| Point3::new(p.x, p.y, 0.0)).collect();
                 let reads = fieldform_field::profile_reads_out_to(doc, graph, node);
                 let (lo, hi) = profile.bounds();
-                let bake = fieldform_field::bake_cells((hi - lo).max(), TOLERANCE_MM, reads)
-                    .map(|cells| profile.baked(cells, reads))
-                    .and_then(|p| p.bake().cloned());
+                let profile = match fieldform_field::bake_cells((hi - lo).max(), TOLERANCE_MM, reads) {
+                    Some(cells) => profile.baked(cells, reads),
+                    None => profile,
+                };
+                let bake = fieldform_field::extrude_thinned(doc, graph, node, profile).shader_bake();
                 (points, bake)
             }
             fieldform_gpu::CurveUse::Point(_) => unreachable!("nothing here attracts"),

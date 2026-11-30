@@ -716,6 +716,10 @@ fn build() -> Vec<Command> {
         op("block.unlock", "unlock", "Unlock")
             .hint("Lets a locked block be deleted and used again: `unlock target=Sphere_0`, or the \
                    selected one."),
+        op("notebook.sections", "notebook", "Notebook sections")
+            .hint("The block list's sections, one edit a line: `notebook add=\"Wheels\" after=\"Frame\"`, \
+                   `rename=\"Frame\" to=\"Chassis\"`, `move=\"Wheels\" by=-1`, `collapse=` or `expand=`, \
+                   `put=\"Sphere_0\" into=\"Wheels\"`, `delete=\"Wheels\"`."),
         op("block.rename", "rename", "Rename...").menu(EDIT, 1).when(something_selected)
             .keys(&["F2"])
             .hint("A new name for the selected row, typed into the row. From the console any row by \
@@ -962,7 +966,8 @@ fn build() -> Vec<Command> {
             .hint("Passes a solid through two or more closed curves in turn, along a centerline — \
                    a curve you name, or one built from the first and last sections. Takes every \
                    closed curve in the document to start with; the block is where sections are \
-                   added, removed and put in order. With fewer than two to take, or \
+                   added, removed and put in order. `sections=` names curves or profile rows \
+                   (`Profile2` for an unnamed row). With fewer than two to take, or \
                    `sections=none`, the loft is made empty and waits for them."),
         op("create.pipe", "pipe", "Pipe").menu(SWEEP, 0).keys(&["Shift+P"]).session(PIPE_P).inputs(PIPE_IN)
             .aliases(&["tube"])
@@ -1102,7 +1107,8 @@ fn build() -> Vec<Command> {
         op("cage.crease", "crease", "Crease").menu(SUBD, 0).when(cage_control)
             .hint("Makes the selected edges sharp: the surface folds along them instead of \
                    rounding over. Click an edge, double-click for its whole loop, then Crease; or \
-                   `crease edges=0-1,1-2`. Creased edges draw thicker, in magenta."),
+                   `crease edges=0-1,1-2`. On faces it creases their outline, so a patch becomes \
+                   a sharp-edged panel. Creased edges draw thicker, in magenta."),
         op("cage.uncrease", "uncrease", "Uncrease").menu(SUBD, 0).when(cage_control)
             .hint("Makes the selected creased edges round again: `uncrease edges=0-1,1-2`."),
         op("cage.bridge_faces", "bridgefaces", "Bridge faces").menu(SUBD, 0).when(cage_control)
@@ -1181,15 +1187,20 @@ fn build() -> Vec<Command> {
             .hint("Version, build and the third-party notice."),
 
         // ------------------------------------------------------ reached by typing or a key
+        // Move, Turn and Scale are also in the Sub-D menu (item 138, the owner, 2026-11-12): a cage's
+        // points are its only description, so a placement is the one controlled way to move or size
+        // it, and the rest of the blocks carry their size and place among their own numbers.
         // `move target=box by=10,0,0`, `turn … by=0,0,45 about=0,0,0`, `scale … by=2`: each
         // wraps its target in one placement block, or adds to the placement it already is.
-        op("modify.move", "move", "Move").session(MOVE_P).inputs(BODY).aliases(&["translate"])
+        op("modify.move", "move", "Move").menu(SUBD, 3).session(MOVE_P).inputs(BODY).aliases(&["translate"])
             .hint("Moves a block by a vector, folding into the placement it already has."),
-        op("modify.turn", "turn", "Turn").session(TURN_P).inputs(BODY).aliases(&["rotate"])
-            .hint("Turns a block by three angles about a point."),
-        op("modify.scale", "scale", "Scale").session(SCALE_P).inputs(BODY).aliases(&["resize"])
+        op("modify.turn", "turn", "Turn").menu(SUBD, 3).session(TURN_P).inputs(BODY).aliases(&["rotate"])
+            .hint("Turns a block by three angles about a point; a Sub-D cage turns about its own \
+                   centre unless `about=` says otherwise."),
+        op("modify.scale", "scale", "Scale").menu(SUBD, 3).session(SCALE_P).inputs(BODY).aliases(&["resize"])
             .hint("Scales a block about a point: `scale by=2` folds into its placement; \
-                   `scale by=1.5,0.7,1` stretches it along three axes as a block of its own."),
+                   `scale by=1.5,0.7,1` stretches it along three axes as a block of its own. A \
+                   Sub-D cage scales about its own centre, by one factor."),
         op("create.line", "line", "Line").session(&[])
             .hint("A straight curve: `line p0=0,0,0 p1=40,0,0` places one now; `line` alone starts \
                    clicking."),
@@ -1242,6 +1253,17 @@ fn build() -> Vec<Command> {
                    alone, says which."),
         op("view.environment", "environment", "Environment").aliases(&["lighting", "studio"])
             .hint("The lighting the part is shown in: `environment name=zebra`."),
+        op("view.lights", "lights", "Light and shadow").menu(VIEW, 2)
+            .hint("The light-and-shadow block: the view's three studio lights brought into the document as they \
+                   are, beside which a light fixed in the world casts its shadow on a plane. `lights` makes it, \
+                   `lights hidden=1` lights the part with the view's own again, `lights -remove` deletes it."),
+        op("view.light", "light", "Light")
+            .hint("A light of the light-and-shadow block: `light 'Lamp' at=0,0,200 reach=800 intensity=2 \
+                   colour=1,0.9,0.8` adds one fixed in the world, or changes the light of that name; \
+                   `toward=right,up,back` aims a studio light; `light 'Lamp' -remove` takes it out."),
+        op("view.shadow_plane", "shadowplane", "Shadow plane")
+            .hint("Where the point lights' shadows fall: `shadowplane origin=0,0,0 axis=z darkness=0.6 \
+                   falloff=5`, or `on=<plane block>`."),
         op("view.perf", "perf", "Performance log")
             .hint("A line per traced frame into a file beside the console's, saying what it cost."),
         op("view.estimate", "estimate", "Estimate lattice")
@@ -1718,6 +1740,7 @@ mod tests {
             ("hide", "view.toggle_visibility"), ("mode", "view.cycle_mode"),
             ("material", "part.set_material"), ("critical", "part.critical"), ("verify", "part.verify"),
             ("environment", "view.environment"), ("grid", "view.grid"),
+            ("lights", "view.lights"), ("light", "view.light"), ("shadowplane", "view.shadow_plane"),
             ("isophotes", "evaluate.isophotes"), ("highlights", "evaluate.highlights"),
             ("curvature", "evaluate.curvature"), ("draft", "evaluate.draft"),
             ("perf", "view.perf"), ("display", "view.display"), ("tpms", "create.tpms"),

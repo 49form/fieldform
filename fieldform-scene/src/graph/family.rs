@@ -124,7 +124,7 @@ impl Node {
             | Node::Infill { .. } => Family::Modify,
             Node::Cage(_) => Family::Cage,
             Node::Mesh(_) => Family::File,
-            Node::Plane { .. } | Node::Point { .. } | Node::Ramp { .. } => Family::Reference,
+            Node::Plane { .. } | Node::Point { .. } | Node::Ramp { .. } | Node::Empty => Family::Reference,
             Node::Unknown(_) => return None,
         })
     }

@@ -89,6 +89,16 @@ struct Camera {
     // of a matte part. `Reflections` in render.rs is where the numbers are decided; none of them
     // is shader text, so a roughness slider never costs a recompile.
     reflect: vec4<f32>,
+    // The light-and-shadow block's shadow catcher (backlog item 164). `catcher`: xyz the plane's
+    // unit normal, the side shadows fall on, and w its offset along it, so the plane is where
+    // `dot(p, xyz) == w`. `catcher_disc`: xyz the middle of the disc it is drawn over and w its
+    // radius. `catcher_look`: x how dark a full shadow is, y the falloff in millimetres, z how
+    // many lights, w 1 when there is a catcher this frame. `catcher_lights`: two rows a light --
+    // xyz where it is and w how far it reaches (nought, no limit), then x how bright.
+    catcher: vec4<f32>,
+    catcher_disc: vec4<f32>,
+    catcher_look: vec4<f32>,
+    catcher_lights: array<vec4<f32>, 10>,
 }
 
 // **The owner a pixel is written with where its ray came to rest on a section's field plane**
@@ -102,6 +112,29 @@ const FIELD_PLANE: u32 = 0xfffffffeu;
 struct Ray {
     origin: vec3<f32>,
     dir: vec3<f32>,
+}
+
+// Where a ray meets the shadow catcher, as a distance along it, or -1 where it does not: no
+// catcher, the plane seen edge on or from the side shadows do not fall on, behind the eye, or past
+// the disc it is drawn over. Read by the occlusion pass, which marches the shadow there, and by the
+// lighting pass, which darkens the background by it -- one test, so the two agree on every pixel.
+fn catcher_distance(cam: Camera, ray: Ray) -> f32 {
+    if cam.catcher_look.w < 0.5 {
+        return -1.0;
+    }
+    let facing = dot(cam.catcher.xyz, ray.dir);
+    if facing > -1e-6 {
+        return -1.0;
+    }
+    let t = (cam.catcher.w - dot(cam.catcher.xyz, ray.origin)) / facing;
+    if t <= 0.0 {
+        return -1.0;
+    }
+    let at = ray.origin + ray.dir * t;
+    if length(at - cam.catcher_disc.xyz) > cam.catcher_disc.w {
+        return -1.0;
+    }
+    return t;
 }
 
 // The ray through a point of the image, in a [-1, 1] frame with y up.

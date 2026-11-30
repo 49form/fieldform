@@ -697,6 +697,9 @@ pub struct View<'a> {
     /// bodies drawn. Document blocks, so a
     /// saved image paints them too; the line width is the frame's to set.
     pub paints: Vec<fieldform_gpu::BodyPaint>,
+    /// The light-and-shadow block's lights, in place of the studio rig, or `None` for the view's
+    /// own (backlog item 164). The document's, so a saved image is lit by them too.
+    pub lights: Option<fieldform_gpu::Rig>,
     /// Longest edge a settled frame is drawn at, in pixels — what `Display quality`
     /// asks for. Zero means the viewport's own size, up to `STILL_PIXELS`.
     ///
@@ -750,6 +753,7 @@ struct ViewKey {
     section_field: Option<SectionField>,
     environment: EnvironmentChoice,
     paints: Vec<fieldform_gpu::BodyPaint>,
+    lights: Option<fieldform_gpu::Rig>,
     max_pixels: u32,
     interactive_pixels: u32,
     /// In the key so that choosing a quality restarts the still at the new count, rather than
@@ -788,6 +792,7 @@ impl ViewKey {
             section_field,
             environment,
             ref paints,
+            ref lights,
             max_pixels,
             interactive_pixels,
             still_frames,
@@ -808,6 +813,7 @@ impl ViewKey {
             section_field,
             environment,
             paints: paints.clone(),
+            lights: lights.clone(),
             max_pixels,
             interactive_pixels,
             still_frames,

@@ -43,6 +43,63 @@ pub struct Light {
     pub intensity: f32,
 }
 
+/// A light fixed in the world, dimming with distance: the light-and-shadow block's own (backlog
+/// item 164). Shades the model beside the three studio lights, every frame, draft and still.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointLight {
+    /// Where it is, in world space.
+    pub position: [f32; 3],
+    /// Linear RGB.
+    pub color: [f32; 3],
+    /// Scale on `color`. Nought turns it off.
+    pub intensity: f32,
+    /// How far it reaches: it dims smoothly to nothing at this distance. Nought for no dimming.
+    pub reach: f32,
+}
+
+impl PointLight {
+    /// The most a look carries, which is the most lights the block holds.
+    pub const MAX: usize = 5;
+}
+
+/// One of the view's studio lights as the light-and-shadow block holds it: a direction toward it
+/// in the camera's own frame, so it turns with the view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StudioLamp {
+    /// Toward the light, as (right, up, back toward the viewer). Need not be unit.
+    pub toward: [f64; 3],
+    /// Linear RGB.
+    pub color: [f32; 3],
+    /// Scale on `color`. Nought turns it off.
+    pub intensity: f32,
+}
+
+/// The light-and-shadow block's lights, resolved for a frame: what a view carries in place of the
+/// studio rig it would otherwise light the part with.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rig {
+    /// The studio lights, the key first: at most three are lit, a missing one is dark.
+    pub studio: Vec<StudioLamp>,
+    /// The lights fixed in the world, at most [`PointLight::MAX`].
+    pub points: Vec<PointLight>,
+    /// The plane the point lights' shadows fall on, resolved to the world.
+    pub plane: Option<RigPlane>,
+}
+
+/// The light-and-shadow block's plane, resolved for a frame: where it is, which way it faces, and
+/// how its shadow looks. The disc it is drawn over is the frame's to size, from the scene.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RigPlane {
+    /// A point on it.
+    pub origin: [f64; 3],
+    /// Which way it faces: the shadows fall on this side.
+    pub normal: [f64; 3],
+    /// How dark a full shadow is, nought to one.
+    pub darkness: f64,
+    /// The shadow's falloff in millimetres.
+    pub falloff: f64,
+}
+
 /// A draft-angle read of one body's surface, laid over its light.
 ///
 /// The first surface-analysis overlay, and the one read that tints rather than paints: a function
@@ -342,6 +399,9 @@ pub struct Look {
     pub material: Material,
     /// Key first — it is the one the march casts a shadow for.
     pub lights: [Light; 3],
+    /// The light-and-shadow block's lights fixed in the world, at most [`PointLight::MAX`]; the
+    /// rest are dropped. Empty without a block.
+    pub points: Vec<PointLight>,
     /// Which body is tinted as selected, by its position among the part's roots.
     pub selected: Option<u32>,
     /// Scene-referred scale applied before the tonemap. One is neutral.
@@ -425,6 +485,39 @@ impl Look {
         look
     }
 
+    /// The same look lit by the light-and-shadow block's lights in place of the studio rig.
+    ///
+    /// **The block's studio lights are the view's own until they are changed** (backlog item 164):
+    /// each is turned into the world from the camera basis by the same sum, in the same order, as
+    /// [`Self::studio_lights`], so a rig holding the three as made reads bit for bit as the view
+    /// would have lit it. They are dark where the environment has no lamps, as the view's are; the
+    /// point lights are the document's and light the part in every room.
+    pub fn with_rig(
+        mut self,
+        rig: &Rig,
+        choice: EnvironmentChoice,
+        forward: Vector3<f64>,
+        right: Vector3<f64>,
+        up: Vector3<f64>,
+    ) -> Self {
+        for (i, light) in self.lights.iter_mut().enumerate() {
+            *light = match rig.studio.get(i) {
+                Some(lamp) => {
+                    let [r, u, b] = lamp.toward;
+                    let toward = -forward * b + up * u + right * r;
+                    Light {
+                        direction: toward.try_normalize(1e-12).unwrap_or(-forward),
+                        color: lamp.color,
+                        intensity: if choice.has_lamps() { lamp.intensity.max(0.0) } else { 0.0 },
+                    }
+                }
+                None => Light { direction: -forward, color: [0.0; 3], intensity: 0.0 },
+            };
+        }
+        self.points = rig.points.iter().take(PointLight::MAX).copied().collect();
+        self
+    }
+
     /// A look with the studio rig and the viewport's own defaults, for a camera basis.
     pub fn studio(
         material: Material,
@@ -435,6 +528,7 @@ impl Look {
         Self {
             material,
             lights: Self::studio_lights(forward, right, up),
+            points: Vec::new(),
             selected: None,
             exposure: 1.0,
             environment_intensity: 1.0,
@@ -497,12 +591,25 @@ impl Look {
                 // Sixteen bits each, which a frame's height fits in with room to spare.
                 (rows.0 & 0xffff) | (rows.1.min(0xffff) << 16),
             ],
-            paint_count: [self.paints.len().min(Paint::MAX_PAINTS) as u32, 0, 0, 0],
+            // `y` is how many point lights the `points` table holds: a spare lane of a vec4 the
+            // pass reads anyway.
+            paint_count: [
+                self.paints.len().min(Paint::MAX_PAINTS) as u32,
+                self.points.len().min(PointLight::MAX) as u32,
+                0,
+                0,
+            ],
             paint_look: [self.line_width.max(0.25), 0.0, 0.0, 0.0],
             ramp: CurvatureColour::RAMP.map(|c| [c[0], c[1], c[2], 0.0]),
             paints: std::array::from_fn(|i| match self.paints.get(i) {
                 Some(p) => p.paint.uniform(p.body),
                 None => PaintUniform::zeroed(),
+            }),
+            // Two rows a light: where it is and how far it reaches, then its radiance.
+            points: std::array::from_fn(|row| match self.points.get(row / 2) {
+                Some(l) if row % 2 == 0 => [l.position[0], l.position[1], l.position[2], l.reach.max(0.0)],
+                Some(l) => [l.color[0] * l.intensity, l.color[1] * l.intensity, l.color[2] * l.intensity, 0.0],
+                None => [0.0; 4],
             }),
         }
     }
@@ -524,6 +631,7 @@ struct ShadingUniform {
     paint_look: [f32; 4],
     ramp: [[f32; 4]; 5],
     paints: [PaintUniform; Paint::MAX_PAINTS],
+    points: [[f32; 4]; 2 * PointLight::MAX],
 }
 
 /// One entry of the `paints` table in `shade.wgsl`, field for field.
@@ -2011,10 +2119,53 @@ mod tests {
         crate::codegen::validated(SHADE).expect("shade.wgsl validates");
     }
 
+    /// **Making the light-and-shadow block changes nothing in the picture** (backlog item 164): a
+    /// rig holding the three studio lights as the block makes them lights the part bit for bit as
+    /// the view's own rig does, in a room with lamps and in one without, from any view.
+    #[test]
+    fn a_rig_of_the_studio_lights_lights_the_part_as_the_view_does() {
+        let studio = fieldform_scene::LightRig::studio();
+        let number = |r: &fieldform_scene::ParamRef| match r {
+            fieldform_scene::ParamRef::Literal(v) => *v,
+            _ => unreachable!("the studio rig is typed"),
+        };
+        let rig = Rig {
+            studio: studio
+                .lights
+                .iter()
+                .map(|l| match &l.kind {
+                    fieldform_scene::LightKind::Studio { toward } => StudioLamp {
+                        toward: toward.map(|t| number(&t)),
+                        color: l.colour.map(|c| number(&c) as f32),
+                        intensity: number(&l.intensity) as f32,
+                    },
+                    fieldform_scene::LightKind::Point { .. } => unreachable!("no point light in the studio rig"),
+                })
+                .collect(),
+            points: Vec::new(),
+            plane: None,
+        };
+        let views = [
+            (Vector3::new(0.0, 1.0, 0.0), Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0)),
+            (
+                Vector3::new(0.3, 0.8, -0.52).normalize(),
+                Vector3::new(0.94, -0.33, 0.0).normalize(),
+                Vector3::new(0.17, 0.48, 0.86).normalize(),
+            ),
+        ];
+        for (forward, right, up) in views {
+            for choice in [EnvironmentChoice::Studio, EnvironmentChoice::Horizon] {
+                let own = Look::for_environment(choice, Material::default(), forward, right, up);
+                let with = own.clone().with_rig(&rig, choice, forward, right, up);
+                assert_eq!(with, own, "{choice:?}");
+            }
+        }
+    }
+
     /// The uniform is read by the shader field for field, so its size is a fact about both.
     #[test]
     fn the_shading_uniform_is_the_size_the_shader_declares() {
-        assert_eq!(std::mem::size_of::<ShadingUniform>(), (12 + 2 + 5 + 8 * 5) * 16);
+        assert_eq!(std::mem::size_of::<ShadingUniform>(), (12 + 2 + 5 + 8 * 5 + 2 * PointLight::MAX) * 16);
     }
 
     /// A timestamp pair is scaled by the tick, and one the GPU wrote backwards is refused

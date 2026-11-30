@@ -427,7 +427,25 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// in `view/sections.json`, and left out while it is off, so a section that cuts solid is
 /// written exactly as before. A 3.37 build refuses a document holding one that shows the field,
 /// by the unknown field, as 3.34 refuses a crease: a cut's shape denies what it does not know.
-pub(crate) const FORMAT_MINOR: u32 = 38;
+///
+/// 3.39 adds `history/notebook.json` (`Document::notebook`, 2026-11-27, backlog item 112 phase B):
+/// the notebook's sections, which heading each top-level row of the block list is drawn under. A
+/// section changes no shape and is never a node, so a 3.38 build draws every body as saved, shows one
+/// list, and carries the entry through. Left out while the notebook is the one section every
+/// document starts with, so a file nobody sectioned is written exactly as before.
+/// The same minor carries the model's inputs and output in that entry (phase D), and (phase C) a
+/// block variable whose contents were removed as a node of kind `empty`, with the type it still
+/// takes in the entry's `declared`. A 3.38 build keeps an empty node as one from a newer build and
+/// draws what does not read it. (Written as 3.38 on its branch; the section cut's field took that
+/// minor on master first.)
+///
+/// 3.40 adds `history/lighting.json` (`Document::lighting`, 2026-11-28, backlog item 164): the
+/// light-and-shadow block, the document's own lights -- the view's three studio lights as the block
+/// found them, and lights fixed in the world -- and the plane the latter's shadows fall on. It
+/// changes no shape, so a 3.39 build draws every body as saved, lit by the view's own lights, and
+/// carries the entry through. Left out while there is no block. (Written as 3.39 on its branch;
+/// the notebook took that minor when it reached master.)
+pub(crate) const FORMAT_MINOR: u32 = 40;
 
 /// Why a `.fform` container or the document in it could not be read or written.
 #[derive(thiserror::Error, Debug)]

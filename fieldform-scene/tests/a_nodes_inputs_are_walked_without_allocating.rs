@@ -607,6 +607,7 @@ fn every_kind_with_every_edge() -> Vec<Case> {
 
     let unknown: Node = serde_json::from_value(serde_json::json!({ "kind": "from_a_newer_build" }))
         .expect("a kind this build has not heard of is kept rather than refused");
+    case("an empty variable", Node::Empty, vec![]);
     case("a kind this build cannot read", unknown, vec![]);
 
     cases
@@ -628,6 +629,7 @@ fn kind(node: &Node) -> &'static str {
         Node::Revolve { .. } => "revolve",
         Node::Plane { .. } => "plane",
         Node::Point { .. } => "point",
+        Node::Empty => "empty",
         Node::Torus { .. } => "torus",
         Node::Oloid { .. } => "oloid",
         Node::Capsule { .. } => "capsule",
@@ -660,7 +662,7 @@ fn kind(node: &Node) -> &'static str {
 fn the_sample_holds_every_kind() {
     let held: std::collections::BTreeSet<&str> =
         every_kind_with_every_edge().iter().map(|case| kind(&case.node)).collect();
-    assert_eq!(held.len(), 36, "a kind of node has no case: {held:?}");
+    assert_eq!(held.len(), 37, "a kind of node has no case: {held:?}");
 }
 
 /// **A node's inputs are its operands, then what drives its parameters, then what it is pointed

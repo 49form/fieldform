@@ -29,6 +29,8 @@ pub(crate) mod marking_ui;
 // A person's own strip of commands, and the hint an empty document shows.
 pub(crate) mod shelf;
 pub(crate) mod block_list;
+pub(crate) mod notebook_sections;
+pub(crate) mod variable_contents;
 pub(crate) mod block_controls;
 mod frame_controls;
 mod operations;

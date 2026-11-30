@@ -1569,6 +1569,36 @@ impl Command for SetCombs {
     }
 }
 
+/// Sets the light-and-shadow block, before and after: making it, editing it and deleting it are
+/// each one of these (backlog item 164).
+pub struct SetLighting {
+    before: Option<fieldform_scene::LightRig>,
+    after: Option<fieldform_scene::LightRig>,
+}
+
+impl SetLighting {
+    /// The document's lighting, from `before` to `after`; `None` is the view's own lights.
+    pub fn new(before: Option<fieldform_scene::LightRig>, after: Option<fieldform_scene::LightRig>) -> Self {
+        Self { before, after }
+    }
+}
+
+impl Command for SetLighting {
+    fn name(&self) -> &str {
+        "lighting.set"
+    }
+
+    fn execute(&mut self, doc: &mut Document) -> Result<(), OpError> {
+        doc.lighting = self.after.clone();
+        Ok(())
+    }
+
+    fn undo(&mut self, doc: &mut Document) -> Result<(), OpError> {
+        doc.lighting = self.before.clone();
+        Ok(())
+    }
+}
+
 /// Sets the whole list of surface reads, before and after.
 pub struct SetReads {
     before: Vec<fieldform_scene::SurfaceRead>,
@@ -1594,6 +1624,36 @@ impl Command for SetReads {
 
     fn undo(&mut self, doc: &mut Document) -> Result<(), OpError> {
         doc.reads = self.before.clone();
+        Ok(())
+    }
+}
+
+/// Sets the notebook's sections, before and after (backlog item 112, phase B): one undo step for
+/// adding, renaming, moving, collapsing or deleting a section, or moving a row into one.
+pub struct SetNotebook {
+    before: fieldform_scene::Notebook,
+    after: fieldform_scene::Notebook,
+}
+
+impl SetNotebook {
+    /// The notebook's sections, from `before` to `after`.
+    pub fn new(before: fieldform_scene::Notebook, after: fieldform_scene::Notebook) -> Self {
+        Self { before, after }
+    }
+}
+
+impl Command for SetNotebook {
+    fn name(&self) -> &str {
+        "notebook.set"
+    }
+
+    fn execute(&mut self, doc: &mut Document) -> Result<(), OpError> {
+        doc.notebook = self.after.clone();
+        Ok(())
+    }
+
+    fn undo(&mut self, doc: &mut Document) -> Result<(), OpError> {
+        doc.notebook = self.before.clone();
         Ok(())
     }
 }

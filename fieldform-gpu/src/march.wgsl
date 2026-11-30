@@ -1764,6 +1764,113 @@ fn occlude(
     extras[index] = pack2x16float(read);
 }
 
+// **The shadow catcher's reading, in an entry point of its own** (backlog item 164): at a pixel that
+// missed the part and meets the light-and-shadow block's plane, how much of the plane's point
+// lights reaches it, marched toward each in turn. The reading goes in that pixel's `extras` word,
+// which a miss never used, and the lighting pass darkens the background by it.
+//
+// **Its own pipeline, made only for a frame that has a catcher.** Marched inside `open_and_lit`'s
+// loop it shared that loop's one reading of the field, but the state it carried -- a light, a reach,
+// a running sum -- made the occlusion pipeline of a blended chair take twice as long to compile, for
+// every document whether it had a light-and-shadow block or not. An entry point of its own is a
+// pipeline the driver compiles beside the others, and one nothing asks for is never compiled.
+//
+// A point light is marched as far as it is, `SHADOW_STEPS` at most, softened as a light the
+// catcher's falloff wide would soften it (softness its distance over the falloff, 2 to 128), and
+// faded with the distance to what casts it over ten falloffs; the readings are weighed by how much
+// of each light reaches the plane, so a light below it or past its reach casts nothing.
+fn caught(p: vec3<f32>, n: vec3<f32>) -> f32 {
+    let scale = max(camera.occlusion.w, 1.0);
+    let base = camera.occlusion.y;
+    let start = p + n * (base * 0.004);
+    let lights = min(u32(camera.catcher_look.z), 5u);
+    var light = 0u;
+    var aim = catcher_aim(p, 0u);
+    var weight = catcher_weight(p, n, 0u);
+    var lit = 1.0;
+    var nearest = 0.0;
+    var steps = 0u;
+    var t = base * 0.004;
+    var lit_sum = 0.0;
+    var weight_sum = 0.0;
+    for (var i = 0u; i < lights * SHADOW_STEPS; i = i + 1u) {
+        let d = scene(start + aim.xyz * t);
+        let ratio = clamp(aim.w / camera.catcher_look.y, 2.0, 128.0) * d * scale / t;
+        if ratio < lit {
+            lit = ratio;
+            nearest = t;
+        }
+        steps = steps + 1u;
+        if lit < 0.005 || t > aim.w || steps >= SHADOW_STEPS {
+            let fade = 1.0 / (1.0 + pow(nearest / (10.0 * camera.catcher_look.y), 2.0));
+            lit_sum = lit_sum + weight * (1.0 - (1.0 - clamp(lit, 0.0, 1.0)) * fade);
+            weight_sum = weight_sum + weight;
+            light = light + 1u;
+            if light >= lights {
+                break;
+            }
+            aim = catcher_aim(p, light);
+            weight = catcher_weight(p, n, light);
+            lit = 1.0;
+            nearest = 0.0;
+            steps = 0u;
+            t = base * 0.004;
+            continue;
+        }
+        t = t + clamp(d, base * 0.002, base * 0.08);
+    }
+    return select(1.0, lit_sum / weight_sum, weight_sum > 0.0);
+}
+
+// Which way the catcher's light `i` is from `p`, and how far: xyz the unit direction, w the
+// distance, which is as far as its shadow is marched.
+fn catcher_aim(p: vec3<f32>, i: u32) -> vec4<f32> {
+    let to = camera.catcher_lights[2u * i].xyz - p;
+    let far = max(length(to), 1e-6);
+    return vec4<f32>(to / far, far);
+}
+
+// How much of the catcher's light `i` reaches the plane at `p`: its brightness, as much as faces
+// the plane, dimmed to nothing at its reach as the lighting pass dims it.
+fn catcher_weight(p: vec3<f32>, n: vec3<f32>, i: u32) -> f32 {
+    let at = camera.catcher_lights[2u * i];
+    let to = at.xyz - p;
+    let far = max(length(to), 1e-6);
+    var dim = 1.0;
+    if at.w > 0.0 {
+        let r = far / at.w;
+        dim = clamp(1.0 - r * r, 0.0, 1.0);
+        dim = dim * dim;
+    }
+    return camera.catcher_lights[2u * i + 1u].x * max(dot(n, to / far), 0.0) * dim;
+}
+
+// Every pixel of the band that missed the part and meets the catcher, after `occlude`, which
+// leaves a miss alone.
+@compute @workgroup_size(8, 8, 1)
+fn catch_shadows(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if camera.key_light.w < 0.5 || camera.catcher_look.w < 0.5 {
+        return;
+    }
+    let width = camera.frame.x;
+    let row = camera.band.x + gid.y;
+    if gid.x >= width || row >= min(camera.band.x + camera.band.y, camera.frame.y) {
+        return;
+    }
+    let at = vec2<u32>(gid.x, row);
+    let index = row * width + gid.x;
+    if output[index].w >= 0.0 {
+        return;
+    }
+    let ray = primary_ray(camera, at);
+    let distance = catcher_distance(camera, ray);
+    if distance < 0.0 {
+        return;
+    }
+    let p = ray.origin + ray.dir * distance;
+    extras[index] = pack2x16float(vec2<f32>(1.0, caught(p, camera.catcher.xyz)));
+}
+
 // How far apart, in either half, the measured readings about a pixel may be for the lighting pass
 // to fill it with their mean rather than have it marched. A fill between two readings that differ
 // by this is off by about half of it at most where the light varies smoothly between them, and a

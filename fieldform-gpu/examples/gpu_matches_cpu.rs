@@ -116,10 +116,19 @@ fn failure_budget_of(scene: Scene) -> f64 {
         Scene::Attracted => 1.5,
         // The medial axis of the closest-point map rather than the transcription — left loose.
         Scene::ConformalInfill | Scene::ConformalShell => 1.0,
-        // The 0.25 mm band the cage is baked at, which all five of these peak just inside; and
-        // the imported mesh, baked the same way.
-        Scene::ImportedMesh
-        | Scene::CageOnly
+        // A crease's corner, measured 2026-11-23 on a 9 mm cell: 1.0992 mm worst, at the cube's
+        // corner where the creased rim meets the cage's irregular vertex -- the descent gathers
+        // the tessellation there, its distances and its shading normals part by several
+        // degrees, and a cell's planes miss by about a millimetre. Everywhere else on the rim the
+        // 99th percentile is 0.064 mm. Before the plane read the same scene measured 2.5906 mm
+        // worst and 0.6056 mm at the 99th, the edge sunk into itself all the way round.
+        Scene::CreasedCage => 2.0,
+        // An octahedron, every edge of which is a crease to the bake: 0.2763 mm worst when its
+        // samples were blended, and 0.0132 mm read as planes (2026-11-27), the marcher's own
+        // floor. Held to the floor's budget, so a plane read that stops reaching a mesh is seen.
+        Scene::ImportedMesh => 0.05,
+        // The 0.25 mm band the cage is baked at, which all five of these peak just inside.
+        Scene::CageOnly
         | Scene::Difference
         | Scene::Blend
         | Scene::BlendedDifference
@@ -217,6 +226,7 @@ fn main() {
 
     for scene in [
         Scene::CageOnly,
+        Scene::CreasedCage,
         Scene::Difference,
         Scene::Blend,
         Scene::BlendedDifference,
@@ -328,6 +338,8 @@ fn main() {
         Scene::CoiledScaled,
         Scene::SweptHexagon,
         Scene::SharpDraft,
+        Scene::DraftedTail,
+        Scene::DraftedTailBaked,
         Scene::DraftedWallSweep,
         Scene::SweptScaled,
         Scene::SweptDrafted,
@@ -539,11 +551,15 @@ fn main() {
                             .map(|(id, _)| fieldform_field::profile_reads_out_to(&doc, &graph, id))
                             .unwrap_or((0.0, 0.0)),
                     };
+                    // The pairs of walls an inward draft closes on with it, or alone where the
+                    // section is too fine to bake: the application's `Profile::shader_bake`.
                     let bake = fieldform_field::Profile::new(flat).ok().and_then(|profile| {
                         let (lo, hi) = profile.bounds();
-                        fieldform_field::bake_cells((hi - lo).max(), tolerance_of(scene), reads)
-                            .map(|cells| profile.baked(cells, reads))
-                        .and_then(|p| p.bake().cloned())
+                        let profile = match fieldform_field::bake_cells((hi - lo).max(), tolerance_of(scene), reads) {
+                            Some(cells) => profile.baked(cells, reads),
+                            None => profile,
+                        };
+                        fieldform_field::extrude_thinned(&doc, &graph, *node, profile).shader_bake()
                     });
                     (points, bake)
                 }
@@ -930,6 +946,11 @@ enum Scene {
     /// binding code still supplies all six. wgpu treats that mismatch as fatal. Every scene
     /// here had a pipe in it, so nothing exercised the case until the app did.
     CageOnly,
+    /// The same cube with its top face's four edges creased: a rim that runs at every angle to
+    /// the bake's grid, where the viewport reads its samples as planes rather than blending them
+    /// (`BakedField::plane_read`). Before that read, a crease came back about half a cell inside
+    /// itself, by an amount that changed along it.
+    CreasedCage,
     /// A pipe cut through a cage — exercises a boolean and the negation inside it.
     Difference,
     /// A pipe with no cage at all.
@@ -1280,6 +1301,23 @@ enum Scene {
     /// between them is a solid in two places. It also walks rather than reading a grid, which
     /// is the one thing a mitred draft cannot do.
     SharpDraft,
+    /// A kite with a long thin tail, drafted three degrees inward so that the draft eats the
+    /// tail back from its tip, and a ball blended onto it just behind the edge that leaves.
+    ///
+    /// Here because behind that edge the section is read against the edge its two walls make
+    /// and not against their planes, which is arithmetic written twice -- `ThinGrid::lift` and
+    /// `thin_lift` -- over pairs of walls the kernel finds and the shader is handed. A blend
+    /// mixes by the reading, so its fillet is where a difference between the two is a surface
+    /// in two places; the extrude alone has the same surface whatever is read behind it.
+    DraftedTail,
+    /// The same tail on its own, its section answered from a bake with the pairs of walls beside
+    /// it -- the blended one's section is too fine to bake and goes up with the pairs alone.
+    ///
+    /// Here for its draft, which reads the bake without the exact finish: a bake reads the ridge
+    /// down a thin tail a margin deep and more, and its drafted wall ran on past the tip the draft
+    /// had left until the pairs were read inside the wall as well as out -- 0.39 mm on the tail's
+    /// axis, against 0.076 now.
+    DraftedTailBaked,
     /// The same on a wall round a closed loop, drafted — with its corners **rounded**, which
     /// is the only thing a wall's draft does (mitring a band's two faces is refused by name,
     /// `CompileError::SharpCornersOnAWall`).
@@ -1765,6 +1803,7 @@ impl Scene {
     fn label(self) -> &'static str {
         match self {
             Scene::CageOnly => "cage alone",
+            Scene::CreasedCage => "creased cage alone",
             Scene::ConformalInfill => "a gyroid laid over an open domed surface",
             Scene::ConformalShell => "the same gyroid, confined to a shell of it",
             Scene::Infilled => "box with a skin and a gyroid core, one block",
@@ -1884,6 +1923,8 @@ impl Scene {
             Scene::CoiledScaled => "a section on an arm round a coil, held square and scaled",
             Scene::SweptHexagon => "a square carried round a closed hexagon",
             Scene::SharpDraft => "an L drafted twelve degrees, its corners mitred",
+            Scene::DraftedTail => "a kite's thin tail drafted inward, a ball blended on behind its edge",
+            Scene::DraftedTailBaked => "the kite's drafted tail on its own, answered from its bake",
             Scene::DraftedWallSweep => "a wall round a loop, drafted and carried along a path",
             Scene::SweptScaled => "the same sweep, its section scaled to a third on the way",
             Scene::SweptDrafted => "the same sweep, every wall drafted two degrees out",
@@ -2139,6 +2180,9 @@ impl Scene {
         let mut doc = Document::new();
         let cage_id = CageId::new();
         doc.cages.insert(cage_id, Cage::cube_of(CAGE_MM).into());
+        if matches!(self, Scene::CreasedCage) {
+            doc.cages.insert(cage_id, creased_top(Cage::cube_of(CAGE_MM)).into());
+        }
 
         let curve_id = CurveId::new();
         let s = CAGE_MM;
@@ -3062,6 +3106,59 @@ impl Scene {
                 false => vec![flat.clone(), flat],
             };
             return (doc, graph, handed);
+        }
+
+        if matches!(self, Scene::DraftedTail | Scene::DraftedTailBaked) {
+            // A tail four tenths of the cube long closing at 8.6 degrees, on a blunt head.
+            let at = |x: f64, y: f64| Point3::new(x * CAGE_MM, y * CAGE_MM, 0.0);
+            let curve = CurveId::new();
+            doc.curves.insert(
+                curve,
+                Curve::polyline(
+                    curve,
+                    "kite",
+                    vec![at(-0.3, 0.0), at(0.1, -0.03), at(0.18, 0.0), at(0.1, 0.03)],
+                    true,
+                )
+                .expect("closed"),
+            );
+            let mut graph = Graph::empty();
+            let extrude = graph.add(Node::Extrude {
+                rims: Default::default(),
+                outline: fieldform_scene::Outline::closed(curve),
+                sweep: fieldform_scene::Sweep::Normal,
+                height: ParamRef::Literal(0.3 * CAGE_MM),
+                start: ParamRef::Literal(-0.15 * CAGE_MM),
+                sides: fieldform_scene::Sides::One,
+                // Fifteen millimetres in at the top, where the tail is gone for two hundred.
+                draft: ParamRef::Literal(-3.0),
+                corners: Default::default(),
+            });
+            // Behind the edge halfway up, which the draft has brought a hundred millimetres in.
+            let ball = graph.add(Node::Sphere {
+                centre: fieldform_scene::Place::At([
+                    ParamRef::Literal(-0.25 * CAGE_MM),
+                    ParamRef::Literal(0.01 * CAGE_MM),
+                    ParamRef::Literal(0.0),
+                ]),
+                radius: ParamRef::Literal(0.03 * CAGE_MM),
+            });
+            if matches!(self, Scene::DraftedTailBaked) {
+                graph.remove(ball);
+            } else {
+                graph.add(Node::Blend {
+                    op: BooleanOp::Union,
+                    inputs: vec![extrude.into(), ball.into()],
+                    fillet: fieldform_scene::Fillet {
+                        radius: ParamRef::Literal(0.05 * CAGE_MM),
+                        continuity: fieldform_scene::Continuity::G1,
+                        second: None,
+                    },
+                });
+            }
+            let flat: Vec<Point3<f64>> =
+                doc.curves[&curve].tessellate(0.05).iter().map(|p| Point3::new(p.x, p.y, 0.0)).collect();
+            return (doc, graph, vec![flat]);
         }
 
         if matches!(self, Scene::LoftedDerived | Scene::LoftedLeaning | Scene::ThinLofted | Scene::ThinLoftedOpen) {
@@ -5083,7 +5180,7 @@ impl Scene {
         } else {
             Graph::from_cage(cage_id)
         };
-        if matches!(self, Scene::CageOnly) {
+        if matches!(self, Scene::CageOnly | Scene::CreasedCage) {
             return (doc, graph, Vec::new());
         }
 
@@ -5121,9 +5218,12 @@ impl Scene {
             | Scene::ThinSwept
             | Scene::ThinSweptScaled
             | Scene::SharpDraft
+            | Scene::DraftedTail
+            | Scene::DraftedTailBaked
             | Scene::DraftedWallSweep
             | Scene::ImportedMesh
             | Scene::CageOnly
+            | Scene::CreasedCage
             | Scene::ConformalInfill
             | Scene::ConformalShell
             | Scene::Primitives
@@ -5292,6 +5392,20 @@ impl Scene {
 /// exactly in the shader — so stretching the box to cover a curve that runs well outside the
 /// cage spends most of the grid on empty space and coarsens the one thing in it. The margin
 /// keeps the surface clear of the faces, which is what the out-of-box bound assumes.
+/// `cage` with the four edges of its top face creased.
+fn creased_top(cage: Cage) -> Cage {
+    let top: Vec<_> = cage.vertex_ids().filter(|v| cage.vertex_position(*v).z > 0.0).collect();
+    let mut mesh = cage.mesh().clone();
+    let pairs: Vec<_> = top
+        .iter()
+        .flat_map(|a| top.iter().map(move |b| (*a, *b)))
+        .filter(|(a, b)| a < b && mesh.edge_faces(*a, *b).is_some())
+        .collect();
+    assert_eq!(pairs.len(), 4, "a cube's top face has four edges");
+    mesh.apply_creases(&pairs).expect("every crease is an edge");
+    Cage::try_from_mesh(mesh).map_err(|(_, e)| e).expect("still a cage")
+}
+
 fn bake_bounds() -> (Point3<f64>, Point3<f64>) {
     let h = CAGE_MM * 0.5 * 1.15;
     (Point3::new(-h, -h, -h), Point3::new(h, h, h))

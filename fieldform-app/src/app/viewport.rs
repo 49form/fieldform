@@ -28,7 +28,7 @@ impl App {
         self.viewport_input(ui, rect, response, aspect);
         self.draw_scene(ui, rect, response, aspect);
         self.draw_overlays(ui, rect, response, aspect);
-        self.draw_view_cube(ui, rect);
+        self.draw_view_cube(ui, rect, response);
     }
 
     /// Presses, drags, releases and hovers: selection, the manipulator, curve handles and the
@@ -47,7 +47,7 @@ impl App {
         // a curve intersection you should get a marking menu that allows you to set
         // tangency"). It replaced a list that only a held loop's corners offered, so an open
         // chain's corners have it too. Paste here is the empty table's North-West slot.
-        if response.secondary_clicked() {
+        if response.secondary_clicked() && self.presses.cube == CubeCover::Nothing {
             self.viewport_menu_at = response.interact_pointer_pos();
             if let Some(at) = self.viewport_menu_at {
                 match self.join_at(aspect, rect, at) {
@@ -57,15 +57,28 @@ impl App {
             }
         }
 
-        // The ViewCube overlay sits inside this rect (upper-right corner) and has its
-        // own click handling below; a press starting there shouldn't also begin a
-        // tumble/dolly/select on the main viewport underneath it.
-        // The cube *and* the buttons beside and under it: a press on any of them is theirs,
-        // not the viewport's — see `view_cube_controls_rect`.
-        let cube_rect = view_cube_controls_rect(rect);
-        let press_over_cube = response
-            .interact_pointer_pos()
-            .is_some_and(|p| cube_rect.contains(p));
+        // **What the press landed on, as far as the view cube is concerned -- asked when it went
+        // down and kept for the whole gesture.** It used to be asked of where the pointer is on
+        // every frame, so a tumble begun in the open stopped dead as the pointer crossed the cube's
+        // corner and went on again on the far side of it.
+        //
+        // A press on one of the cube's buttons is theirs and the viewport does nothing with it. A
+        // press on the cube *itself* is the viewport's own, with two differences: it picks and
+        // selects nothing (what is behind a cube is not what was aimed at), and its tumble turns
+        // about what the camera is looking at, the cube having no scene of its own to pick a pivot
+        // from. Everything else about the drag is the viewport's, which is what makes it behave
+        // exactly like one.
+        if ui.input(|i| i.pointer.any_pressed())
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            self.presses.cube = if self.view.show_view_cube {
+                view_cube_cover(&self.camera, rect, pos)
+            } else {
+                CubeCover::Nothing
+            };
+        }
+        let press_over_cube = self.presses.cube != CubeCover::Nothing;
+        let cube_body = matches!(self.presses.cube, CubeCover::Body(_));
 
         // Navigation used to require Alt+Shift, which kept the plain buttons free for
         // editing. It is now the other way round: the buttons navigate on their own, and
@@ -316,7 +329,7 @@ impl App {
             self.cage_tool_drag(aspect, rect, pos);
         }
 
-        if !press_over_cube && !moving {
+        if (!press_over_cube || cube_body) && !moving {
             // The pivot is chosen on the *press*, not on the drag that may follow.
             //
             // egui only reports a drag once the pointer has moved past its threshold, so
@@ -336,22 +349,28 @@ impl App {
             });
             if nav_pressed
                 && let Some(press_pos) = response.interact_pointer_pos() {
-                    let (origin, dir) = self.camera.pick_ray(aspect, press_pos, rect);
-                    // A miss leaves the previous pivot alone rather than flinging it at
-                    // `camera.target`, which POI-anchored tumbling drifts away from the
-                    // model over repeated orbits. (the reference camera reuses
-                    // `_current_poi` for the same reason.)
-                    if let Some(poi) = self.pick_pivot(origin, dir, aspect, rect, press_pos) {
-                        self.camera.last_poi = poi;
+                    if cube_body {
+                        // Turned about the middle of the picture: what the camera is looking at.
+                        self.camera.last_poi = self.camera.target;
+                    } else {
+                        let (origin, dir) = self.camera.pick_ray(aspect, press_pos, rect);
+                        // A miss leaves the previous pivot alone rather than flinging it at
+                        // `camera.target`, which POI-anchored tumbling drifts away from the
+                        // model over repeated orbits. (the reference camera reuses
+                        // `_current_poi` for the same reason.)
+                        if let Some(poi) = self.pick_pivot(origin, dir, aspect, rect, press_pos) {
+                            self.camera.last_poi = poi;
+                        }
                     }
                 }
             if response.drag_started_by(egui::PointerButton::Primary) {
                 self.camera.begin_tumble(self.camera.last_poi);
             }
-            if response.drag_started_by(egui::PointerButton::Secondary) {
+            // The cube turns the view and does nothing else: dolly and pan are not its to start.
+            if response.drag_started_by(egui::PointerButton::Secondary) && !cube_body {
                 self.camera.begin_dolly();
             }
-            if response.drag_started_by(egui::PointerButton::Middle) {
+            if response.drag_started_by(egui::PointerButton::Middle) && !cube_body {
                 self.camera.begin_pan();
             }
 
@@ -359,10 +378,10 @@ impl App {
             if response.dragged_by(egui::PointerButton::Primary) {
                 self.camera.tumble_drag(delta);
             }
-            if response.dragged_by(egui::PointerButton::Secondary) {
+            if response.dragged_by(egui::PointerButton::Secondary) && !cube_body {
                 self.camera.dolly_drag(delta);
             }
-            if response.dragged_by(egui::PointerButton::Middle) {
+            if response.dragged_by(egui::PointerButton::Middle) && !cube_body {
                 self.camera.pan(delta);
             }
         }
@@ -1203,7 +1222,7 @@ impl App {
     }
 
     /// The view cube, and the repaints a settling picture and a turning camera ask for.
-    fn draw_view_cube(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+    fn draw_view_cube(&mut self, ui: &mut egui::Ui, rect: egui::Rect, response: &egui::Response) {
         // Advanced before the cube is drawn, so the cube shows the orientation this frame
         // actually renders with rather than the previous one's — the widget is a read-out
         // of the camera, and a frame of lag in it reads as the cube lagging the model.
@@ -1229,9 +1248,15 @@ impl App {
             // Faces only. An edge or a corner names no single plane, so it keeps orienting
             // and nothing else.
             let grid_before = self.view.show_grid;
-            if let Some(region) =
-                show_view_cube(ui, &mut self.camera, rect, &mut self.view.show_grid)
-                && let Some(plane) = plane_of_face(region) {
+            if let Some(region) = show_view_cube(
+                ui,
+                &mut self.camera,
+                rect,
+                &mut self.view.show_grid,
+                response,
+                self.presses.cube,
+            ) && let Some(plane) = plane_of_face(region)
+            {
                     // **A face click leaves a sketch, and says so.** It used to swap the
                     // plane being sketched on for a world plane through the origin without
                     // a word, so the next curve, and the grid and its snap, were quietly on
@@ -1251,6 +1276,11 @@ impl App {
             if self.view.show_grid != grid_before {
                 self.say_grid();
             }
+        }
+        // The press the cube was asked about is over once the button is up. Its click, if it
+        // was one, has been read above in this same frame.
+        if ui.input(|i| i.pointer.any_released()) {
+            self.presses.cube = CubeCover::Nothing;
         }
     }
 }

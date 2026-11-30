@@ -32,6 +32,7 @@ mod helix;
 mod hole;
 mod sweep;
 mod surface_read;
+mod lighting;
 mod curve_slot;
 mod outline;
 mod corners;
@@ -51,6 +52,7 @@ mod surface_point;
 mod output;
 mod section_cut;
 mod comb;
+mod notebook;
 mod unit;
 
 pub use curve::{Curve, CurveData, CurveError, JOINED_MM};
@@ -98,9 +100,13 @@ pub use loft::LoftSmooth;
 pub use sides::{AngleSides, Sides};
 pub use id::{
     CageId, CurveId, ExportId, MeshId, NodeId, ParamId, PartId, QuadMeshId, RelationId,
-    SaveImageId, SectionCutId, TessellationId, CombId, ReadId,
+    SaveImageId, SectionCutId, TessellationId, CombId, ReadId, NotebookSectionId, LightId,
+};
+pub use notebook::{
+    Declared, ModelInput, Notebook, NotebookSection, SectionError, SectionMember, SectionRow, ANY, BODY, NEW_SECTION,
 };
 pub use surface_read::{CurvatureMeasure, ReadKind, SurfaceRead};
+pub use lighting::{LightKind, LightRig, RigLight, ShadowPlane};
 pub use section_cut::SectionCut;
 pub use comb::{
     curvature_vector, fitted_scale, fitted_scale_outline, fitted_scale_path, path_backwards, read_comb,

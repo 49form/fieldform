@@ -1,14 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 49form
 //! The view cube: the orientation gizmo in the viewport's corner, and the snap a click on it starts.
+//!
+//! It is a read-out of the camera that is also a control. A click on any of its twenty-six
+//! regions -- six faces, twelve edges, eight corners -- swings the camera to look from there, and a
+//! drag that begins on it turns the camera exactly as a drag in the viewport does. The geometry is
+//! `shape.rs`, the look is `paint.rs`, and this file is where it meets the viewport's input.
 
 use super::*;
+
+mod paint;
+mod shape;
+
+pub(crate) use paint::*;
+pub(crate) use shape::*;
 
 // ---------------------------------------------------------------------------
 // ViewCube: orientation gizmo, upper-right of the viewport.
 // ---------------------------------------------------------------------------
 
-const VIEWCUBE_SIZE: f32 = 90.0;
+/// The square the cube is drawn in. The cube fills about two thirds of it face-on, and the
+/// rest is room for it to turn in: its corners reach further than its faces do.
+const VIEWCUBE_SIZE: f32 = 110.0;
 const VIEWCUBE_MARGIN: f32 = 12.0;
 /// The gap between the two buttons under the cube, and the grid toggle's width.
 const VIEWCUBE_BUTTON_GAP: f32 = 6.0;
@@ -18,16 +31,12 @@ const VIEWCUBE_GRID_BUTTON: f32 = 18.0;
 /// of geometry there is already too little of.
 pub(crate) const VIEWCUBE_MIN_VIEWPORT: f32 = 240.0;
 
-/// Where a face's outer cells give way to its middle one, as a fraction of the half-extent.
-///
-/// This is the one number that decides how big the edge and corner targets read against the
-/// faces, so it is named rather than buried: at 0.5 the middle cell is half the face across
-/// and each outer band a quarter, which is about what a conventional view cube looks like. Raising it
-/// makes faces easier to hit and corners harder.
-const VIEWCUBE_CELL_EDGE: f32 = 0.5;
-
 /// How long a click-to-snap takes.
 pub(crate) const SNAP_SECONDS: f32 = 0.25;
+
+/// How long a region takes to warm to the pointer and cool again, so the highlight arrives rather
+/// than switches. Short: it is feedback, and a slow one reads as lag.
+const HOVER_FADE_SECONDS: f32 = 0.09;
 
 /// One of the twenty-six regions of the cube: six faces, twelve edges, eight corners.
 ///
@@ -36,7 +45,7 @@ pub(crate) const SNAP_SECONDS: f32 = 0.25;
 /// The same vector is both *where you clicked* and *where the camera goes*, and that is the
 /// point of representing it this way: hit-testing and camera targeting cannot drift apart
 /// because there is only one vocabulary between them.
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(crate) struct CubeRegion {
     pub(crate) sign: [i8; 3],
 }
@@ -88,68 +97,6 @@ pub(crate) fn view_cube_faces() -> [CubeRegion; 6] {
         CubeRegion { sign: [0, 0, 1] },
         CubeRegion { sign: [0, 0, -1] },
     ]
-}
-
-/// Face colouring per the CAD RGB=XYZ convention: X faces red, Y green, Z blue.
-fn view_cube_colour(face: CubeRegion) -> egui::Color32 {
-    let axis = face.sign.iter().position(|c| *c != 0).unwrap_or(0);
-    match axis {
-        0 => egui::Color32::from_rgba_unmultiplied(196, 64, 64, 128),
-        1 => egui::Color32::from_rgba_unmultiplied(70, 160, 80, 128),
-        _ => egui::Color32::from_rgba_unmultiplied(64, 110, 196, 128),
-    }
-}
-
-/// The span an outer/middle/outer band occupies along one in-plane axis.
-fn view_cube_band(step: i8) -> (f32, f32) {
-    let t = VIEWCUBE_CELL_EDGE;
-    match step {
-        -1 => (-1.0, -t),
-        0 => (-t, t),
-        _ => (t, 1.0),
-    }
-}
-
-/// A face, cut into the nine cells that name its regions.
-///
-/// The cube is drawn out of exactly the quads that are hit-tested, rather than being drawn as
-/// six faces and picked by classifying a raycast against them. Both routes give the same
-/// twenty-six answers, but only this one cannot disagree with itself: the cell the cursor is
-/// over is the cell that gets tinted, because they are the same quad. The rendering and
-/// picking of this widget stay in one place, which is what §8 of the spec asks for.
-pub(crate) fn view_cube_cells(face: CubeRegion) -> Vec<(CubeRegion, [Vector3<f32>; 4])> {
-    let axis = face.sign.iter().position(|c| *c != 0).expect("a face has one non-zero axis");
-    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-    let outward = face.sign[axis] as f32;
-
-    let mut cells = Vec::with_capacity(9);
-    for a in [-1i8, 0, 1] {
-        for b in [-1i8, 0, 1] {
-            let (u0, u1) = view_cube_band(a);
-            let (v0, v1) = view_cube_band(b);
-            let corner = |cu: f32, cv: f32| {
-                let mut p = Vector3::zeros();
-                p[axis] = outward;
-                p[u] = cu;
-                p[v] = cv;
-                p
-            };
-            let mut sign = [0i8; 3];
-            sign[axis] = face.sign[axis];
-            sign[u] = a;
-            sign[v] = b;
-            cells.push((
-                CubeRegion { sign },
-                [
-                    corner(u0, v0),
-                    corner(u1, v0),
-                    corner(u1, v1),
-                    corner(u0, v1),
-                ],
-            ));
-        }
-    }
-    cells
 }
 
 pub(crate) fn view_cube_rect(viewport: egui::Rect) -> egui::Rect {
@@ -209,10 +156,8 @@ pub(crate) fn view_cube_roll_rects(cube: egui::Rect) -> (egui::Rect, egui::Rect)
 
 /// The cube and everything that hangs off it, as one rectangle.
 ///
-/// What the viewport asks before treating a press as its own. The buttons under and beside
-/// the cube lie outside the cube's square, so a press on one of them used to be a press on the
-/// viewport as well — the projection toggle also picked whatever body sat behind it, and the
-/// grid toggle would also have placed a point while a line was being placed.
+/// What the viewport asks first, to know whether a press could be the cube's at all: the
+/// buttons under and beside the cube lie outside the cube's square.
 pub(crate) fn view_cube_controls_rect(viewport: egui::Rect) -> egui::Rect {
     let cube = view_cube_rect(viewport);
     let (anticlockwise, clockwise) = view_cube_roll_rects(cube);
@@ -223,12 +168,57 @@ pub(crate) fn view_cube_controls_rect(viewport: egui::Rect) -> egui::Rect {
         .union(clockwise)
 }
 
+/// What a press landed on, as far as the cube is concerned.
+///
+/// **Asked at the press and kept for the whole gesture.** By the time egui calls a press a drag
+/// the pointer has moved off whatever it began on, and a question about where it *is* answers
+/// for a pointer that has crossed the cube's corner on its way somewhere else -- which is how a
+/// tumble begun in the open used to stall for as long as it was over the cube.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+pub(crate) enum CubeCover {
+    /// Not the cube's: the viewport's own press, or the cube is hidden.
+    #[default]
+    Nothing,
+    /// A region of the cube itself. Its click snaps the view; its drag is the viewport's tumble,
+    /// turned about what the camera is looking at.
+    Body(CubeRegion),
+    /// One of the buttons round the cube, which have their own say and nothing else does.
+    Button,
+}
+
+/// What a press at `at` lands on. The cube is only its own outline: the corners of its square
+/// that no region covers are the viewport's, and a press there picks what is behind it.
+pub(crate) fn view_cube_cover(camera: &OrbitCamera, viewport: egui::Rect, at: egui::Pos2) -> CubeCover {
+    if viewport.width() < VIEWCUBE_MIN_VIEWPORT
+        || viewport.height() < VIEWCUBE_MIN_VIEWPORT
+        || !view_cube_controls_rect(viewport).contains(at)
+    {
+        return CubeCover::Nothing;
+    }
+    let cube = view_cube_rect(viewport);
+    let (anticlockwise, clockwise) = view_cube_roll_rects(cube);
+    if [
+        view_cube_home_rect(cube),
+        view_cube_projection_rect(cube),
+        view_cube_grid_rect(cube),
+        anticlockwise,
+        clockwise,
+    ]
+    .iter()
+    .any(|r| r.contains(at))
+    {
+        return CubeCover::Button;
+    }
+    let view = CubeView::new(camera, cube);
+    region_at(&screen_regions(&view), at).map_or(CubeCover::Nothing, CubeCover::Body)
+}
+
 /// A curled arrow for a quarter turn: three quarters of a circle with a head at its end, going
 /// the way the view will turn. Painted rather than lettered, since the proportional face has no
 /// arrows and a glyph it cannot draw is an empty box.
 fn paint_roll_arrow(painter: &egui::Painter, rect: egui::Rect, clockwise: bool, ink: egui::Color32) {
     let centre = rect.center();
-    let r = rect.width() * 0.32;
+    let r = rect.width() * 0.28;
     let stroke = egui::Stroke::new(1.3_f32, ink);
     // From the bottom round to the left side: open on the lower right, where the head is.
     let (start, sweep) = (std::f32::consts::FRAC_PI_2, 1.5 * std::f32::consts::PI);
@@ -245,7 +235,7 @@ fn paint_roll_arrow(painter: &egui::Painter, rect: egui::Rect, clockwise: bool, 
     let before = points[22];
     let along = (end - before).normalized();
     let across = egui::vec2(-along.y, along.x);
-    let head = 4.0;
+    let head = 3.6;
     painter.add(egui::Shape::convex_polygon(
         vec![end + along * head, end - along * head * 0.3 + across * head * 0.8, end - along * head * 0.3 - across * head * 0.8],
         ink,
@@ -253,127 +243,14 @@ fn paint_roll_arrow(painter: &egui::Painter, rect: egui::Rect, clockwise: bool, 
     ));
 }
 
-/// A "camera" with the main camera's exact rotation (same eye-to-target direction and up
-/// vector) but fixed at a constant distance from the origin — so the cube it renders always
-/// stays world-axis-aligned while visibly tracking every tumble/twist of the main view.
-fn view_cube_view_proj(camera: &OrbitCamera) -> Matrix4<f32> {
-    const DIST: f32 = 3.0;
-    // Orthographic, not perspective: a ViewCube is an orientation indicator, not a scene
-    // render, and perspective foreshortening on such a small/close widget just reads as
-    // distortion. Half-extent 1.6 comfortably fits the unit cube (half-extent 1) at any
-    // rotation, including corner-on views, without clipping.
-    const ORTHO_HALF: f32 = 1.6;
-    let dir = (camera.eye - camera.target).normalize();
-    let eye = Point3::origin() + dir * DIST;
-    let view = Matrix4::look_at_rh(&eye, &Point3::origin(), &camera.up);
-    let proj = Matrix4::new_orthographic(
-        -ORTHO_HALF,
-        ORTHO_HALF,
-        -ORTHO_HALF,
-        ORTHO_HALF,
-        0.1,
-        10.0,
-    );
-    proj * view
-}
-
-/// Projects a ViewCube-local point to a screen position within `rect`, plus a depth value
-/// (larger = farther) for back-to-front painting.
-fn view_cube_project(vp: &Matrix4<f32>, rect: egui::Rect, p: Vector3<f32>) -> Option<(egui::Pos2, f32)> {
-    let clip = vp * Vector4::new(p.x, p.y, p.z, 1.0);
-    if clip.w <= 1e-4 {
-        return None;
-    }
-    let ndc_x = clip.x / clip.w;
-    let ndc_y = clip.y / clip.w;
-    let depth = clip.z / clip.w;
-    let x = rect.min.x + (ndc_x * 0.5 + 0.5) * rect.width();
-    let y = rect.min.y + (1.0 - (ndc_y * 0.5 + 0.5)) * rect.height();
-    Some((egui::pos2(x, y), depth))
-}
-
-pub(crate) fn point_in_convex_polygon(p: egui::Pos2, poly: &[egui::Pos2]) -> bool {
-    let mut sign = 0.0_f32;
-    for i in 0..poly.len() {
-        let a = poly[i];
-        let b = poly[(i + 1) % poly.len()];
-        let edge = b - a;
-        let to_p = p - a;
-        let cross = edge.x * to_p.y - edge.y * to_p.x;
-        if cross.abs() > 1e-6 {
-            if sign == 0.0 {
-                sign = cross.signum();
-            } else if cross.signum() != sign {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-/// One cell of the cube, ready to paint and to test against the cursor.
-struct CubeCell {
-    region: CubeRegion,
-    face: CubeRegion,
-    screen: [egui::Pos2; 4],
-    depth: f32,
-}
-
-/// Every cell of every face turned toward the viewer, farthest first.
+/// Draws the ViewCube and its buttons, and acts on the buttons. Passively tracks the main
+/// camera's orientation every frame.
 ///
-/// Back-to-front so that nearer cells paint over farther ones and, walked in reverse, win the
-/// cursor: what is on top is what gets clicked.
-fn view_cube_cells_on_screen(camera: &OrbitCamera, rect: egui::Rect) -> Vec<CubeCell> {
-    let vp = view_cube_view_proj(camera);
-    let toward_viewer = (camera.eye - camera.target).normalize();
-
-    // A small positive threshold, not just `<= 0.0`: right at edge-on, a face's corners
-    // project to a near-zero-width sliver, and the outline stroke's miter-join math blows up
-    // on that degenerate shape, producing a spike far outside the polygon. Not drawing a face
-    // slightly before it goes perfectly edge-on avoids that entirely, and is imperceptible.
-    const EDGE_ON_EPSILON: f32 = 0.05;
-
-    let mut out = Vec::with_capacity(54);
-    for face in view_cube_faces() {
-        let normal = face.direction();
-        if normal.dot(&toward_viewer) <= EDGE_ON_EPSILON {
-            continue;
-        }
-        for (region, corners) in view_cube_cells(face) {
-            let mut screen = [egui::Pos2::ZERO; 4];
-            let mut depth_sum = 0.0;
-            let mut ok = true;
-            for (i, c) in corners.iter().enumerate() {
-                match view_cube_project(&vp, rect, *c) {
-                    Some((p, d)) => {
-                        screen[i] = p;
-                        depth_sum += d;
-                    }
-                    None => {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            if ok {
-                out.push(CubeCell {
-                    region,
-                    face,
-                    screen,
-                    depth: depth_sum / 4.0,
-                });
-            }
-        }
-    }
-    out.sort_by(|a, b| b.depth.total_cmp(&a.depth));
-    out
-}
-
-/// Draws the ViewCube and handles interaction with it. Passively tracks the main camera's
-/// orientation every frame; clicking any of its twenty-six regions swings to that view, and
-/// dragging the cube itself orbits the camera around its current target (a simple spin, not
-/// POI-anchored like the main viewport's LMB tumble — the cube has no scene geometry of its
-/// own to pick a pivot from).
+/// **The cube body is not a widget of its own.** A press on it belongs to the viewport, and
+/// `press` -- what the viewport found it landed on, when it went down -- says so: its click
+/// arrives here as the viewport's click, and its drag is the viewport's tumble, the same code
+/// with the same sensitivity. Two widgets claiming one drag was what froze the cube: each
+/// believed it owned the camera's gesture and the viewport ended the cube's on its next frame.
 ///
 /// Returns the region clicked this frame, if one was.
 ///
@@ -386,6 +263,8 @@ pub(crate) fn show_view_cube(
     camera: &mut OrbitCamera,
     viewport: egui::Rect,
     grid: &mut bool,
+    on: &egui::Response,
+    press: CubeCover,
 ) -> Option<CubeRegion> {
     if viewport.width() < VIEWCUBE_MIN_VIEWPORT || viewport.height() < VIEWCUBE_MIN_VIEWPORT {
         return None;
@@ -395,12 +274,9 @@ pub(crate) fn show_view_cube(
     let projection_rect = view_cube_projection_rect(rect);
     let grid_rect = view_cube_grid_rect(rect);
     let (anticlockwise_rect, clockwise_rect) = view_cube_roll_rects(rect);
-    let response = ui.interact(
-        rect,
-        ui.id().with("view_cube"),
-        egui::Sense::click_and_drag(),
-    );
-    let home_response = ui.interact(home, ui.id().with("view_cube_home"), egui::Sense::click());
+    let home_response = ui
+        .interact(home, ui.id().with("view_cube_home"), egui::Sense::click())
+        .on_hover_text("Home: the isometric view, framed on the scene");
     let anticlockwise_response = ui
         .interact(anticlockwise_rect, ui.id().with("view_cube_roll_acw"), egui::Sense::click())
         .on_hover_text("Turn the view a quarter turn anticlockwise");
@@ -431,22 +307,7 @@ pub(crate) fn show_view_cube(
             }
         });
 
-    // Only react to start/continue/stop of *this widget's own* drag — never a blanket
-    // "not dragging => end_tumble()", since that would also fire (and wrongly cancel) a
-    // tumble the main viewport is mid-drag on, given this runs every frame regardless.
-    if response.drag_started() {
-        let target = camera.target;
-        camera.begin_tumble(target);
-    }
-    if response.dragged() {
-        camera.tumble_drag(response.drag_delta());
-    }
-    if response.drag_stopped() {
-        camera.end_tumble();
-    }
-
-    // Clipped generously enough to take in the Home button, which sits outside the cube's own
-    // square. No backdrop panel — just the cube and its icon over the viewport.
+    // Clipped generously enough to take in the buttons, which sit outside the cube's own square.
     let painter = ui.painter().with_clip_rect(
         rect.union(home)
             .union(projection_rect)
@@ -456,104 +317,56 @@ pub(crate) fn show_view_cube(
             .expand(4.0),
     );
 
-    let cells = view_cube_cells_on_screen(camera, rect);
+    let view = CubeView::new(camera, rect);
+    let regions = screen_regions(&view);
 
-    // Nearest first when asking what the cursor is over, since painting went the other way:
-    // the cell drawn last is the one visibly on top, and so the one a click means.
-    let hovered = response.hover_pos().and_then(|pos| {
-        cells
-            .iter()
-            .rev()
-            .find(|c| point_in_convex_polygon(pos, &c.screen))
-            .map(|c| c.region)
+    // Turning the cube is the viewport's tumble, begun on it: nothing is hovered while it runs,
+    // so the region under the hand does not flicker as the cube turns beneath it.
+    let turning = matches!(press, CubeCover::Body(_)) && on.dragged_by(egui::PointerButton::Primary);
+    let hovered = if turning {
+        None
+    } else {
+        on.hover_pos().and_then(|pos| region_at(&regions, pos))
+    };
+    if turning {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if let Some(region) = hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        on.clone().on_hover_text(region.name());
+    }
+
+    let fade_id = ui.id().with("view_cube_warmth");
+    paint_cube(&painter, &view, &regions, |region| {
+        ui.ctx().animate_value_with_time(
+            fade_id.with(region.sign),
+            if hovered == Some(region) { 1.0 } else { 0.0 },
+            HOVER_FADE_SECONDS,
+        )
     });
-
-    for cell in &cells {
-        let base = view_cube_colour(cell.face);
-        let fill = if Some(cell.region) == hovered {
-            egui::Color32::from_rgba_unmultiplied(255, 214, 64, 190)
-        } else {
-            base
-        };
-        painter.add(egui::Shape::convex_polygon(
-            cell.screen.to_vec(),
-            fill,
-            egui::Stroke::new(0.6_f32, egui::Color32::from_black_alpha(90)),
-        ));
-    }
-
-    // The label goes on after every cell of that face, so the grid lines do not run through
-    // the text.
-    for cell in &cells {
-        let Some(label) = cell.region.label() else { continue };
-        let centre = egui::pos2(
-            cell.screen.iter().map(|p| p.x).sum::<f32>() / 4.0,
-            cell.screen.iter().map(|p| p.y).sum::<f32>() / 4.0,
-        );
-        painter.text(
-            centre,
-            egui::Align2::CENTER_CENTER,
-            label,
-            egui::FontId::proportional(9.0),
-            egui::Color32::from_white_alpha(220),
-        );
-    }
-
-    // The face outlines, over the cells, so the cube still reads as a cube rather than as a
-    // grid of tiles.
-    for face in view_cube_faces() {
-        let normal = face.direction();
-        if normal.dot(&(camera.eye - camera.target).normalize()) <= 0.05 {
-            continue;
-        }
-        let vp = view_cube_view_proj(camera);
-        let axis = face.sign.iter().position(|c| *c != 0).unwrap_or(0);
-        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-        let outward = face.sign[axis] as f32;
-        let corner = |cu: f32, cv: f32| {
-            let mut p = Vector3::zeros();
-            p[axis] = outward;
-            p[u] = cu;
-            p[v] = cv;
-            p
-        };
-        let outline: Option<Vec<egui::Pos2>> =
-            [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)]
-                .iter()
-                .map(|c| view_cube_project(&vp, rect, *c).map(|(p, _)| p))
-                .collect();
-        if let Some(points) = outline {
-            for i in 0..4 {
-                painter.line_segment(
-                    [points[i], points[(i + 1) % 4]],
-                    egui::Stroke::new(1.2_f32, egui::Color32::from_black_alpha(190)),
-                );
-            }
-        }
-    }
 
     // Home: a house, drawn rather than typed, so it does not depend on the font having the
     // glyph.
+    paint_chip(&painter, home, home_response.hovered());
     let house = if home_response.hovered() {
         egui::Color32::from_rgb(255, 214, 64)
     } else {
-        egui::Color32::from_white_alpha(200)
+        egui::Color32::from_white_alpha(210)
     };
     let c = home.center();
-    let s = home.width() * 0.32;
+    let s = home.width() * 0.26;
     painter.add(egui::Shape::convex_polygon(
         vec![
-            egui::pos2(c.x, c.y - s * 1.2),
-            egui::pos2(c.x + s * 1.2, c.y),
-            egui::pos2(c.x - s * 1.2, c.y),
+            egui::pos2(c.x, c.y - s * 1.45),
+            egui::pos2(c.x + s * 1.3, c.y - s * 0.1),
+            egui::pos2(c.x - s * 1.3, c.y - s * 0.1),
         ],
         house,
         egui::Stroke::NONE,
     ));
     painter.rect_filled(
         egui::Rect::from_min_max(
-            egui::pos2(c.x - s * 0.7, c.y),
-            egui::pos2(c.x + s * 0.7, c.y + s),
+            egui::pos2(c.x - s * 0.75, c.y - s * 0.1),
+            egui::pos2(c.x + s * 0.75, c.y + s * 1.15),
         ),
         0.0,
         house,
@@ -561,19 +374,20 @@ pub(crate) fn show_view_cube(
 
     // The projection toggle, under the cube. Its icon is the thing it switches to, drawn
     // rather than lettered: converging lines for perspective, parallel ones for orthographic.
+    paint_chip(&painter, projection_rect, projection_response.hovered());
     let is_ortho = camera.projection == Projection::Orthographic;
     let ink = if projection_response.hovered() {
         egui::Color32::from_rgb(255, 214, 64)
     } else {
-        egui::Color32::from_white_alpha(200)
+        egui::Color32::from_white_alpha(210)
     };
     let p = projection_rect;
     let stroke = egui::Stroke::new(1.3_f32, ink);
-    let (left, right) = (p.min.x + 3.0, p.max.x - 3.0);
-    let (top, bottom) = (p.min.y + 4.0, p.max.y - 4.0);
+    let (left, right) = (p.min.x + 7.0, p.max.x - 7.0);
+    let (top, bottom) = (p.min.y + 5.0, p.max.y - 5.0);
     // Showing the *other* mode would be a button that lies about what it is: a toolbar icon
     // says what you are in, and the tooltip says what clicking does.
-    let inset = if is_ortho { 0.0 } else { (p.width() - 6.0) * 0.22 };
+    let inset = if is_ortho { 0.0 } else { (right - left) * 0.24 };
     painter.line_segment([egui::pos2(left, top), egui::pos2(right, top)], stroke);
     painter.line_segment(
         [egui::pos2(left + inset, bottom), egui::pos2(right - inset, bottom)],
@@ -590,17 +404,18 @@ pub(crate) fn show_view_cube(
     // switch shows its state, so it is bright while the grid is on and dim while it is off —
     // and half-dim while the grid is on but the view is perspective, where it is not drawn,
     // which is the case that would otherwise read as the switch being broken.
+    paint_chip(&painter, grid_rect, grid_response.hovered());
     let ink = if grid_response.hovered() {
         egui::Color32::from_rgb(255, 214, 64)
     } else if *grid && is_ortho {
-        egui::Color32::from_white_alpha(200)
+        egui::Color32::from_white_alpha(210)
     } else if *grid {
-        egui::Color32::from_white_alpha(110)
+        egui::Color32::from_white_alpha(120)
     } else {
-        egui::Color32::from_white_alpha(60)
+        egui::Color32::from_white_alpha(70)
     };
     let stroke = egui::Stroke::new(1.2_f32, ink);
-    let lattice = grid_rect.shrink(3.0);
+    let lattice = grid_rect.shrink(5.0);
     painter.rect_stroke(lattice, 0.0, stroke, egui::StrokeKind::Middle);
     for t in [1.0 / 3.0, 2.0 / 3.0] {
         let x = lattice.min.x + lattice.width() * t;
@@ -625,9 +440,10 @@ pub(crate) fn show_view_cube(
         let ink = if response.hovered() {
             egui::Color32::from_rgb(255, 214, 64)
         } else {
-            egui::Color32::from_white_alpha(200)
+            egui::Color32::from_white_alpha(210)
         };
         let rect = if clockwise { clockwise_rect } else { anticlockwise_rect };
+        paint_chip(&painter, rect, response.hovered());
         paint_roll_arrow(&painter, rect, clockwise, ink);
         if response.clicked() {
             camera.begin_roll(if clockwise { -90.0 } else { 90.0 });
@@ -641,8 +457,10 @@ pub(crate) fn show_view_cube(
         camera.begin_snap(CubeRegion { sign: [1, 1, 1] });
         camera.frame_scene();
     }
-    if response.clicked()
-        && let Some(region) = hovered
+    // The click is the *press's*: the region the button went down on, not wherever the pointer
+    // has come to rest within a click's reach of it.
+    if on.clicked_by(egui::PointerButton::Primary)
+        && let CubeCover::Body(region) = press
     {
         // Clicking a face does *not* switch the viewport to orthographic, which is a convention
         // some CAD tools follow — decided against deliberately rather than by omission, since

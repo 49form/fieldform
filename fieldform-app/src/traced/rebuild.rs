@@ -684,7 +684,7 @@ impl TracedView {
                 .map(|p| {
                     let points =
                         p.points().iter().map(|q| Point3::new(q.x, q.y, 0.0)).collect();
-                    (points, p.bake().cloned())
+                    (points, p.shader_bake())
                 }),
             };
             match points {
@@ -989,7 +989,10 @@ fn profile_points(
         Some(cells) => profile.baked_landing(cells, reads, lands),
         None => profile,
     };
-    Some(profile)
+    // And the pairs of walls an inward draft closes on, which the shader's call was written to
+    // read where the compile's section carries them: on the bake, or alone where there is none
+    // (`Profile::shader_bake`).
+    Some(fieldform_field::extrude_thinned(document, graph, node, profile))
 }
 
 /// How much finer a sweep's section is baked when it is held flush or parallel: four times.

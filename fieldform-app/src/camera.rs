@@ -322,6 +322,10 @@ impl OrbitCamera {
     /// the fixed pivot of rotation for the rest of the drag, and is remembered as
     /// `last_poi` for a subsequent RMB dolly.
     pub(crate) fn begin_tumble(&mut self, poi: Point3<f32>) {
+        // A snap and a hand-driven gesture cannot both be moving the camera, and a hand that has
+        // taken hold wins: left running, the snap would put the eye back where it was going every
+        // frame of the drag it interrupted.
+        self.snap = None;
         self.last_poi = poi;
         let start_forward = self.forward();
         self.tumble = Some(TumbleState {
@@ -367,6 +371,7 @@ impl OrbitCamera {
     /// Begins an RMB dolly/twist drag, pivoting on the last tumble's POI (not a fresh
     /// raycast — see `last_poi`).
     pub(crate) fn begin_dolly(&mut self) {
+        self.snap = None;
         self.dolly = Some(DollyState {
             poi: self.last_poi,
             start_eye: self.eye,

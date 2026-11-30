@@ -155,6 +155,9 @@ pub struct BakedProfile {
     /// `(BLOCK + 1)²` weights per marked block, laid out as `fine` is: how far the grid is to be
     /// mistrusted at each sample, nought to one. See [`Self::mark_creases`].
     crease: Vec<f32>,
+    /// The pairs of walls the section's profile carries, for the shader this is handed to: see
+    /// [`ShaderBake::thin`]. Not read on this side, where the profile's own are.
+    thin: Option<std::sync::Arc<crate::thin_walls::ThinGrid>>,
 }
 
 /// How large a second difference of the samples marks a crease, in cells: a turn of the
@@ -184,6 +187,14 @@ pub(crate) trait Bakes: Sized {
     /// The same thing, answering from a grid already built for it.
     fn with_bake(self, bake: BakedProfile) -> Self;
     fn bake(&self) -> Option<&BakedProfile>;
+    /// The same, read exactly near its surface where its grid alone would be a bound: for an
+    /// output. A profile's bake already finishes on its outline, so for a profile this is itself.
+    fn read_exactly(self) -> Self
+    where
+        Self: Sized,
+    {
+        self
+    }
 }
 
 impl Bakes for Profile {
@@ -220,6 +231,9 @@ impl Bakes for crate::Wall {
     fn bake(&self) -> Option<&BakedProfile> {
         crate::Wall::bake(self)
     }
+    fn read_exactly(self) -> Self {
+        crate::Wall::read_exactly(self)
+    }
 }
 
 /// A baked profile laid out for a shader, which cannot follow a structure of its own.
@@ -253,6 +267,10 @@ pub struct ShaderBake<'a> {
     /// `(block + 1)²` signed samples per stored block, row by row within it and the blocks end
     /// to end, in millimetres before their margin.
     pub fine: &'a [f32],
+    /// The pairs of walls an inward draft closes on, where the section is an extrude's and its
+    /// draft moves its walls in: not the bake's own, and carried with it because the bake is
+    /// what a shader is handed ([`crate::Profile::thinned`]).
+    pub thin: Option<&'a crate::thin_walls::ThinGrid>,
     /// Per list cell, (start, count) into `seglist`, row by row over a grid `list_cells` fine
     /// cells to a side; see `BakedProfile::index_segments`.
     pub segs: &'a [u32],
@@ -282,7 +300,7 @@ pub struct ShaderBake<'a> {
 
 /// The distance from the segment `a`-`b` to the box `lo`-`hi`: nought where they meet, and
 /// otherwise attained at an end of the segment or a corner of the box, both being convex.
-fn segment_box_distance(a: Point2<f64>, b: Point2<f64>, lo: Point2<f64>, hi: Point2<f64>) -> f64 {
+pub(crate) fn segment_box_distance(a: Point2<f64>, b: Point2<f64>, lo: Point2<f64>, hi: Point2<f64>) -> f64 {
     let inside = |p: Point2<f64>| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y;
     if inside(a) || inside(b) {
         return 0.0;
@@ -739,6 +757,11 @@ impl BakedProfile {
         (self.blocks_wide * to_block, self.blocks_high * to_block, self.list_cells as f64 * self.cell, self.lo)
     }
 
+    /// The block grid, as (blocks wide, blocks high, the block's side in mm, the grid's corner).
+    pub fn blocks(&self) -> (usize, usize, f64, Point2<f64>) {
+        (self.blocks_wide, self.blocks_high, BLOCK as f64 * self.cell, self.lo)
+    }
+
     /// Whether the block `(bi, bj)` stores fine samples.
     pub fn stores(&self, bi: usize, bj: usize) -> bool {
         self.page[bj * self.blocks_wide + bi] != NO_BLOCK
@@ -838,6 +861,46 @@ impl BakedProfile {
         Some(if inside { -d } else { d })
     }
 
+    /// No grid at all, and the pairs of walls a section carries: what a section too fine to
+    /// bake hands the shader, which walks its outline and still reads the pairs
+    /// ([`crate::Profile::shader_bake`]). For the shader only -- a reading of it here is
+    /// nothing -- and a shader is told by `ShaderBake::wide` being nought.
+    pub(crate) fn pairs_only(thin: std::sync::Arc<crate::thin_walls::ThinGrid>) -> Self {
+        BakedProfile {
+            lo: Point2::origin(),
+            cell: 1.0,
+            wide: 0,
+            high: 0,
+            blocks_wide: 0,
+            blocks_high: 0,
+            coarse: Vec::new(),
+            page: Vec::new(),
+            fine: Vec::new(),
+            margin: 0.0,
+            coarse_margin: 0.0,
+            segs: Vec::new(),
+            seglist: Vec::new(),
+            list_cells: BLOCK,
+            list_reach: 0.0,
+            ccw: true,
+            crease_page: Vec::new(),
+            crease: Vec::new(),
+            thin: Some(thin),
+        }
+    }
+
+    /// The pairs of walls the section's profile carries, for the shader this is handed to.
+    pub(crate) fn set_thin(&mut self, thin: Option<std::sync::Arc<crate::thin_walls::ThinGrid>>) {
+        self.thin = thin;
+    }
+
+    /// Whether there is a grid here at all: `false` for one that carries a section's pairs of
+    /// walls and nothing else ([`Self::pairs_only`]), which the shader walks like any section
+    /// without a bake.
+    pub fn has_grid(&self) -> bool {
+        self.wide > 0
+    }
+
     /// The margin subtracted from a reading near the surface, in millimetres.
     ///
     /// Reported because it is the accuracy of this bake where accuracy matters — the coarse
@@ -874,6 +937,7 @@ impl BakedProfile {
             coarse: &self.coarse,
             page: &self.page,
             fine: &self.fine,
+            thin: self.thin.as_deref(),
             segs: &self.segs,
             list_cells: self.list_cells,
             seglist: &self.seglist,
@@ -1128,6 +1192,7 @@ impl Plan {
             ccw: true,
             crease_page: Vec::new(),
             crease: Vec::new(),
+            thin: None,
             margin: self.margin,
             coarse_margin: self.coarse_margin,
         }

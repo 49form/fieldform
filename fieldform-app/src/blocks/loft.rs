@@ -115,11 +115,7 @@ impl App {
         }
         // Adding by name, from the curves not yet in the list. Whether a curve closes
         // is the compile's to say, by name, when the edit is refused.
-        let eligible: Vec<(CurveId, String)> = curves
-            .iter()
-            .filter(|(c, _)| !new_sections.iter().any(|o| o.curve().map(|s| as_row(self, s)) == Some(*c)))
-            .cloned()
-            .collect();
+        let eligible = self.loft_sections_offered(&new_sections, &curves);
         ui.horizontal(|ui| {
             row_label(ui, "");
             if eligible.is_empty() {
@@ -321,7 +317,7 @@ impl App {
         // to redraw, not what to type.
         // The rims under the shape's own rows, as the extrude and the sweep have them.
         ui.separator();
-        let new_rims = self.rims_controls(ui, rims);
+        let new_rims = self.rims_controls(ui, rims, &new_sections);
         let asked = Node::Loft {
             sections: new_sections.clone(),
             spine: new_spine,
@@ -520,5 +516,23 @@ impl App {
         {
             self.next.wall_thickness = t;
         }
+    }
+}
+
+impl App {
+    /// What a loft's Add menu offers: each of `curves` that no section already reads, where a
+    /// section reading any curve of a profile row counts as reading that row (item 154), so a
+    /// row is offered once and never again by one of its own curves.
+    pub(crate) fn loft_sections_offered(
+        &self,
+        sections: &[fieldform_scene::Outline],
+        curves: &[(CurveId, String)],
+    ) -> Vec<(CurveId, String)> {
+        let as_row = |c: CurveId| self.curve_ui.profiles.key_of(c).unwrap_or(c);
+        curves
+            .iter()
+            .filter(|(c, _)| !sections.iter().any(|o| o.curve().map(as_row) == Some(*c)))
+            .cloned()
+            .collect()
     }
 }

@@ -14,6 +14,11 @@
 //! lists the mesh's connected pieces with their volumes; `COMPILE=<k>` compiles the field at `k`
 //! chords instead of the application's half floor, which is how the outward bias of a baked
 //! profile was told apart from the mesher's own error.
+//!
+//! `TRUTH=1` judges against the part compiled at a hundredth of the chord instead of the field
+//! the mesh was made from. `AS_MESHED=1` leaves out the shape pass, which is how a fault the mesher makes is told apart
+//! from one a pass after it makes; `FOLDS=1` counts every triangle facing into the part, not the
+//! judge's sample, and groups them by 10 mm box with the thinnest and longest of each.
 
 use std::time::Instant;
 
@@ -70,17 +75,47 @@ fn main() {
                     Ok(f) if f.parse::<f64>().is_ok() => tolerance.chord_mm * f.parse::<f64>().unwrap(),
                     _ => (tolerance.min_cell_mm * 0.5).max(1e-4),
                 };
-                let field = GraphField::compile_graph(&doc, graph, compile).expect("compiles");
+                let field = GraphField::compile_graph_for_output(&doc, graph, compile).expect("compiles");
                 let started = Instant::now();
                 let Some(done) =
-                    tessellate(&field, (lo, hi), &tolerance, true, false, &Cancel::new(), &Progress::default())
+                    tessellate(&field, (lo, hi), &tolerance, std::env::var_os("AS_MESHED").is_none(), false, &Cancel::new(), &Progress::default())
                 else {
                     continue;
                 };
                 let took = started.elapsed().as_secs_f64();
                 let mesh = done.mesh;
                 let grown = nalgebra::Vector3::repeat(tolerance.min_cell_mm * 4.0);
-                let j = judge_mesh(&field, (lo - grown, hi + grown), &mesh.positions, &mesh.triangles, tolerance.chord_mm);
+                // `TRUTH=1` judges against the part compiled a hundred times finer than the chord
+                // rather than against the field the mesh was made from, which is how far the export
+                // stands from the part as drawn and not only from the part as compiled.
+                let truth = std::env::var_os("TRUTH")
+                    .map(|_| GraphField::compile_graph(&doc, graph, (tolerance.chord_mm * 1e-2).max(1e-4)).expect("compiles"));
+                let judged_against = truth.as_ref().unwrap_or(&field);
+                if let Some(truth) = &truth
+                    && std::env::var_os("SIGNS").is_some()
+                {
+                    // Where the field meshed and the part as drawn disagree on which side a point
+                    // is, beyond a chord of the surface.
+                    let steps = 120;
+                    let (mut found, mut worst) = (0usize, (0.0f64, Point3::origin(), 0.0, 0.0));
+                    for a in 0..=steps {
+                        for b in 0..=steps {
+                            for c in 0..=steps {
+                                let f = |i: usize, l: f64, h: f64| l + (h - l) * i as f64 / steps as f64;
+                                let p = Point3::new(f(a, lo.x, hi.x), f(b, lo.y, hi.y), f(c, lo.z, hi.z));
+                                let (got, want) = (fieldform_field::ScalarField::distance(&field, p), fieldform_field::ScalarField::distance(truth, p));
+                                if (got < 0.0) != (want < 0.0) && want.abs() > tolerance.chord_mm {
+                                    found += 1;
+                                    if want.abs() > worst.0 {
+                                        worst = (want.abs(), p, got, want);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    println!("    {found} points read the wrong side; the deepest at {:?}: meshed {:.4}, drawn {:.4}", worst.1, worst.2, worst.3);
+                }
+                let j = judge_mesh(judged_against, (lo - grown, hi + grown), &mesh.positions, &mesh.triangles, tolerance.chord_mm);
                 let chord = tolerance.chord_mm;
                 let mut faults = Vec::new();
                 for (n, what) in [
@@ -114,6 +149,58 @@ fn main() {
                 );
                 if std::env::var_os("WHERE").is_some() {
                     println!("    off at {:?}, uncovered at {:?}, facing in at {:?}", j.off_surface.at, j.uncovered.at, j.facing_in_at);
+                }
+                if std::env::var_os("FOLDS").is_some() {
+                    // Every triangle facing into the part, by the judge's own test over all of
+                    // them rather than its sample: its aspect (twice its area over its longest
+                    // edge squared, a sliver near nought), its longest edge in chords, and how far
+                    // its corners' own normals turn from the field's at its middle.
+                    let step = chord * 1e-2;
+                    let gradient = |p: Point3<f64>| {
+                        let d = |o: nalgebra::Vector3<f64>| {
+                            fieldform_field::ScalarField::distance(&field, p + o)
+                                - fieldform_field::ScalarField::distance(&field, p - o)
+                        };
+                        nalgebra::Vector3::new(
+                            d(nalgebra::Vector3::x() * step),
+                            d(nalgebra::Vector3::y() * step),
+                            d(nalgebra::Vector3::z() * step),
+                        )
+                        .normalize()
+                    };
+                    let mut folds = Vec::new();
+                    for t in &mesh.triangles {
+                        let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+                        let n = (b - a).cross(&(c - a));
+                        if n.norm() == 0.0 {
+                            continue;
+                        }
+                        let middle = Point3::from((a.coords + b.coords + c.coords) / 3.0);
+                        let g = gradient(middle);
+                        if n.dot(&g) < 0.0 {
+                            let longest = (b - a).norm().max((c - b).norm()).max((a - c).norm());
+                            let corners =
+                                t.map(|i| mesh.normals[i as usize].dot(&g)).into_iter().fold(1.0_f64, f64::min);
+                            folds.push((n.norm() / (longest * longest), longest / chord, corners, middle));
+                        }
+                    }
+                    println!("    {} facing in over every triangle", folds.len());
+                    let mut boxes: std::collections::BTreeMap<[i64; 3], (usize, f64, f64, f64)> = Default::default();
+                    for (aspect, long, corners, at) in &folds {
+                        let k = [(at.x / 10.0).floor() as i64, (at.y / 10.0).floor() as i64, (at.z / 10.0).floor() as i64];
+                        let e = boxes.entry(k).or_insert((0, 1.0, 0.0, 1.0));
+                        e.0 += 1;
+                        e.1 = e.1.min(*aspect);
+                        e.2 = e.2.max(*long);
+                        e.3 = e.3.min(*corners);
+                    }
+                    let mut boxes: Vec<_> = boxes.into_iter().collect();
+                    boxes.sort_by_key(|(_, e)| std::cmp::Reverse(e.0));
+                    for (k, (n, aspect, long, corners)) in boxes.iter().take(12) {
+                        println!(
+                            "    box {k:?}0 mm: {n} facing in, thinnest aspect {aspect:.4}, longest {long:.1} chords, corners' worst {corners:+.3}"
+                        );
+                    }
                 }
                 if std::env::var_os("CLUSTERS").is_some() {
                     // Where the vertices more than three chords off the field gather, by 10 mm

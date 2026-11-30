@@ -27,6 +27,8 @@ pub(crate) enum RowKey {
     Comb(fieldform_scene::CombId),
     /// A surface read's row.
     Read(fieldform_scene::ReadId),
+    /// The light-and-shadow block's row: there is at most one.
+    Lighting,
     Import(fieldform_scene::id::SourceId),
     /// A profile row, keyed by its first curve. Its name is `Document::profile_names`
     /// (the profile group spec §3.3), and an empty one puts "Profile N" back.
@@ -202,6 +204,9 @@ pub(crate) enum Block {
     Comb(fieldform_scene::CombId),
     /// A surface read: a body painted with a diagnostic of its surface. Placed below its body.
     Read(fieldform_scene::ReadId),
+    /// The light-and-shadow block: the document's lights and the plane their shadows fall on.
+    /// Last in the list, being the whole document's.
+    Lighting,
     /// Everything one file brought in, as one row that opens.
     ///
     /// A STEP assembly is one solid per body — forty of them for a real machine — and forty
@@ -238,7 +243,8 @@ impl Block {
         match self {
             // A comb is drawn the way construction geometry is, and composes nothing; so is a
             // read, which paints a body and makes nothing.
-            Block::Parameter(_) | Block::Comb(_) | Block::Read(_) => Some(Family::Reference),
+            // The lights, likewise: they light every body and make none.
+            Block::Parameter(_) | Block::Comb(_) | Block::Read(_) | Block::Lighting => Some(Family::Reference),
             Block::Curve(_) | Block::Profile(_) => Some(Family::Curve),
             Block::Surface(_)
             | Block::Import(_)
@@ -791,7 +797,8 @@ pub(crate) fn nest_rows(
             | Block::Export(_)
             | Block::Image(_)
             | Block::Comb(_)
-            | Block::Read(_) => Vec::new(),
+            | Block::Read(_)
+            | Block::Lighting => Vec::new(),
         };
         // An owner further down the list holds this row; one that is not is not a row of this
         // list, and the block keeps a row of its own rather than vanishing into nothing.

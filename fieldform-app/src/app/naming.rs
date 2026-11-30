@@ -394,6 +394,7 @@ impl App {
             Some(Node::Hole { kind, .. }) => crate::names::hole_label(kind),
             Some(Node::Plane { .. }) => "Plane".to_string(),
             Some(Node::Point { .. }) => "Point".to_string(),
+            Some(Node::Empty) => "Empty".to_string(),
             // Its own name, because an import is a thing the user brought in and will look for
             // by the name it arrived under.
             Some(Node::Mesh(id)) => self

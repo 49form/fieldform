@@ -30,10 +30,21 @@ pub enum Subject {
     Cage,
     /// The second ring a curve's Degree… opens: the degrees to pick from.
     Degree,
-    /// Vertices, edges or faces of the cage picked: the cage tools' table (R10).
-    CageElements,
+    /// Faces of the cage: what a face can take (backlog item 137, the owner, 2026-11-27).
+    CageFaces,
+    /// Edges of the cage: what an edge can take, Crease among them.
+    CageEdges,
+    /// Vertices of the cage.
+    CageVertices,
     /// A join, where two curve ends meet: what holds there.
     Joint,
+}
+
+impl Subject {
+    /// Whether this is one of the three cage-element tables.
+    pub fn is_cage_elements(self) -> bool {
+        matches!(self, Subject::CageFaces | Subject::CageEdges | Subject::CageVertices)
+    }
 }
 
 /// The eight directions, clockwise from up, by name, for the test that walks them. South is More….
@@ -127,19 +138,34 @@ pub fn slots(subject: Subject) -> [Option<&'static str>; 8] {
             Some("modify.mirror"),
             Some("edit.duplicate"),
         ],
-        // One table for any cage-element selection, as the owner ruled (R10): N Extrude,
-        // NE Inset, E Insert Edge, SE Bridge, S More…, SW Fill hole, W Knife, NW Weld. The three
-        // tools not built yet keep their directions empty rather than letting another move in.
-        Subject::CageElements => [
+        // **A table per kind of cage element**, approved by the owner 2026-11-27 (backlog item
+        // 137), reversing R10's one table for all three: each holds only what that kind can take,
+        // so nothing is dimmed for being the wrong kind. A command keeps one direction on every
+        // table it is on -- Knife West, Crease North-West -- and the two that differ by kind
+        // keep the place they share an idea: Extrude North and Bridge South-East, of faces or
+        // of edges. Crease reads Uncrease when everything picked is already creased; on faces it
+        // creases the outline of the region (the owner's ruling the same day).
+        Subject::CageFaces => [
             Some("cage.extrude"),
             Some("cage.inset"),
+            Some("cage.delete_faces"),
+            Some("cage.bridge_faces"),
+            None,
+            None,
+            Some("cage.cut"),
+            Some("cage.crease"),
+        ],
+        Subject::CageEdges => [
+            Some("cage.extrude_edges"),
+            Some("cage.dissolve_edges"),
             Some("cage.insert_ring"),
             Some("cage.bridge"),
             None,
             Some("cage.fill_hole"),
             Some("cage.cut"),
-            Some("cage.weld"),
+            Some("cage.crease"),
         ],
+        Subject::CageVertices => [None, None, None, None, None, None, Some("cage.cut"), Some("cage.weld")],
         // **G0, G1, G2 left to right across the top half**, ninety degrees apart rather than
         // forty-five, so the three are the easiest slots to tell apart, and continuity rises the
         // way the hand moves; Break below them, away from the three that hold. Drafted 2026-11-05
@@ -213,7 +239,9 @@ mod tests {
             Subject::Plane,
             Subject::Cage,
             Subject::Degree,
-            Subject::CageElements,
+            Subject::CageFaces,
+            Subject::CageEdges,
+            Subject::CageVertices,
             Subject::Joint,
         ] {
             let table = slots(subject);
@@ -257,5 +285,49 @@ mod tests {
             "a join: G0 West, G1 North, G2 East, Break South-West"
         );
         assert!(!slots(Subject::Plane).contains(&Some("view.frame_selection")), "Frame moved under More…");
+
+        // The three cage tables, approved 2026-11-27 (item 137).
+        assert_eq!(
+            slots(Subject::CageFaces),
+            [
+                Some("cage.extrude"),
+                Some("cage.inset"),
+                Some("cage.delete_faces"),
+                Some("cage.bridge_faces"),
+                None,
+                None,
+                Some("cage.cut"),
+                Some("cage.crease"),
+            ]
+        );
+        assert_eq!(
+            slots(Subject::CageEdges),
+            [
+                Some("cage.extrude_edges"),
+                Some("cage.dissolve_edges"),
+                Some("cage.insert_ring"),
+                Some("cage.bridge"),
+                None,
+                Some("cage.fill_hole"),
+                Some("cage.cut"),
+                Some("cage.crease"),
+            ]
+        );
+        assert_eq!(slots(Subject::CageVertices), [None, None, None, None, None, None, Some("cage.cut"), Some("cage.weld")]);
+        // A command keeps its direction on every cage table it is on.
+        let tables = [Subject::CageFaces, Subject::CageEdges, Subject::CageVertices].map(slots);
+        for (i, a) in tables.iter().enumerate() {
+            for b in &tables[i + 1..] {
+                for (slot, id) in a.iter().enumerate() {
+                    if let Some(id) = id
+                        && let Some(other) = b.iter().position(|x| x == &Some(*id))
+                    {
+                        assert_eq!(slot, other, "{id} sits in one direction on every cage table");
+                    }
+                }
+            }
+        }
+        // And nothing on the face table is a tool an edge or a vertex cannot take, nor the reverse.
+        assert!(!slots(Subject::CageEdges).contains(&Some("cage.extrude")) && !slots(Subject::CageEdges).contains(&Some("cage.inset")));
     }
 }

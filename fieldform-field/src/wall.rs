@@ -171,6 +171,9 @@ pub struct Wall {
     side: WallSide,
     /// The wall's own distance on a grid, when one has been asked for. See [`Wall::baked`].
     baked: Option<Box<crate::BakedProfile>>,
+    /// Which runs, faces and sides lie near each block of the wall's box, when its grid is to be
+    /// read exactly near the surface. See [`Wall::read_exactly`].
+    index: Option<std::sync::Arc<WallIndex>>,
 }
 
 impl Wall {
@@ -239,6 +242,7 @@ impl Wall {
             thickness,
             side,
             baked: None,
+            index: None,
         })
     }
 
@@ -254,7 +258,7 @@ impl Wall {
         // other whichever is chosen — but does make it the same choice every time.
         let (lo, hi) = profile.bounds();
         let left_is_inside = signed_area(profile.points()) > 1e-9 * (hi - lo).norm_squared();
-        Ok(Self { shape: Shape::Closed { profile, left_is_inside }, thickness, side, baked: None })
+        Ok(Self { shape: Shape::Closed { profile, left_is_inside }, thickness, side, baked: None, index: None })
     }
 
     /// The side the wall stands on, as it was asked for. Only the tests here read it back off a
@@ -397,9 +401,73 @@ impl Wall {
     /// the wall carries one, and otherwise worked out from the curve.
     pub fn distance(&self, q: Point2<f64>) -> f64 {
         match &self.baked {
-            Some(grid) => grid.distance(q),
+            Some(grid) => match &self.index {
+                Some(index) => self.exactly_near(q, grid, index),
+                None => grid.distance(q),
+            },
             None => self.walk(q),
         }
+    }
+
+    /// The same wall, read exactly near its surface though it answers from a grid elsewhere --
+    /// what an export asks for (backlog item 150).
+    ///
+    /// **A grid is a bound, and a bound is the wrong thing to mesh.** Its reading is the walk
+    /// less a margin, which never overstates and so stands every face out by up to that margin,
+    /// all of them the same way: a 2 mm wall along a wave exported 5.2 % over its own volume at
+    /// Coarse and 2.2 % at Normal, where a profile reads within a tenth of a percent since its bake
+    /// learnt to finish on its outline. A wall's outline is not one curve but its runs, the bare
+    /// stretches of its faces and its sides, so each block of the box lists those near it, and a
+    /// point near the surface is walked over the few its block lists rather than over every run.
+    /// A loop's wall needs no list: it is a folded profile, whose own walk is indexed already.
+    ///
+    /// For an output only. The viewport's shader reads a wall from its grid, and the field drawn
+    /// and the field picked against are held to one another (`gpu_matches_cpu`).
+    pub(crate) fn read_exactly(mut self) -> Self {
+        let Some(grid) = &self.baked else { return self };
+        let (_, _, cell, _) = grid.blocks();
+        let trust = EXACT_CELLS * cell;
+        let index = match &self.shape {
+            Shape::Open { points, faces, sides, .. } => {
+                // Past the wall's own box by the trust: its surface may lie on that box, and a point
+                // just outside it read from the grid stands the zero a margin out -- a second sheet
+                // beside the first, which is what the first version of this exported.
+                let (lo, hi) = self.bounds();
+                let past = Vector2::new(trust, trust);
+                WallIndex::of(points, faces, sides, (lo - past, hi + past), trust, 2.0 * self.thickness)
+            }
+            // A loop's wall is read by its profile's own indexed walk, and needs no lists.
+            Shape::Closed { .. } => WallIndex { trust, ..WallIndex::default() },
+        };
+        self.index = Some(std::sync::Arc::new(index));
+        self
+    }
+
+    /// The reading [`Self::read_exactly`] arranges: the walk where the surface is near enough for
+    /// the block's lists to hold everything the answer depends on, the grid further off, and the
+    /// two blended over the last two margins between, as a profile's bake blends them -- each a
+    /// lower bound, the walk the larger, so the blend never overstates either.
+    fn exactly_near(&self, q: Point2<f64>, grid: &crate::BakedProfile, index: &WallIndex) -> f64 {
+        let exact = match &self.shape {
+            Shape::Closed { .. } => self.walk(q),
+            Shape::Open { .. } => match index.listed(q) {
+                Some(listed) => self.walk_among(q, Some(listed)),
+                None => return grid.distance(q),
+            },
+        };
+        // **Past the trust the grid answers alone, and the walk is not read at all.** A block's
+        // lists can hold nothing a point is near, and a walk over nothing is infinite: weighted by
+        // nought it is not nought but NaN, and an extrude's `max` takes the slab over a NaN, so
+        // every point beside the wall read as inside it.
+        if !(exact.abs() < index.trust) {
+            return grid.distance(q);
+        }
+        let blend = 2.0 * grid.margin();
+        let toward_exact = ((index.trust - exact.abs()) / blend).clamp(0.0, 1.0);
+        if toward_exact >= 1.0 {
+            return exact;
+        }
+        toward_exact * exact + (1.0 - toward_exact) * grid.distance(q)
     }
 
     /// The same wall, answering from a grid instead of from its curve.
@@ -472,6 +540,13 @@ impl Wall {
     /// of end. Inside, it is the depth below the nearer face and never more than that — the
     /// ordinary reading of a union, which every boolean here already gives.
     pub(crate) fn walk(&self, q: Point2<f64>) -> f64 {
+        self.walk_among(q, None)
+    }
+
+    /// [`Self::walk`] over every run, face and side, or over only the ones `listed` names: the
+    /// same arithmetic either way, so the walk of a whole wall is the walk it always was, and a
+    /// listed one agrees with it wherever everything the answer depends on is listed.
+    fn walk_among(&self, q: Point2<f64>, listed: Option<Listed<'_>>) -> f64 {
         let half = self.thickness * 0.5;
         let (lo, hi) = self.band();
         match &self.shape {
@@ -509,8 +584,20 @@ impl Wall {
                         against = against.min(distance);
                     }
                 };
-                let mut past_previous = false;
-                for (i, run) in runs.iter().enumerate() {
+                // Whether `q` is past the end of run `i`, which is what a joint's fan is asked by.
+                let past = |i: usize| (q - points[i]).dot(&runs[i].along) > runs[i].length;
+                let every: Vec<u32>;
+                let run_ids: &[u32] = match listed {
+                    Some(l) => l.runs,
+                    None => {
+                        every = (0..runs.len() as u32).collect();
+                        &every
+                    }
+                };
+                for &i in run_ids {
+                    let i = i as usize;
+                    let run = &runs[i];
+                    let past_previous = i > 0 && past(i - 1);
                     let rel = q - points[i];
                     let along = rel.dot(&run.along);
                     if along < 0.0 {
@@ -564,10 +651,9 @@ impl Wall {
                             take(lateral.abs(), lateral);
                         }
                     }
-                    past_previous = along > run.length;
                 }
                 let last = points[points.len() - 1];
-                if past_previous && capsules {
+                if past(runs.len() - 1) && capsules {
                     with = with.min((q - last).norm());
                 }
 
@@ -582,12 +668,17 @@ impl Wall {
                     return fibres;
                 }
 
-                let nearest = |stretches: &[Face]| {
-                    stretches
+                let nearest = |stretches: &[Face], ids: Option<&[u32]>| match ids {
+                    None => stretches.iter().map(|(a, b)| to_segment(q, *a, *b)).fold(f64::INFINITY, f64::min),
+                    Some(ids) => ids
                         .iter()
-                        .map(|(a, b)| to_segment(q, *a, *b))
-                        .fold(f64::INFINITY, f64::min)
+                        .map(|i| {
+                            let (a, b) = stretches[*i as usize];
+                            to_segment(q, a, b)
+                        })
+                        .fold(f64::INFINITY, f64::min),
                 };
+                let (face_ids, side_ids) = (listed.map(|l| l.faces), listed.map(|l| l.sides));
 
                 // A round end on a one-sided wall: a half-round of the wall's own thickness
                 // beyond the square face, which is that wall and a disc on the middle of each
@@ -622,7 +713,7 @@ impl Wall {
                 // edge that is buried in another run does no harm here: what is buried is
                 // further off than the surface that buries it.
                 if fibres > 0.0 && disc > 0.0 {
-                    return fibres.min(nearest(faces)).min(disc);
+                    return fibres.min(nearest(faces, face_ids)).min(disc);
                 }
                 // **Inside, the depth is to the boundary itself**, and the feet cannot say
                 // where that is: the nearest run's band may stop a hair away, with a
@@ -634,7 +725,11 @@ impl Wall {
                 // one may be the other's arc. The rounds are not cut the way the flat edges
                 // are, so a stretch of arc buried in another piece is still measured to —
                 // which reads a depth too small there, and that is the direction allowed.
-                for j in 1..runs.len() {
+                for &j in run_ids {
+                    let j = j as usize;
+                    if j == 0 {
+                        continue;
+                    }
                     let run = runs[j];
                     if run.reach <= 0.0 {
                         continue;
@@ -651,7 +746,7 @@ impl Wall {
                         tip(before).min(tip(run.along))
                     });
                 }
-                -nearest(faces).min(nearest(sides)).min(rounds)
+                -nearest(faces, face_ids).min(nearest(sides, side_ids)).min(rounds)
             }
         }
     }
@@ -774,6 +869,24 @@ impl Footprint {
         match self {
             Footprint::Closed(profile) => profile.offset_by(q, t, corners),
             Footprint::Wall(wall) => wall.offset_by(q, t, corners),
+        }
+    }
+
+    /// The pairs of walls an inward draft closes on: a closed section's own
+    /// ([`Profile::thin`]). A wall is a band of one thickness, drafted by growing it, and has
+    /// no tail to eat.
+    pub(crate) fn thin(&self) -> Option<&crate::thin_walls::ThinGrid> {
+        match self {
+            Footprint::Closed(profile) => profile.thin(),
+            Footprint::Wall(_) => None,
+        }
+    }
+
+    /// [`Profile::thinned`] for a closed section, and a wall as it was.
+    pub(crate) fn thinned(self, deepest: f64, slope: f64) -> Self {
+        match self {
+            Footprint::Closed(profile) => Footprint::Closed(profile.thinned(deepest, slope)),
+            wall => wall,
         }
     }
 
@@ -1260,6 +1373,103 @@ fn bare_boundary(
     (faces, sides)
 }
 
+
+/// How far from the surface, in the grid's own cells, a wall read for an output is walked rather
+/// than read off its grid: the band a mesher's cells straddle the surface in, with room.
+const EXACT_CELLS: f64 = 8.0;
+
+/// The runs, faces and sides of one block of a wall's box: what a point in that block is walked
+/// over when it is near the surface.
+#[derive(Clone, Copy)]
+struct Listed<'a> {
+    runs: &'a [u32],
+    faces: &'a [u32],
+    sides: &'a [u32],
+}
+
+/// Blocks over a wall's box, each listing the runs, bare faces and sides within reach of it
+/// ([`Wall::read_exactly`]).
+///
+/// **What is listed is everything a point within `trust` of the surface can depend on.** Such a
+/// point is within the wall's thickness more of the curve's nearest run, and a fan, a face or a
+/// side its answer reads is no further: so each block lists what lies within `trust` and twice the
+/// thickness of the block's own box, and an answer beyond `trust` is not taken from the lists.
+#[derive(Debug, Default)]
+struct WallIndex {
+    lo: Point2<f64>,
+    size: f64,
+    wide: usize,
+    high: usize,
+    /// Per block, a (start, count) into `ids` for runs, faces and sides in turn.
+    spans: Vec<[(u32, u32); 3]>,
+    ids: Vec<u32>,
+    /// How near the surface an answer must be to be taken from the lists, in millimetres.
+    trust: f64,
+}
+
+impl WallIndex {
+    fn of(
+        points: &[Point2<f64>],
+        faces: &[Face],
+        sides: &[Face],
+        (lo, hi): (Point2<f64>, Point2<f64>),
+        trust: f64,
+        band: f64,
+    ) -> Self {
+        let size = trust.max(1e-6);
+        let wide = (((hi.x - lo.x) / size).ceil() as usize).max(1);
+        let high = (((hi.y - lo.y) / size).ceil() as usize).max(1);
+        let reach = trust + band;
+        let runs: Vec<Face> = points.windows(2).map(|w| (w[0], w[1])).collect();
+        let mut lists: Vec<[Vec<u32>; 3]> = vec![Default::default(); wide * high];
+        for (k, stretches) in [&runs[..], faces, sides].into_iter().enumerate() {
+            for (i, (a, b)) in stretches.iter().enumerate() {
+                // The blocks the stretch's own box covers, widened by the reach, and of those the
+                // ones it actually comes within reach of.
+                let (slo, shi) = (a.inf(b), a.sup(b));
+                let first = |v: f64, o: f64| (((v - reach - o) / size).floor().max(0.0)) as usize;
+                let last = |v: f64, o: f64, count: usize| ((((v + reach - o) / size).floor()) as usize).min(count - 1);
+                for bj in first(slo.y, lo.y)..=last(shi.y, lo.y, high) {
+                    for bi in first(slo.x, lo.x)..=last(shi.x, lo.x, wide) {
+                        let blo = lo + Vector2::new(bi as f64 * size, bj as f64 * size);
+                        let bhi = blo + Vector2::new(size, size);
+                        if crate::baked_profile::segment_box_distance(*a, *b, blo, bhi) <= reach {
+                            lists[bj * wide + bi][k].push(i as u32);
+                        }
+                    }
+                }
+            }
+        }
+        let mut spans = Vec::with_capacity(lists.len());
+        let mut ids = Vec::new();
+        for block in lists {
+            let mut span = [(0u32, 0u32); 3];
+            for (k, list) in block.into_iter().enumerate() {
+                span[k] = (ids.len() as u32, list.len() as u32);
+                ids.extend(list);
+            }
+            spans.push(span);
+        }
+        Self { lo, size, wide, high, spans, ids, trust }
+    }
+
+    /// The lists of the block holding `q`, or `None` outside the box, where nothing is listed and
+    /// the grid answers.
+    fn listed(&self, q: Point2<f64>) -> Option<Listed<'_>> {
+        if self.spans.is_empty() {
+            return None;
+        }
+        let x = (q.x - self.lo.x) / self.size;
+        let y = (q.y - self.lo.y) / self.size;
+        if x < 0.0 || y < 0.0 || x >= self.wide as f64 || y >= self.high as f64 {
+            return None;
+        }
+        let span = self.spans[(y as usize) * self.wide + x as usize];
+        let slice = |(start, count): (u32, u32)| &self.ids[start as usize..(start + count) as usize];
+        Some(Listed { runs: slice(span[0]), faces: slice(span[1]), sides: slice(span[2]) })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1442,6 +1652,108 @@ mod tests {
             self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             (self.0 >> 11) as f64 / (1u64 << 53) as f64
         }
+    }
+
+    /// **A wall read exactly near its surface is never further than its walk, and is the walk near
+    /// the surface** (backlog item 150): baked as an export bakes it and then read for an output,
+    /// at every point of a grid over the box and past it.
+    #[test]
+    fn a_wall_read_for_an_output_is_its_walk_near_the_surface_and_a_bound_everywhere() {
+        let wave: Vec<Point2<f64>> = (0..=80)
+            .map(|i| {
+                let x = i as f64;
+                Point2::new(x, 25.0 * (x * std::f64::consts::PI / 40.0).sin().abs())
+            })
+            .collect();
+        // An arch, whose middle is far from every run: blocks there list nothing, which is where
+        // a reading once came out NaN and made an extrude solid beside its wall.
+        let arch: Vec<Point2<f64>> = (0..=80)
+            .map(|i| {
+                let x = i as f64;
+                Point2::new(x, 30.0 * (x * std::f64::consts::PI / 80.0).sin())
+            })
+            .collect();
+        let mut faults = Vec::new();
+        for chain in [wave, arch] {
+        for side in [WallSide::Centre, WallSide::Left, WallSide::Right] {
+            for ends in [WallEnds::Square, WallEnds::Round] {
+                let wall = Wall::open(chain.clone(), 2.0, side, ends).unwrap();
+                let span = { let (lo, hi) = wall.bounds(); (hi - lo).max() };
+                let reads = (0.0, 0.0);
+                for tolerance in [0.3, 0.83, 2.0] {
+                let Some(cells) = crate::bake_cells(span, tolerance, reads) else { continue };
+                let read = wall.clone().baked(cells, reads).read_exactly();
+                let (lo, hi) = wall.bounds();
+                let reach = read.index.as_ref().map_or(0.0, |i| i.trust) + 3.0;
+                let (lo, hi) = (lo - Vector2::new(reach, reach) + Vector2::new(3.0, 3.0), hi + Vector2::new(reach, reach) - Vector2::new(3.0, 3.0));
+                let (mut over, mut off_near) = (0.0f64, 0.0f64);
+                let steps = 300;
+                for a in 0..=steps {
+                    for b in 0..=steps / 3 {
+                        let q = Point2::new(
+                            lo.x - 3.0 + (hi.x - lo.x + 6.0) * a as f64 / steps as f64,
+                            lo.y - 3.0 + (hi.y - lo.y + 6.0) * b as f64 / (steps / 3) as f64,
+                        );
+                        let (truth, told) = (wall.walk(q), read.distance(q));
+                        assert!(told.is_finite(), "{side:?} {ends:?} reads {told} at {q:?}");
+                        over = over.max(told - truth);
+                        if truth.abs() < 0.1 {
+                            off_near = off_near.max((told - truth).abs());
+                        }
+                    }
+                }
+                if over > 1e-9 || off_near > 1e-9 {
+                    faults.push(format!("{side:?} {ends:?} at {tolerance}: overstates by {over}, off the walk near the surface by {off_near}"));
+                }
+                }
+            }
+        }
+        }
+        assert!(faults.is_empty(), "{}", faults.join("; "));
+    }
+
+    /// **A wall walked over the runs, faces and sides its block lists reads what the whole walk
+    /// reads, wherever it is near enough to be trusted** (backlog item 150). Every side and both
+    /// ends, along a wave whose turns overlap their own fans, at every point of a grid over its
+    /// box: one wrong list is a phantom sheet in an export.
+    #[test]
+    fn a_walk_over_its_blocks_lists_reads_the_whole_walk_near_the_surface() {
+        let chain: Vec<Point2<f64>> = (0..=80)
+            .map(|i| {
+                let x = i as f64;
+                Point2::new(x, 25.0 * (x * std::f64::consts::PI / 40.0).sin().abs())
+            })
+            .collect();
+        let mut worst = (0.0f64, Point2::origin(), String::new());
+        for side in [WallSide::Centre, WallSide::Left, WallSide::Right] {
+            for ends in [WallEnds::Square, WallEnds::Round] {
+                let wall = Wall::open(chain.clone(), 2.0, side, ends).unwrap();
+                let Shape::Open { points, faces, sides, .. } = &wall.shape else { unreachable!() };
+                let trust = 0.8;
+                let index = WallIndex::of(points, faces, sides, wall.bounds(), trust, 2.0 * wall.thickness);
+                let (lo, hi) = wall.bounds();
+                let steps = 400;
+                for a in 0..=steps {
+                    for b in 0..=steps / 4 {
+                        let q = Point2::new(
+                            lo.x + (hi.x - lo.x) * a as f64 / steps as f64,
+                            lo.y + (hi.y - lo.y) * b as f64 / (steps / 4) as f64,
+                        );
+                        let whole = wall.walk(q);
+                        if whole.abs() > trust {
+                            continue;
+                        }
+                        let Some(listed) = index.listed(q) else { continue };
+                        let part = wall.walk_among(q, Some(listed));
+                        let off = (part - whole).abs();
+                        if off > worst.0 {
+                            worst = (off, q, format!("{side:?} {ends:?}: walk {whole} listed {part}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(worst.0 < 1e-9, "the listed walk is {} off at {:?}, {}", worst.0, worst.1, worst.2);
     }
 
     #[test]
