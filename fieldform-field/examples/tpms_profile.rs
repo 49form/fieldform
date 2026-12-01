@@ -42,6 +42,11 @@ use rayon::prelude::*;
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 fn main() {
+    // `-- hundredths` prints the isovalue table alone, which is the one thing pasted back.
+    if std::env::args().any(|a| a == "hundredths") {
+        density_hundredths();
+        return;
+    }
     println!("Gradient bound — must hold everywhere, or the field is unsafe to trace\n");
     println!(
         "{:>12}  {:>10}  {:>10}  {:>8}",
@@ -238,7 +243,7 @@ The quantile of F over one cell: the fraction of a cell's volume where F is at o
 
     println!(
         "
-What the table costs — asked against achieved, reading through the stored tenths, in
+What the table costs — asked against achieved, reading through the stored hundredths, in
 absolute percentage points (achieved minus asked), not per cent of the number asked
 "
     );
@@ -275,21 +280,14 @@ absolute percentage points (achieved minus asked), not per cent of the number as
     println!(
         "
 This is the number the panel's `approximate` mark is for: type a density and this is how
-         far the result can sit from it. The error is worst at the *ends* of the range, not in
-         the middle, and that is where the steep first and last steps of the table are —
-         Schwarz P's runs from -3.000 to -1.621, a curve far too steep for a straight line
-         across a tenth. It is symmetric, so the same error sits a few per cent above empty as
-         a few per cent below full; which end the table above names is down to how ties on a
-         discrete grid fall and means nothing.
-
-         **Points, not per cent of what was typed** (corrected by item 94). Under one point
-         between 10% and 90% reads as \"within about one per cent\" and is not: relative to a
-         small number typed, the first tenth is off by up to two thirds (a typed 0.05 builds
-         0.026 to 0.043), and Neovius, Schwarz P and Fischer-Koch S are 3-6% off in the second
+         far the result can sit from it. **Read through hundredths since 2026-11-30** (backlog
+         item 101, the owner's ruling: saved low-density parts change to build what they say).
+         Through tenths it was worst at the *ends* of the range, where Schwarz P's first step ran
+         from -3.000 to -1.621, a curve far too steep for a straight line across a tenth:
+         relative to a small number typed, the first tenth was off by up to two thirds (a typed
+         0.05 built 0.026 to 0.043), and Neovius, Schwarz P and Fischer-Koch S 3-6% in the second
          tenth as well. \"Built against typed, relative\" below is the table to quote, and
-         `TpmsKind::solid_density_built` is what the property readout reads. Splitting the two
-         end steps would close the gap and change what every saved low-density part builds,
-         which is backlog item 99, not a quiet fix."
+         `TpmsKind::solid_density_built` is still what the property readout reads."
     );
 
     // Item 94: what a lattice's density *is*, as Lattice::distance builds it. Three tables, each
@@ -359,10 +357,40 @@ fn cube(cell: f64) -> Vector3<f64> {
     Vector3::new(cell, cell, cell)
 }
 
-/// **What each typed density builds.** `isovalue_for_density` is linear across tenths, so at the
-/// tenths the typed number and the fill agree, and between the first two they do not: below 0.1
-/// a solid is up to two thirds lighter than typed. This table is what the readout reads a solid
-/// at, so a fit is read at the density the geometry has.
+/// **The isovalue for each hundredth of density**, read off 2^24 points of `F` over one period:
+/// what `TpmsKind::density_isovalues` holds and `prelude.wgsl`'s `tpms_density_entry` transcribes.
+/// The two ends are each surface's own least and greatest value, which a sample only approaches.
+/// Read through hundredths, the typed number is the fill built to within what this sample can
+/// see (backlog item 101, the owner's ruling 2026-11-30: saved parts change to match).
+fn density_hundredths() {
+    println!("Isovalue at density 0.00, 0.01, ... 1.00 ({FULL} R3 points of F over one period)\n");
+    for kind in TpmsKind::ALL {
+        let full = sorted_over_period(FULL, |u| kind.f(Point3::from(u.coords * TAU)));
+        let ends = kind.density_isovalues();
+        let rows: Vec<f64> = (0..=100)
+            .map(|k| match k {
+                0 => ends[0],
+                100 => ends[ends.len() - 1],
+                _ => {
+                    // The order statistic between two samples, as the fill they bracket.
+                    let at = (full.len() - 1) as f64 * k as f64 / 100.0;
+                    let i = at.floor() as usize;
+                    full[i] + (full[(i + 1).min(full.len() - 1)] - full[i]) * (at - i as f64)
+                }
+            })
+            .collect();
+        print_rust_array(&format!("DENSITY_{}", const_name(kind)), &rows, 5);
+        let worst = (1..100)
+            .map(|k| (fraction_below(&full, rows[k]) - k as f64 / 100.0).abs())
+            .fold(0.0f64, f64::max);
+        println!("// {}: each row fills its hundredth to within {:.1e}", kind.label(), worst);
+    }
+}
+
+/// **What each typed density builds.** `isovalue_for_density` is linear across hundredths, so the
+/// typed number and the fill agree to within a hundredth of a per cent (through tenths, until
+/// 2026-11-30, a solid below 0.1 was up to two thirds lighter than typed). This table is what the
+/// readout reads a solid at, so a fit is read at the density the geometry has.
 fn solid_density_built() {
     println!(
         "
@@ -628,7 +656,7 @@ Solid floor -- the isovalue at or below which {{F <= t}} is separate pieces
         };
         let grid = grid_values(kind, 64);
         let ends = kind.density_isovalues();
-        let (mut lo, mut hi) = (ends[0], ends[10]);
+        let (mut lo, mut hi) = (ends[0], ends[ends.len() - 1]);
         for _ in 0..40 {
             let mid = 0.5 * (lo + hi);
             if spans(&grid, 64, mid) {

@@ -100,6 +100,12 @@ struct CurveSpan {
     thin_lo_x: f32,
     thin_lo_y: f32,
     thin_cell: f32,
+    // Where a spine's corner marks start in `curve_points`, plus one -- `(1, 0, 0)` at each
+    // point of the walk that is the curve's own corner -- and nought where there are none and
+    // the spine is read from its legs; and the most the cubic through its joints stands off any
+    // leg, which a search pruned by the distance to the legs owes it. See `spine_near`.
+    marks: u32,
+    bulge: f32,
 }
 @group(0) @binding(2) var<storage, read> curve_spans: array<CurveSpan>;
 
@@ -1678,50 +1684,123 @@ fn lattice_degenerate_radius(map: f32, b: f32, c: f32, feature: f32) -> f32 {
 // parameter, and folding it to an isovalue during codegen would freeze it into the shader.
 fn tpms_density_entry(cell: f32, i: u32) -> f32 {
     // `var` rather than `const` so the index may be dynamic, which is what the interpolation
-    // below needs.
-    var gyroid = array<f32, 11>(
-        -1.500, -1.197, -0.913, -0.615, -0.310, 0.000, 0.310, 0.615, 0.913, 1.197, 1.500
-    );
-    var schwarz_p = array<f32, 11>(
-        -3.000, -1.621, -1.051, -0.700, -0.350, 0.000, 0.350, 0.700, 1.051, 1.621, 3.000
-    );
-    var schwarz_d = array<f32, 11>(
-        -1.414, -0.956, -0.726, -0.485, -0.243, 0.000, 0.243, 0.485, 0.726, 0.956, 1.414
-    );
-    // Schoen IWP is the one that is not antisymmetric — it runs from -5 to +3 and its half-way
-    // entry is 0.232, not zero. Reading it through a symmetric assumption would give the wrong
-    // amount of material and nothing about the result would look wrong.
-    var schoen_iwp = array<f32, 11>(
-        -5.000, -3.002, -2.164, -1.339, -0.538, 0.232, 0.954, 1.618, 2.205, 2.691, 3.000
-    );
-    var neovius = array<f32, 11>(
-        -13.000, -4.857, -2.301, -0.980, -0.456, 0.000, 0.456, 0.980, 2.301, 4.857, 13.000
-    );
-    var fischer_koch_s = array<f32, 11>(
-        -1.414, -0.784, -0.598, -0.404, -0.203, 0.000, 0.203, 0.404, 0.598, 0.784, 1.414
-    );
+    // below needs; one kind's table a branch, so a call fills only the one it reads, and the cell
+    // is a literal in every call, so the others fold away. Hundredths since 2026-11-30 (item 101).
     if cell < 0.5 {
+        var gyroid = array<f32, 101>(
+            -1.50000, -1.43566, -1.40602, -1.38119, -1.35591, -1.33024, -1.30422, -1.27788,
+            -1.25122, -1.22432, -1.19714, -1.16974, -1.14206, -1.11419, -1.08613, -1.05783,
+            -1.02941, -1.00079, -0.97200, -0.94305, -0.91396, -0.88471, -0.85537, -0.82586,
+            -0.79625, -0.76649, -0.73663, -0.70669, -0.67666, -0.64650, -0.61627, -0.58598,
+            -0.55556, -0.52509, -0.49455, -0.46394, -0.43329, -0.40257, -0.37182, -0.34098,
+            -0.31014, -0.27921, -0.24829, -0.21730, -0.18632, -0.15529, -0.12427, -0.09321,
+            -0.06216, -0.03109, 0.00000, 0.03109, 0.06216, 0.09321, 0.12427, 0.15529,
+            0.18632, 0.21730, 0.24829, 0.27921, 0.31014, 0.34098, 0.37182, 0.40257,
+            0.43329, 0.46394, 0.49455, 0.52509, 0.55556, 0.58598, 0.61627, 0.64650,
+            0.67666, 0.70669, 0.73663, 0.76649, 0.79625, 0.82586, 0.85537, 0.88471,
+            0.91396, 0.94305, 0.97200, 1.00079, 1.02941, 1.05783, 1.08613, 1.11419,
+            1.14206, 1.16974, 1.19714, 1.22432, 1.25122, 1.27788, 1.30422, 1.33024,
+            1.35591, 1.38119, 1.40602, 1.43566, 1.50000
+        );
         return gyroid[i];
     }
     if cell < 1.5 {
+        var schwarz_p = array<f32, 101>(
+            -3.00000, -2.65977, -2.47117, -2.31935, -2.18867, -2.07252, -1.96741, -1.87095,
+            -1.78188, -1.69887, -1.62129, -1.54841, -1.47982, -1.41512, -1.35398, -1.29615,
+            -1.24143, -1.18969, -1.14085, -1.09487, -1.05186, -1.01218, -0.97694, -0.94237,
+            -0.90770, -0.87308, -0.83837, -0.80364, -0.76889, -0.73413, -0.69932, -0.66453,
+            -0.62970, -0.59482, -0.55990, -0.52503, -0.49008, -0.45517, -0.42022, -0.38523,
+            -0.35025, -0.31529, -0.28026, -0.24524, -0.21021, -0.17522, -0.14020, -0.10509,
+            -0.07011, -0.03504, 0.00000, 0.03504, 0.07011, 0.10509, 0.14020, 0.17522,
+            0.21021, 0.24524, 0.28026, 0.31529, 0.35025, 0.38523, 0.42022, 0.45517,
+            0.49008, 0.52503, 0.55990, 0.59482, 0.62970, 0.66453, 0.69932, 0.73413,
+            0.76889, 0.80364, 0.83837, 0.87308, 0.90770, 0.94237, 0.97694, 1.01218,
+            1.05186, 1.09487, 1.14085, 1.18969, 1.24143, 1.29615, 1.35398, 1.41512,
+            1.47982, 1.54841, 1.62129, 1.69887, 1.78188, 1.87095, 1.96741, 2.07252,
+            2.18867, 2.31935, 2.47117, 2.65977, 3.00000
+        );
         return schwarz_p[i];
     }
     if cell < 2.5 {
+        var schwarz_d = array<f32, 101>(
+            -1.41400, -1.29439, -1.22859, -1.17616, -1.13163, -1.09274, -1.05831, -1.02783,
+            -1.00137, -0.97876, -0.95600, -0.93327, -0.91034, -0.88740, -0.86429, -0.84119,
+            -0.81793, -0.79466, -0.77127, -0.74784, -0.72430, -0.70077, -0.67711, -0.65344,
+            -0.62968, -0.60587, -0.58204, -0.55812, -0.53419, -0.51017, -0.48617, -0.46210,
+            -0.43796, -0.41384, -0.38964, -0.36545, -0.34120, -0.31696, -0.29265, -0.26838,
+            -0.24401, -0.21969, -0.19531, -0.17093, -0.14657, -0.12212, -0.09771, -0.07329,
+            -0.04884, -0.02445, 0.00000, 0.02445, 0.04884, 0.07329, 0.09771, 0.12212,
+            0.14657, 0.17093, 0.19531, 0.21969, 0.24401, 0.26838, 0.29265, 0.31696,
+            0.34120, 0.36545, 0.38964, 0.41384, 0.43796, 0.46210, 0.48617, 0.51017,
+            0.53419, 0.55812, 0.58204, 0.60587, 0.62968, 0.65344, 0.67711, 0.70077,
+            0.72430, 0.74784, 0.77127, 0.79466, 0.81793, 0.84119, 0.86429, 0.88740,
+            0.91034, 0.93327, 0.95600, 0.97876, 1.00137, 1.02783, 1.05831, 1.09274,
+            1.13163, 1.17616, 1.22859, 1.29439, 1.41400
+        );
         return schwarz_d[i];
     }
     if cell < 3.5 {
+        // Schoen IWP is the one that is not antisymmetric -- it runs from -5 to +3 and its half-way
+        // entry is 0.232, not zero. Reading it through a symmetric assumption would give the wrong
+        // amount of material and nothing about the result would look wrong.
+        var schoen_iwp = array<f32, 101>(
+            -5.00000, -4.48400, -4.20174, -3.97690, -3.78541, -3.61756, -3.46774, -3.33283,
+            -3.21096, -3.10106, -3.00436, -2.92040, -2.83637, -2.75231, -2.66855, -2.58459,
+            -2.50078, -2.41698, -2.33331, -2.24960, -2.16613, -2.08274, -1.99950, -1.91646,
+            -1.83347, -1.75063, -1.66811, -1.58566, -1.50342, -1.42144, -1.33967, -1.25812,
+            -1.17685, -1.09568, -1.01509, -0.93450, -0.85435, -0.77445, -0.69478, -0.61556,
+            -0.53670, -0.45811, -0.38001, -0.30200, -0.22458, -0.14754, -0.07073, 0.00552,
+            0.08122, 0.15675, 0.23160, 0.30601, 0.38023, 0.45367, 0.52665, 0.59920,
+            0.67116, 0.74272, 0.81362, 0.88395, 0.95382, 1.02305, 1.09169, 1.15968,
+            1.22699, 1.29371, 1.35968, 1.42507, 1.48977, 1.55373, 1.61698, 1.67948,
+            1.74114, 1.80200, 1.86219, 1.92146, 1.97992, 2.03749, 2.09408, 2.14973,
+            2.20448, 2.25821, 2.31088, 2.36255, 2.41309, 2.46250, 2.51064, 2.55761,
+            2.60318, 2.64745, 2.69026, 2.73150, 2.77114, 2.80898, 2.84495, 2.87884,
+            2.91032, 2.93916, 2.96472, 2.98608, 3.00000
+        );
         return schoen_iwp[i];
     }
     if cell < 4.5 {
+        var neovius = array<f32, 101>(
+            -13.00000, -10.71055, -9.52169, -8.60558, -7.84630, -7.19397, -6.62181, -6.11208,
+            -5.65310, -5.23696, -4.85671, -4.50756, -4.18589, -3.88811, -3.61177, -3.35454,
+            -3.11476, -2.89057, -2.68079, -2.48417, -2.29968, -2.12654, -1.96389, -1.81076,
+            -1.66694, -1.53175, -1.40484, -1.28559, -1.17391, -1.06949, -0.97443, -0.89870,
+            -0.83363, -0.77694, -0.72976, -0.68522, -0.64031, -0.59529, -0.55007, -0.50470,
+            -0.45916, -0.41356, -0.36784, -0.32203, -0.27616, -0.23026, -0.18425, -0.13820,
+            -0.09216, -0.04612, 0.00000, 0.04612, 0.09216, 0.13820, 0.18425, 0.23026,
+            0.27616, 0.32203, 0.36784, 0.41356, 0.45916, 0.50470, 0.55007, 0.59529,
+            0.64031, 0.68522, 0.72976, 0.77694, 0.83363, 0.89870, 0.97443, 1.06949,
+            1.17391, 1.28559, 1.40484, 1.53175, 1.66694, 1.81076, 1.96389, 2.12654,
+            2.29968, 2.48417, 2.68079, 2.89057, 3.11476, 3.35454, 3.61177, 3.88811,
+            4.18589, 4.50756, 4.85671, 5.23696, 5.65310, 6.11208, 6.62181, 7.19397,
+            7.84630, 8.60558, 9.52169, 10.71055, 13.00000
+        );
         return neovius[i];
     }
+    var fischer_koch_s = array<f32, 101>(
+        -1.41400, -1.24744, -1.15718, -1.08596, -1.02582, -0.97345, -0.92700, -0.88558,
+        -0.84835, -0.81495, -0.78526, -0.75947, -0.74085, -0.72413, -0.70684, -0.68919,
+        -0.67125, -0.65311, -0.63471, -0.61616, -0.59744, -0.57856, -0.55957, -0.54044,
+        -0.52121, -0.50187, -0.48242, -0.46294, -0.44331, -0.42364, -0.40388, -0.38408,
+        -0.36420, -0.34427, -0.32428, -0.30421, -0.28416, -0.26401, -0.24384, -0.22365,
+        -0.20342, -0.18317, -0.16286, -0.14254, -0.12223, -0.10187, -0.08151, -0.06114,
+        -0.04077, -0.02040, 0.00000, 0.02040, 0.04077, 0.06114, 0.08151, 0.10187,
+        0.12223, 0.14254, 0.16286, 0.18317, 0.20342, 0.22365, 0.24384, 0.26401,
+        0.28416, 0.30421, 0.32428, 0.34427, 0.36420, 0.38408, 0.40388, 0.42364,
+        0.44331, 0.46294, 0.48242, 0.50187, 0.52121, 0.54044, 0.55957, 0.57856,
+        0.59744, 0.61616, 0.63471, 0.65311, 0.67125, 0.68919, 0.70684, 0.72413,
+        0.74085, 0.75947, 0.78526, 0.81495, 0.84835, 0.88558, 0.92700, 0.97345,
+        1.02582, 1.08596, 1.15718, 1.24744, 1.41400
+    );
     return fischer_koch_s[i];
 }
 
 fn tpms_density_isovalue(cell: f32, density: f32) -> f32 {
     let d = clamp(density, 0.0, 1.0);
-    let x = d * 10.0;
-    let i = min(u32(floor(x)), 9u);
+    let x = d * 100.0;
+    let i = min(u32(floor(x)), 99u);
     return mix(tpms_density_entry(cell, i), tpms_density_entry(cell, i + 1u), x - f32(i));
 }
 
@@ -7406,10 +7485,14 @@ fn loft_band(table: u32, k: u32) -> vec2<f32> {
 // A centred band of half-width `r` along the open chain at `t` through span `i`: a rectangle
 // along each segment and a disc at each joint, and at the ends when `round` -- the union, by
 // the least of its pieces. `Lofted::open_distance`, line for line.
-fn loft_open_distance(table: u32, i: u32, t: f32, eased: f32, q: vec2<f32>, r: f32, round: bool) -> f32 {
+fn loft_open_distance(table: u32, count: u32, i: u32, t: f32, eased: f32, q: vec2<f32>, r: f32, round: bool) -> f32 {
     let m = curve_spans[loft_binding(table, i)].count;
     if (m < 2u) {
         return 1e30;
+    }
+    let reach = params[table + 5u * count];
+    if (reach > 0.0) {
+        return loft_open_curve_distance(table, i, t, eased, q, r, round, m, reach);
     }
     var a = loft_vertex(table, 0u, i, t, eased, 0u).xy;
     var best = 1e30;
@@ -7433,6 +7516,106 @@ fn loft_open_distance(table: u32, i: u32, t: f32, eased: f32, q: vec2<f32>, r: f
         a = b;
     }
     return best;
+}
+
+// A vertex of an open chain about its nearest chord, `j` counted from the chain's start and held
+// to its two ends, which are corners: one past an end is that end again. `Lofted::open_distance`'s
+// `marked`.
+fn loft_open_marked(span: LoftSpan, t: f32, eased: f32, j: i32, m: u32) -> vec3<f32> {
+    let at = u32(clamp(j, 0, i32(m) - 1));
+    let v = loft_span_vertex(span, t, eased, at);
+    if (at == 0u || at + 1u == m) {
+        return vec3<f32>(v.xy, 1.0);
+    }
+    return v;
+}
+
+// The end piece's own direction at its end, outward, and how far `q` stands past the plane
+// across it there: `(1, slope)` in the piece's chord's coordinates. `Lofted::open_distance`'s
+// `cap`.
+fn loft_open_cap(q: vec2<f32>, start: vec2<f32>, stop: vec2<f32>, slope: f32, outward: f32) -> f32 {
+    let ab = stop - start;
+    let len = length(ab);
+    if (len <= 1e-12) {
+        return -1e30;
+    }
+    let along = ab / len;
+    let dir = normalize(along + vec2<f32>(-along.y, along.x) * slope) * outward;
+    let tip = select(start, stop, outward > 0.0);
+    return dot(q - tip, dir);
+}
+
+// `loft_open_distance` read about the curve through the chain's vertices and not its polygon
+// (backlog item 166), as a loop's section is (`loft_section_distance`): the walk finds the nearest
+// chord and the second least, that chord's piece and the one either side are read as curves, a
+// far piece is bounded by its chord less `reach`, and the band is the distance less `r`, cut
+// square at an end across the curve's own direction there when the end piece is the nearest.
+// `Lofted::open_distance`, line for line.
+fn loft_open_curve_distance(
+    table: u32, i: u32, t: f32, eased: f32, q: vec2<f32>, r: f32, round: bool, m: u32, reach: f32,
+) -> f32 {
+    let span = loft_span(table, i);
+    // Chord `j` runs from vertex `j - 1` to vertex `j`, for `j` from one; squared.
+    var least = 1e30;
+    var second = 1e30;
+    var nearest = 1u;
+    var a = loft_span_vertex(span, t, eased, 0u).xy;
+    for (var j = 1u; j < m; j = j + 1u) {
+        let b = loft_span_vertex(span, t, eased, j).xy;
+        let d2 = loft_chord_distance2(q, a, b);
+        if (d2 < least) {
+            second = least;
+            least = d2;
+            nearest = j;
+        } else {
+            second = min(second, d2);
+        }
+        a = b;
+    }
+    let k = i32(nearest);
+    let n0 = loft_open_marked(span, t, eased, k - 3, m);
+    let n1 = loft_open_marked(span, t, eased, k - 2, m);
+    let n2 = loft_open_marked(span, t, eased, k - 1, m);
+    let n3 = loft_open_marked(span, t, eased, k, m);
+    let n4 = loft_open_marked(span, t, eased, k + 1, m);
+    let n5 = loft_open_marked(span, t, eased, k + 2, m);
+    var foot = loft_window_foot(q, n1, n2, n3, n4);
+    var piece = nearest;
+    var beside2 = 1e30;
+    if (nearest >= 2u) {
+        let behind = loft_window_foot(q, n0, n1, n2, n3);
+        beside2 = min(beside2, loft_chord_distance2(q, n1.xy, n2.xy));
+        if (behind.d2 < foot.d2) {
+            foot = behind;
+            piece = nearest - 1u;
+        }
+    }
+    if (nearest + 1u < m) {
+        let onward = loft_window_foot(q, n2, n3, n4, n5);
+        beside2 = min(beside2, loft_chord_distance2(q, n3.xy, n4.xy));
+        if (onward.d2 < foot.d2) {
+            foot = onward;
+            piece = nearest + 1u;
+        }
+    }
+    var beyond = 1e30;
+    if (second < beside2 * (1.0 - 1e-4)) {
+        beyond = max(sqrt(second) - reach, 0.0);
+    }
+    var reading = min(sqrt(foot.d2), beyond) - r;
+    if (!round) {
+        if (piece == 1u) {
+            let v0 = loft_span_vertex(span, t, eased, 0u).xy;
+            let v1 = loft_span_vertex(span, t, eased, 1u).xy;
+            reading = max(reading, loft_open_cap(q, v0, v1, foot.m.x, -1.0));
+        }
+        if (piece + 1u == m) {
+            let v0 = loft_span_vertex(span, t, eased, m - 2u).xy;
+            let v1 = loft_span_vertex(span, t, eased, m - 1u).xy;
+            reading = max(reading, loft_open_cap(q, v0, v1, foot.m.y, 1.0));
+        }
+    }
+    return reading;
 }
 
 // Vertex `j` of section `k`, as uploaded, and in `z` whether the section's own curve turns a
@@ -7781,7 +7964,7 @@ fn loft_on(
     let half = 0.5 * (band.y - band.x);
     var section = 0.0;
     if (wall > 1.5) {
-        section = loft_open_distance(table, i, t, eased, q, half, wall > 2.5);
+        section = loft_open_distance(table, count, i, t, eased, q, half, wall > 2.5);
     } else {
         section = loft_section_distance(table, count, i, t, eased, q);
         if (wall > 0.5) {
@@ -7912,7 +8095,50 @@ fn pipe_distance(index: u32, p: vec3<f32>, radius: f32) -> f32 {
     if span.count == 1u {
         return distance(p, curve_points[span.start].xyz) - radius;
     }
-    return distance(p, nearest_segment(span, p).q) - radius;
+    return distance(p, spine_near(span, nearest_segment(span, p), p)) - radius;
+}
+
+// **The place on the curve a spine was walked from that is nearest `p`, on the leg the search
+// found** (backlog item 165): on the cubic through the leg's two joints, leaving and arriving on
+// each joint's tangent -- the mean of the legs that meet there -- and on the leg's own direction
+// where the curve has a corner there (`span.marks`, `CurveUse::Corners`). Two Gauss-Newton
+// steps from the leg's own foot, held to the leg.
+//
+// **A pipe read from its legs was faceted**: its wall flat along every leg and turning the
+// walk's angle at every joint, which a floor on the walk's tolerance keeps at a few degrees on a
+// tight bend in a large scene -- on a chrome pipe, a stripe a joint. The sweep and the loft were
+// mended the same way (`spine_bulge`). A span with no marks is read from its legs as before.
+fn spine_near(span: CurveSpan, hit: SegmentHit, p: vec3<f32>) -> vec3<f32> {
+    if span.marks == 0u {
+        return hit.q;
+    }
+    let i = hit.i;
+    let a = curve_points[span.start + i].xyz;
+    let e = curve_points[span.start + i + 1u].xyz - a;
+    let len = length(e);
+    if len < 1e-12 {
+        return hit.q;
+    }
+    let along = e / len;
+    var ta = along;
+    if curve_points[span.marks - 1u + i].x < 0.5 {
+        ta = sweep_tangent(span, i);
+    }
+    var tb = along;
+    if curve_points[span.marks + i].x < 0.5 {
+        tb = sweep_tangent(span, i + 1u);
+    }
+    let ends = array<vec3<f32>, 2>(ta, tb);
+    var f = hit.t;
+    for (var k = 0u; k < 2u; k = k + 1u) {
+        let r = a + e * f + cubic_off_the_leg(ends, e, len, f) - p;
+        let heading = cubic_heading(ends, e, len, f);
+        let h2 = dot(heading, heading);
+        if h2 > 1e-30 {
+            f = clamp(f - dot(r, heading) / h2, 0.0, 1.0);
+        }
+    }
+    return a + e * f + cubic_off_the_leg(ends, e, len, f);
 }
 
 // Distance from a baked cage, read out of the atlas.
@@ -8165,7 +8391,7 @@ fn pipe_normal(index: u32, p: vec3<f32>) -> vec3<f32> {
     if span.count == 0u {
         return vec3<f32>(0.0, 0.0, 1.0);
     }
-    let away = p - nearest_segment(span, p).q;
+    let away = p - spine_near(span, nearest_segment(span, p), p);
     let len = length(away);
     if len < 1e-9 {
         return vec3<f32>(0.0, 0.0, 1.0);
@@ -8222,13 +8448,14 @@ fn spine_distance_within(index: u32, p: vec3<f32>, reach: f32) -> f32 {
         return 1e30;
     }
     // Squared below, so held where its square is still a number: `1e30` is the search's own
-    // "no cap".
-    let within = min(reach * (1.0 + 1e-6), 1e15);
+    // "no cap". Lengthened by the cubic's largest bulge, since the legs are what is searched and
+    // the cubic what is read: a member whose cubic is within reach has a leg within this.
+    let within = min(reach * (1.0 + 1e-6) + span.bulge, 1e15);
     let hit = nearest_segment_within(span, p, within * within);
     if (hit.d2 >= within * within) {
         return 1e30;
     }
-    return distance(p, hit.q);
+    return distance(p, spine_near(span, hit, p));
 }
 
 // One member of a run of pipes, or `1e30` where it reads no less than `limit` -- the value past

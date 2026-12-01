@@ -49,6 +49,9 @@ fn main() {
                     .map(|found| found.points)
                     .unwrap_or_default(),
                 fieldform_gpu::CurveUse::Spine(id) => doc.curves[id].tessellate(1e-4),
+                fieldform_gpu::CurveUse::Corners(id) => {
+                    fieldform_field::corner_polyline(&doc.curves[id], &doc.curves[id].tessellate(1e-4))
+                }
                 // No scene here attracts to a point, so there is nothing to supply.
                 fieldform_gpu::CurveUse::Point(_) => Vec::new(),
                 fieldform_gpu::CurveUse::Miters(_) => Vec::new(),
@@ -84,7 +87,7 @@ fn main() {
                     });
                     (points.clone(), bake)
                 }
-                fieldform_gpu::CurveUse::Spine(_) => (points.clone(), None),
+                fieldform_gpu::CurveUse::Spine(_) | fieldform_gpu::CurveUse::Corners(_) => (points.clone(), None),
                 fieldform_gpu::CurveUse::Point(_) => (points.clone(), None),
                 fieldform_gpu::CurveUse::Miters(_) => (points.clone(), None),
                 fieldform_gpu::CurveUse::Frame(_) => (points.clone(), None),

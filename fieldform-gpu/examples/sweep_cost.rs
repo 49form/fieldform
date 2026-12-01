@@ -125,6 +125,10 @@ fn main() {
                     spine_segments = points.len().saturating_sub(1);
                     (points, None)
                 }
+                // The corners of that same walk, as the application hands them back.
+                fieldform_gpu::CurveUse::Corners(id) => {
+                    (fieldform_field::corner_polyline(&doc.curves[&id], &spine_points(&id)), None)
+                }
                 // No scene here mitres its draft, so there are no corners to displace.
             fieldform_gpu::CurveUse::Miters(_) => {
                 unreachable!("this scene's draft rounds its corners")

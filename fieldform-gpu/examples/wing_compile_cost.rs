@@ -179,6 +179,11 @@ fn curves_for(
             fieldform_gpu::CurveUse::Spine(id) => {
                 (doc.curves[&id].tessellate_to_angle(DEGREES, floor), None)
             }
+            // The corners of that same walk, as the application hands them back.
+            fieldform_gpu::CurveUse::Corners(id) => {
+                let curve = &doc.curves[&id];
+                (fieldform_field::corner_polyline(curve, &curve.tessellate_to_angle(DEGREES, floor)), None)
+            }
             // No scene here mitres its draft, so there are no corners to displace.
             fieldform_gpu::CurveUse::Miters(_) => {
                 unreachable!("this scene's draft rounds its corners")

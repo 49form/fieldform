@@ -359,6 +359,7 @@ fn main() {
         Scene::LoftedTurned,
         Scene::ThinLofted,
         Scene::ThinLoftedOpen,
+        Scene::ThinLoftedOpenSquare,
         Scene::ThinSweptScaled,
         Scene::SpokedPipes,
         Scene::BlendedSpokedPipes,
@@ -454,18 +455,23 @@ fn main() {
         // that should be swept or warped renders as though nothing had been asked of it. That
         // is indistinguishable from a working scene unless you already know what it should
         // look like. Checked here so a scene that forgets to hand back a polyline says so.
+        // Every spine's corner marks come after what the source names and are worked out here
+        // from the spine's own walk, so a scene hands back a polyline for every other binding.
+        let named = program.curves.iter().filter(|c| !matches!(c, fieldform_gpu::CurveUse::Corners(_))).count();
         assert_eq!(
-            program.curves.len(),
+            named,
             curve_points.len(),
             "{}: the graph names {} curve(s) and the scene handed back {} polyline(s)",
             scene.label(),
-            program.curves.len(),
+            named,
             curve_points.len(),
         );
+        let no_points = Vec::new();
         let curves: Vec<(Vec<Point3<f64>>, Option<fieldform_field::BakedProfile>)> = program
             .curves
             .iter()
-            .zip(curve_points.iter())
+            .enumerate()
+            .map(|(i, use_of)| (use_of, curve_points.get(i).unwrap_or(&no_points)))
             .map(|(use_of, points)| match use_of {
                 // **An extrude's profile by its node, not by its position in the list** -- the
                 // same correction the spine arm below records, and for a sharper reason. The
@@ -579,6 +585,11 @@ fn main() {
                 fieldform_gpu::CurveUse::Spine(id) => {
                     (doc.curves[id].tessellate(tolerance_of(scene)), None)
                 }
+                // The corners of that same walk, as the application hands them back.
+                fieldform_gpu::CurveUse::Corners(id) => (
+                    fieldform_field::corner_polyline(&doc.curves[id], &doc.curves[id].tessellate(tolerance_of(scene))),
+                    None,
+                ),
                 // The miters of whatever section the node reads, from the kernel -- the same
                 // call the viewport makes, so what is compared is the shader's arithmetic
                 // against the field's rather than two derivations of a displacement.
@@ -1366,6 +1377,7 @@ enum Scene {
     ThinLofted,
     /// Two open half-rings as a centred sheet with round ends: `loft_open_distance`.
     ThinLoftedOpen,
+    ThinLoftedOpenSquare,
     /// The same law on an open section, where a wall is scaled whole rather than keeping its
     /// thickness -- the one place the two kinds of wall part company under a taper.
     ThinSweptScaled,
@@ -1940,6 +1952,7 @@ impl Scene {
             Scene::LoftedTurned => "the upper ring turned a little, lofted straight in planes turning between theirs",
             Scene::ThinLofted => "the same rings as a one-sided wall thickening from one to the other",
             Scene::ThinLoftedOpen => "two offset half-rings lofted as a sheet with round ends",
+            Scene::ThinLoftedOpenSquare => "the same half-rings lofted as a sheet with square ends",
             Scene::SweptTwistedWindow => {
                 "the same sweep, turned a right angle over the middle of its path"
             }
@@ -3169,9 +3182,14 @@ impl Scene {
 
         if matches!(
             self,
-            Scene::LoftedDerived | Scene::LoftedLeaning | Scene::LoftedTurned | Scene::ThinLofted | Scene::ThinLoftedOpen
+            Scene::LoftedDerived
+                | Scene::LoftedLeaning
+                | Scene::LoftedTurned
+                | Scene::ThinLofted
+                | Scene::ThinLoftedOpen
+                | Scene::ThinLoftedOpenSquare
         ) {
-            let open = matches!(self, Scene::ThinLoftedOpen);
+            let open = matches!(self, Scene::ThinLoftedOpen | Scene::ThinLoftedOpenSquare);
             // Two rings of one radius, a quarter of the cube apart in height and offset
             // sideways by nearly as much. Level, the two lie in parallel planes, joined by a
             // straight line with each held in its own plane; turned a little about Y, toward
@@ -3192,9 +3210,12 @@ impl Scene {
                     let lift = 2.0 * r / std::f64::consts::PI;
                     let r = 0.7 * r;
                     let lift = 0.7 * lift;
-                    return (0..=32)
+                    // A degree a joint, as a curve's walk is, so the sheet is read as its curve
+                    // (backlog item 166): drawn at 32, each leg was a straight run and every
+                    // vertex a corner, read from the chords.
+                    return (0..=180)
                         .map(|i| {
-                            let a = std::f64::consts::PI * i as f64 / 32.0;
+                            let a = std::f64::consts::PI * i as f64 / 180.0;
                             centre + across(r * a.cos(), r * a.sin() - lift)
                         })
                         .collect();
@@ -3222,7 +3243,7 @@ impl Scene {
                 curve: curve.into(),
                 thickness: ParamRef::Literal(t * s),
                 side: if open { WallSide::Centre } else { WallSide::Left },
-                ends: WallEnds::Round,
+                ends: if matches!(self, Scene::ThinLoftedOpenSquare) { WallEnds::Square } else { WallEnds::Round },
             };
             let sections = match self {
                 Scene::LoftedDerived | Scene::LoftedLeaning | Scene::LoftedTurned => vec![
@@ -5322,6 +5343,7 @@ impl Scene {
             | Scene::LoftedTurned
             | Scene::ThinLofted
             | Scene::ThinLoftedOpen
+            | Scene::ThinLoftedOpenSquare
             | Scene::Hollow
             | Scene::Infilled
             | Scene::InfilledJoined

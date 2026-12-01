@@ -2916,6 +2916,42 @@ fn the_cage_menu_follows_the_kind_picked_and_crease_takes_faces() {
     assert_eq!(app.marking_subject(), Subject::CageVertices, "a vertex picked last");
 }
 
+/// **A picked cage edge is offered Crease by a right-click in every view** (the owner, 2026-11-28,
+/// backlog item 172: "if you have a cage edge selected and you right mouse button click on it, you
+/// should be able to crease it"). Picked, then right-clicked in empty space -- so the selection and
+/// not the element under the pointer decides -- in Polygon, in Overlay and in Field, where the cage
+/// is not drawn: each time the edge table opens with Crease in it, able to run; once the edge is
+/// creased the slot is Uncrease.
+#[test]
+fn a_picked_cage_edge_is_offered_crease_by_a_right_click_in_every_view() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("cage");
+    frame(&mut app, Vec::new());
+    let (a, b) = app.cage().edges().next().expect("a cube has edges");
+    app.selection.toggle(Selection::Edge(a, b));
+    let inside = in_viewport(&mut app);
+    let rect = app.viewport_rect.expect("the viewport is laid out");
+    // A corner of the viewport, clear of the cube in its middle.
+    let empty = rect.min + egui::vec2(14.0, 14.0);
+    assert!(rect.contains(empty) && rect.contains(inside));
+    for (mode, name) in [(ViewMode::Polygon, "Polygon"), (ViewMode::Overlay, "Overlay"), (ViewMode::Field, "Field")] {
+        app.view.mode = mode;
+        frame(&mut app, Vec::new());
+        right_click(&mut app, empty);
+        let menu = app.tools.marking.take().unwrap_or_else(|| panic!("{name}: the right-click opened the menu"));
+        assert_eq!(menu.subject, marking::Subject::CageEdges, "{name}: the edge table");
+        assert!(marking::slots(menu.subject).contains(&Some("cage.crease")), "{name}: Crease is a slot");
+        let crease = commands::by_id("cage.crease").expect("registered");
+        assert!((crease.context)(&app.command_context()).is_ok(), "{name}: and can run on the edge picked");
+        frame(&mut app, vec![key_event(egui::Key::Escape)]);
+    }
+    app.invoke_command(by("cage.crease"));
+    frame(&mut app, Vec::new());
+    assert!(app.cage().is_creased(a, b));
+    assert!(app.picked_all_creased(), "creased, the slot reads Uncrease");
+}
+
 /// **Space with an extrude pending keeps it and extrudes again from the new cap** (the owner,
 /// 2026-11-12), whether the cap was placed by a number set or by one typed straight into the panel;
 /// each lift is its own line and its own undo step, and with nothing pending Space is the palette.
@@ -5134,6 +5170,68 @@ fn reads_and_combs_are_nodes_of_the_graph_wired_from_what_they_read() {
     assert_eq!(wired(Kind::Comb(on_curve)), vec![crate::graph_view::curve_id(bend)], "the comb, from its curve");
     let on_section = app.doc.combs.iter().find(|c| c.section.is_some()).expect("the section comb").id;
     assert_eq!(wired(Kind::Comb(on_section)), vec![ball], "the section comb, from its body");
+}
+
+/// **Every block is in the graph as well as the notebook** (the owner's rule, 2026-11-29; backlog
+/// item 173): a tessellation is a node wired from the body it meshes, an export from the
+/// tessellation it writes, a saved image and the lighting are nodes of their own, and an import
+/// holds the body that came in with it. Each is the kind the click that selects it needs, so a
+/// click selects the block its row would.
+#[test]
+fn every_notebook_record_is_a_node_of_the_graph_wired_from_what_it_reads() {
+    use crate::graph_view::model::Kind;
+    use crate::outputs::BlockRef;
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("sphere radius=10 'ball'");
+    let ball = app.node_named("ball").expect("the ball");
+    let part = app.active_part;
+    let tessellation = fieldform_scene::TessellationId::new();
+    app.doc.tessellations.push(fieldform_scene::Tessellation {
+        id: tessellation,
+        name: None,
+        part,
+        body: Some(ball),
+        detail: fieldform_scene::MeshDetail::Coarse,
+        improve: false,
+        reduce: false,
+        active: false,
+    });
+    let export = fieldform_scene::ExportId::new();
+    app.doc.exports.push(fieldform_scene::Export {
+        id: export,
+        name: None,
+        source: tessellation,
+        path: "ball.stl".to_string(),
+        active: false,
+    });
+    let image = fieldform_scene::SaveImage::new(part, 320, 240);
+    let image_id = image.id;
+    app.doc.images.push(image);
+    app.run_command("lights");
+    let file = obj_cube("graphed", 10.0);
+    app.run_command(&format!("import file={file} as=model unit=mm"));
+    frame(&mut app, Vec::new());
+    let mesh = app.part_graph().nodes().find(|(_, n)| matches!(n, Node::Mesh(_))).map(|(id, _)| id);
+    let mesh = mesh.unwrap_or_else(|| panic!("the import made a mesh body: {}", last_said(&app)));
+    let source = app.body_source(mesh).expect("the mesh knows its file");
+
+    let (model, _) = app.graph_model();
+    let node = |block: BlockRef| {
+        let (id, kind) = crate::graph_view::record_node(block);
+        let node = model.nodes.iter().find(|n| n.id == id).unwrap_or_else(|| panic!("{block:?} is a node of the graph"));
+        assert_eq!(node.kind, kind, "{block:?} is drawn as the kind its click selects");
+        assert_eq!(kind, Kind::Record(block));
+        node
+    };
+    let from = |block: BlockRef| node(block).rows.iter().map(|r| r.from).collect::<Vec<_>>();
+    assert_eq!(from(BlockRef::Tessellation(tessellation)), vec![ball], "the tessellation, from its body");
+    let meshed = crate::graph_view::record_node(BlockRef::Tessellation(tessellation)).0;
+    assert_eq!(from(BlockRef::Export(export)), vec![meshed], "the export, from its tessellation");
+    node(BlockRef::Image(image_id));
+    node(BlockRef::Lighting);
+    assert_eq!(from(BlockRef::Import(source)), vec![mesh], "the import holds the body that came in with it");
+    assert!(model.nodes.iter().find(|n| n.id == mesh).expect("the imported body").owned, "nested in it, as its row is");
 }
 
 /// **Open curves become one open profile only where a continuity is set at their join** (the

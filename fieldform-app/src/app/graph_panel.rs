@@ -115,12 +115,80 @@ impl App {
                 family: Block::Comb(comb.id).family(self.part_graph()),
             });
         }
+        // **And the notebook's other records, so every block is in both views** (the owner's rule,
+        // 2026-11-29; backlog item 173): a tessellation wired from the body it meshes, an export
+        // from the tessellation it writes, a saved image and the lighting reading the whole part,
+        // and an import holding what came in with it -- its bodies, curves and surfaces drawn in
+        // it, as its row holds them in the notebook. A click selects it as its row does.
+        use crate::outputs::BlockRef;
+        let record = |block: BlockRef, label: String, reads: Option<NodeId>, family: Block| {
+            let (id, kind) = crate::graph_view::record_node(block);
+            crate::graph_view::model::Source {
+                id,
+                label,
+                variable: false,
+                owners: Vec::new(),
+                children: Vec::new(),
+                references: reads.into_iter().collect(),
+                slots: reads.into_iter().map(|r| (r, READS.to_string())).collect(),
+                eye: None,
+                number: None,
+                status: crate::graph_view::model::Status::Ok,
+                kind,
+                family: family.family(self.part_graph()),
+            }
+        };
+        let tessellations: Vec<_> = self.doc.tessellations.iter().filter(|t| t.part == self.active_part).cloned().collect();
+        for t in &tessellations {
+            sources.push(record(BlockRef::Tessellation(t.id), t.title().to_string(), t.body, Block::Tessellation(t.id)));
+        }
+        for e in self.doc.exports.clone() {
+            if tessellations.iter().any(|t| t.id == e.source) {
+                let meshed = crate::graph_view::record_node(BlockRef::Tessellation(e.source)).0;
+                sources.push(record(BlockRef::Export(e.id), e.title().to_string(), Some(meshed), Block::Export(e.id)));
+            }
+        }
+        for image in self.doc.images.clone() {
+            if image.part == self.active_part {
+                sources.push(record(BlockRef::Image(image.id), image.title().to_string(), None, Block::Image(image.id)));
+            }
+        }
+        if self.doc.lighting.is_some() {
+            sources.push(record(BlockRef::Lighting, "Light and shadow".to_string(), None, Block::Lighting));
+        }
+        let mut imports: Vec<fieldform_scene::ImportSource> = self.doc.sources.values().cloned().collect();
+        imports.sort_by_key(|s| s.id.raw());
+        for import in imports {
+            let id = crate::graph_view::record_node(BlockRef::Import(import.id)).0;
+            let mut held: Vec<NodeId> = sources
+                .iter()
+                .filter(|s| s.kind == crate::graph_view::model::Kind::Block && self.body_source(s.id) == Some(import.id))
+                .map(|s| s.id)
+                .collect();
+            held.extend(import.curves.iter().map(|c| crate::graph_view::curve_id(*c)));
+            held.extend(import.surfaces.iter().map(|s| crate::graph_view::surface_node(*s)));
+            held.retain(|h| sources.iter().any(|s| s.id == *h));
+            if held.is_empty() {
+                continue;
+            }
+            for source in sources.iter_mut().filter(|s| held.contains(&s.id)) {
+                if !source.owners.contains(&id) {
+                    source.owners.push(id);
+                }
+            }
+            // Nested in it, as the notebook's import row holds them: each a row of its node.
+            let mut node = record(BlockRef::Import(import.id), import.name.clone(), None, Block::Import(import.id));
+            node.slots = held.iter().map(|h| (*h, "Holds".to_string())).collect();
+            node.children = held;
+            sources.push(node);
+        }
         let model = crate::graph_view::model::build(&sources);
-        // A selected read or comb lights its own node; a selected curve the node that draws it: its
+        // A selected record lights its own node; a selected curve the node that draws it: its
         // own, or its loop's.
         let record = match self.selected_block {
-            Some(crate::outputs::BlockRef::Read(r)) => Some(crate::graph_view::read_id(r)),
-            Some(crate::outputs::BlockRef::Comb(c)) => Some(crate::graph_view::comb_id(c)),
+            Some(block @ (BlockRef::Read(_) | BlockRef::Comb(_) | BlockRef::Tessellation(_) | BlockRef::Export(_) | BlockRef::Image(_) | BlockRef::Lighting | BlockRef::Import(_))) => {
+                Some(crate::graph_view::record_node(block).0)
+            }
             _ => None,
         };
         let selected = record.or(self.selected_body).or_else(|| {

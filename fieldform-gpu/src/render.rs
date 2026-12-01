@@ -706,6 +706,61 @@ pub(crate) fn unmeasured_workgroups(width: u32, rows: u32) -> (u32, u32, u32) {
     ((width / 2 + 1).div_ceil(8), (rows / 2 + 1).div_ceil(8), 3)
 }
 
+/// **Each spine's corner marks, written into that spine's own span** (backlog item 165): where the
+/// `CurveUse::Corners` binding of the same curve starts, and how far the cubic through its joints
+/// can stand off its legs. A run of pipes walks its spines by consecutive index and every reader
+/// of a span finds the marks there, so nothing in the source names the binding. Marks that are
+/// not in step with the spine -- a caller that handed back none -- leave it read from its legs.
+fn link_corner_marks(
+    program: &ShaderProgram,
+    curves: &[(Vec<Point3<f64>>, Option<fieldform_field::BakedProfile>)],
+    spans: &mut [CurveSpan],
+) {
+    for (k, use_of) in program.curves.iter().enumerate() {
+        let crate::CurveUse::Corners(id) = use_of else { continue };
+        let Some(s) = program.curves.iter().position(|u| *u == crate::CurveUse::Spine(*id)) else { continue };
+        let (Some((spine, _)), Some((marks, _))) = (curves.get(s), curves.get(k)) else { continue };
+        if spine.len() < 2 || marks.len() != spine.len() || k >= spans.len() || s >= spans.len() {
+            continue;
+        }
+        let corners: Vec<bool> = marks.iter().map(|m| m.x > 0.5).collect();
+        spans[s].marks = spans[k].start + 1;
+        spans[s].bulge = spine_bulge_bound(spine, &corners) as f32;
+    }
+}
+
+/// The most the cubic through a walk's joints stands off any of its legs: `4/27` of a leg's
+/// length times how far each end's tangent turns off the leg, as the sweep's `walk_bulge` has
+/// it, with the tangents the shader takes -- the mean of the two legs at a joint, a closed walk
+/// wrapping, and the leg's own direction at a corner. Doubled and a hundredth of a millimetre
+/// more, since it bounds a search done in `f32`.
+fn spine_bulge_bound(points: &[Point3<f64>], corners: &[bool]) -> f64 {
+    let n = points.len();
+    let closes = n > 2 && points[0] == points[n - 1];
+    let leg = |i: usize| (points[i + 1] - points[i]).try_normalize(1e-12);
+    let tangent = |i: usize| {
+        let before = if i > 0 { leg(i - 1) } else if closes { leg(n - 2) } else { None };
+        let after = if i + 1 < n { leg(i) } else if closes { leg(0) } else { None };
+        match (before, after) {
+            (Some(b), Some(a)) => (b + a).try_normalize(1e-12).unwrap_or(a),
+            (None, Some(a)) => a,
+            (Some(b), None) => b,
+            (None, None) => Vector3::x(),
+        }
+    };
+    let most = (0..n - 1)
+        .map(|i| {
+            let e = points[i + 1] - points[i];
+            let len = e.norm();
+            let Some(along) = e.try_normalize(1e-12) else { return 0.0 };
+            let ta = if corners[i] { along } else { tangent(i) };
+            let tb = if corners[i + 1] { along } else { tangent(i + 1) };
+            4.0 / 27.0 * len * ((ta - along).norm() + (tb - along).norm())
+        })
+        .fold(0.0, f64::max);
+    most * 2.0 + 0.01
+}
+
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 struct CurveSpan {
@@ -758,6 +813,12 @@ struct CurveSpan {
     thin_lo_x: f32,
     thin_lo_y: f32,
     thin_cell: f32,
+    /// Where this spine's corner marks start in the point buffer, plus one: nought where none
+    /// were handed back and the spine is read from its legs (`CurveUse::Corners`).
+    marks: u32,
+    /// The most the cubic through the walk's joints stands off any of its legs, millimetres:
+    /// what a search pruned by the distance to the legs owes the cubic (`spine_bulge_bound`).
+    bulge: f32,
 }
 
 /// How many segments a leaf of the segment tree holds, at most. Eight, the top of the plan's
@@ -2322,7 +2383,8 @@ impl Renderer {
         let mut points: Vec<[f32; 4]> = Vec::new();
         let mut spans: Vec<CurveSpan> = Vec::new();
         let mut bake_values: Vec<f32> = Vec::new();
-        for (spine, bake) in curves.iter() {
+        for (index, (spine, bake)) in curves.iter().enumerate() {
+            let marks_only = matches!(program.curves.get(index), Some(crate::CurveUse::Corners(_)));
             let mut span = CurveSpan {
                 start: points.len() as u32,
                 count: spine.len() as u32,
@@ -2352,6 +2414,8 @@ impl Renderer {
                 thin_lo_x: 0.0,
                 thin_lo_y: 0.0,
                 thin_cell: 1.0,
+                marks: 0,
+                bulge: 0.0,
             };
             // The grid where there is one -- a section handed up for its wall pairs alone has
             // none (`Profile::shader_bake`) and is walked -- and the pairs either way.
@@ -2425,7 +2489,8 @@ impl Renderer {
             }
             // `FIELDFORM_NO_SPINE_INDEX` leaves the tree out, for a measurement of what it is
             // worth against the walk on the same scene; nothing else reads it.
-            let tree = if std::env::var_os("FIELDFORM_NO_SPINE_INDEX").is_some() {
+            // A spine's corner marks are read by index beside it and never searched.
+            let tree = if marks_only || std::env::var_os("FIELDFORM_NO_SPINE_INDEX").is_some() {
                 Vec::new()
             } else {
                 segment_tree(&points[first_point..])
@@ -2437,6 +2502,7 @@ impl Renderer {
             }
             spans.push(span);
         }
+        link_corner_marks(program, curves, &mut spans);
         if bake_values.is_empty() {
             bake_values.push(0.0);
         }
@@ -2473,6 +2539,8 @@ impl Renderer {
                 thin_lo_x: 0.0,
                 thin_lo_y: 0.0,
                 thin_cell: 1.0,
+                marks: 0,
+                bulge: 0.0,
             });
         }
 
@@ -3489,6 +3557,33 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **The bulge a pruned search owes the cubic is nothing for a polyline and a bound for an
+    /// arc** (backlog item 165). A walk whose every joint is a corner reads its legs, so only the
+    /// margin is owed; an arc's walk owes at least how far the arc itself stands off its legs,
+    /// which is the sagitta of the longest.
+    #[test]
+    fn the_bulge_owed_is_nothing_at_corners_and_covers_an_arcs_sagitta() {
+        let square = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(10.0, 0.0, 0.0),
+            Point3::new(10.0, 10.0, 0.0),
+            Point3::new(0.0, 10.0, 0.0),
+            Point3::new(0.0, 0.0, 0.0),
+        ];
+        assert!((spine_bulge_bound(&square, &[true; 5]) - 0.01).abs() < 1e-12);
+        let radius = 25.0;
+        let arc: Vec<Point3<f64>> = (0..=12)
+            .map(|k| {
+                let a = f64::from(k) / 12.0 * std::f64::consts::FRAC_PI_2;
+                Point3::new(radius * a.cos(), radius * a.sin(), 0.0)
+            })
+            .collect();
+        let corners = vec![false; arc.len()];
+        let half = std::f64::consts::FRAC_PI_2 / 24.0;
+        let sagitta = radius * (1.0 - half.cos());
+        assert!(spine_bulge_bound(&arc, &corners) >= sagitta, "{} against {sagitta}", spine_bulge_bound(&arc, &corners));
+    }
 
     /// **The normal pass keeps its walk for a section handed up with pairs of walls and no
     /// grid.** Such a section is walked by both passes; counted as baked, its walk was cut and

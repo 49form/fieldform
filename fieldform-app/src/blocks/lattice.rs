@@ -903,7 +903,7 @@ impl App {
                                 let scale = kind.argument_gradient().norm()
                                     * std::f64::consts::TAU
                                     / size;
-                                let (a, b) = (table[0] / scale, table[10] / scale);
+                                let (a, b) = (table[0] / scale, table[table.len() - 1] / scale);
                                 Some((a.min(b), a.max(b)))
                             }
                             _ => None,

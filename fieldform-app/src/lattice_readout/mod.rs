@@ -215,7 +215,7 @@ pub(crate) fn lattice_readout(
     };
 
     let mut lines = density_lines(kind, &states);
-    let blocked: Vec<String> = states.iter().filter_map(|s| blocked_reason(kind, &what, s)).collect();
+    let blocked: Vec<String> = states.iter().filter_map(|s| blocked_reason(&what, s)).collect();
     if !blocked.is_empty() {
         let mut hover = density_hover_for(kind, &states);
         // Where no row describes the cell at all, say so here too, and name the one found and
@@ -446,20 +446,14 @@ fn states_at(
 }
 
 /// Why an end has no density a fit may be read at: separate pieces, or none quoted.
-fn blocked_reason(kind: CellKind, what: &str, state: &EndState) -> Option<String> {
+fn blocked_reason(what: &str, state: &EndState) -> Option<String> {
     match state.density {
         RelativeDensity::Tabled(_) | RelativeDensity::Exact(_) => None,
         RelativeDensity::Disconnected { built, joins_above } => {
-            let typed_floor = match kind {
-                CellKind::Tpms(tpms) => format!(
-                    " ({:.3} typed)",
-                    tpms.density_for_isovalue(tpms.solid_floor().0)
-                ),
-                _ => String::new(),
-            };
+            // One number for the floor: read through hundredths a solid builds what is typed
+            // (item 101), so "built" and "typed" would say the same thing twice.
             Some(format!(
-                "{}at {} {what} is separate pieces, not one lattice; it joins up above about {} \
-                 built{typed_floor}",
+                "{}at {} {what} is separate pieces, not one lattice; it joins up above about {}",
                 state.end.prefix(),
                 fmt_rho(built),
                 fmt_rho(joins_above),
@@ -470,7 +464,9 @@ fn blocked_reason(kind: CellKind, what: &str, state: &EndState) -> Option<String
 }
 
 /// The density lines: a sheet's or a strut's fill, weak; a solid's built density where it is
-/// not the number typed, warning-coloured (ruling 10).
+/// not the number typed, warning-coloured (ruling 10). Read through hundredths a solid builds
+/// what is typed to within a hundredth of a per cent (item 101), so that line is a guard that
+/// says so if the table and the field ever part, not one a part shows today.
 fn density_lines(kind: CellKind, states: &[EndState]) -> Vec<ReadoutLine> {
     let hover = density_hover_for(kind, states);
     let mut lines = Vec::new();
@@ -488,8 +484,8 @@ fn density_lines(kind: CellKind, states: &[EndState]) -> Vec<ReadoutLine> {
                     lines.push(ReadoutLine::bare(
                         "Density built:",
                         format!(
-                            "{built:.3}{} — typed {}: the isovalue table is linear between tenths \
-                             and the fill is not",
+                            "{built:.3}{} — typed {}: the isovalue table is linear between \
+                             hundredths and the fill is not",
                             state.end.suffix(),
                             fmt_rho(typed)
                         ),
@@ -532,7 +528,7 @@ fn density_hover_for(kind: CellKind, states: &[EndState]) -> String {
     let Some(first) = states.first() else { return String::new() };
     match (kind, first.phase) {
         (CellKind::Tpms(tpms), Phase::Solid { .. }) => {
-            let (iso, joins_above) = tpms.solid_floor();
+            let (_, joins_above) = tpms.solid_floor();
             let mut out = String::new();
             for state in states {
                 if let Phase::Solid { density } = state.phase {
@@ -548,10 +544,9 @@ fn density_hover_for(kind: CellKind, states: &[EndState]) -> String {
                 "What a typed density fills, from a table tpms_profile.rs measured on this cell's \
                  own field (TpmsKind::solid_density_built): within 0.05% wherever at least 2% of \
                  the cell is filled, and within 0.003% of the cell below that. A {} solid is one \
-                 piece only above about {} built ({:.3} typed).",
+                 piece only above about {}.",
                 tpms.label(),
                 fmt_rho(joins_above),
-                tpms.density_for_isovalue(iso)
             ));
             out
         }
@@ -1449,27 +1444,25 @@ pub(crate) fn solid_floor_note(kind: TpmsKind, typed: f64) -> Option<String> {
         return None;
     }
     Some(format!(
-        "below about {} built ({:.3} typed) a {} solid is separate pieces, not one lattice",
+        "below about {} a {} solid is separate pieces, not one lattice",
         fmt_rho(joins_above),
-        kind.density_for_isovalue(iso),
         kind.label()
     ))
 }
 
 /// The Density row's hover, from what the kernel measured rather than from a sentence that was
 /// true of three cells (§5.7): "within about 1%" was false below a tenth, and for three of the
-/// six even between 0.1 and 0.9.
+/// six even between 0.1 and 0.9 -- while the table was read through tenths. Through hundredths
+/// (item 101) the worst over every typed hundredth is what is quoted.
 pub(crate) fn density_hover(kind: TpmsKind, typed: Option<f64>) -> String {
     let off = |t: f64| (kind.solid_density_built(t) - t) / t;
-    let worst_middle = (10..=90).map(|i| off(i as f64 / 100.0).abs()).fold(0.0, f64::max);
-    let at_005 = kind.solid_density_built(0.05);
+    let worst = (1..=99).map(|i| off(i as f64 / 100.0).abs()).fold(0.0, f64::max);
     let mut out = format!(
-        "Fraction of each cell that is material — 0.4 is 40%. Approximate: the isovalue table is \
-         linear between tenths and the fill is not, so typed and built agree at the tenths and \
-         differ between them. For a {} that is at most {:.1}% of the number from 0.1 to 0.9, and \
-         far more below 0.1: 0.05 builds {at_005:.3}.",
+        "Fraction of each cell that is material — 0.4 is 40%. The isovalue table is measured at \
+         every hundredth, so what a {} builds is the number typed to within {}% of it from 0.01 \
+         to 0.99.",
         kind.label(),
-        worst_middle * 100.0
+        pct(worst)
     );
     if let Some(t) = typed.filter(|t| t.is_finite() && *t > 0.0) {
         out.push_str(&format!(" This number builds {:.3}.", kind.solid_density_built(t)));

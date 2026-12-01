@@ -156,6 +156,8 @@ fn main() {
                 (points, baked)
             }
             CurveUse::Spine(id) => (doc.curves[id].tessellate(TOLERANCE_MM), None),
+            // The corners of that same walk, as the application hands them back.
+            CurveUse::Corners(id) => (fieldform_field::corner_polyline(&doc.curves[id], &doc.curves[id].tessellate(TOLERANCE_MM)), None),
             CurveUse::Frame(node) => {
                 let Some(Node::Sweep { outline, spine, .. }) = graph.node(*node) else {
                     panic!("only sweeps' frames are bound here")

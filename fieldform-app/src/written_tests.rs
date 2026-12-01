@@ -105,6 +105,7 @@ fn verify_measures_a_written_sphere_as_exact_and_a_raw_gyroid_as_overstating() {
     assert!(v.deviation < 1e-3, "a written sphere is a distance: {v:?}");
     assert_eq!(v.missing, 0);
     assert!(v.suggested.is_none());
+    assert!(v.flat_share().is_none() && v.flat == 0, "a distance never reads flat: {v:?}");
 
     run(&mut app, "expression text=\"sin(x * 36) * cos(y * 36) + sin(y * 36) * cos(z * 36) + sin(z * 36) * cos(x * 36) + 0.3\" size=30,30,30 'raw'");
     let raw = app.part_graph().nodes().filter_map(|(id, n)| matches!(n, Node::Expression { .. }).then_some(id)).find(|id| *id != ball).unwrap();
@@ -112,6 +113,22 @@ fn verify_measures_a_written_sphere_as_exact_and_a_raw_gyroid_as_overstating() {
     let v = app.written.verdicts.get(&raw).cloned().expect("verified");
     assert!(v.overstatement > 1e-3, "a raw gyroid at k = 1 overstates: {v:?}");
     assert!(v.suggested.is_some_and(|k| k > 1.0), "and a divisor is suggested: {v:?}");
+}
+
+/// **A bound that stops growing is reported, though it never overstates** (backlog item 171).
+/// A sphere's distance capped at a millimetre is a lower bound everywhere and reads flat past
+/// it, which the occlusion and the soft shadow draw dark; the same sphere's distance does not.
+#[test]
+fn verify_reports_a_bound_that_reads_flat_off_its_surface() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    run(&mut app, "expression text=\"min(sqrt(x*x + y*y + z*z) - 10, 1)\" size=30,30,30 claim=bound 'capped'");
+    let capped = app.part_graph().nodes().find_map(|(id, n)| matches!(n, Node::Expression { .. }).then_some(id)).unwrap();
+    app.verify_written(capped);
+    let v = app.written.verdicts.get(&capped).cloned().expect("verified");
+    assert!(v.overstatement < 1e-6, "a capped distance is still a bound: {v:?}");
+    let share = v.flat_share().unwrap_or_else(|| panic!("past a millimetre it reads flat: {v:?}"));
+    assert!(share > 50.0, "most of the box is over a millimetre from the ball: {v:?}");
 }
 
 /// The block called `name`'s id: the one Expression block a test made.

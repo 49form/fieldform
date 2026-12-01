@@ -609,6 +609,12 @@ pub struct Scene<'a> {
     /// for the measured table. Everything off the hot path uses the finest sensible answer
     /// instead, because there the count costs nothing.
     pub profile_degrees: f64,
+    /// How far a spine's walk was asked to turn at a joint in a settled rebuild, in degrees: the
+    /// rung's `DisplayQuality::spine_degrees`, which `curves` were walked to -- or a draft's
+    /// [`DRAFT_SPINE_DEGREES`] where that is coarser. A walk the floor on its tolerance stopped
+    /// short of it is read from the cubic through its joints (backlog item 165); one that met it
+    /// is read from its legs, which cost a fifth less on a pattern of pipes and show nothing.
+    pub spine_degrees: f64,
     /// Tessellated spine per curve, keyed by id and in any order.
     ///
     /// Ordering them is this module's job, not the caller's: the shader binds curves in the

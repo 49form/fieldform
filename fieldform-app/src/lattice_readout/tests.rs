@@ -57,7 +57,7 @@
 
     /// Every cell the panel offers that has a density to read, in each phase it takes, at a
     /// number every one of them builds on a 10 mm cell: a sheet under the thinnest wall limit
-    /// (Neovius, 6%), a solid above the highest floor (Neovius, 0.344 typed), a strut under the
+    /// (Neovius, 6%), a solid above the highest floor (Neovius, 0.336), a strut under the
     /// smallest merge radius (diamond, 0.217).
     fn every_cell() -> Vec<(LatticeCell, Node)> {
         let cells = [
@@ -215,27 +215,37 @@
         }
     }
 
-    /// Ruling 10: a typed 0.05 builds 0.031 in a Schwarz P solid, and that is what is said and
-    /// what a fit is read at.
+    /// Ruling 10, as item 101 left it: a fit is read at what a solid builds, and read through
+    /// hundredths that is the number typed, so no gap is said -- at 0.05 too, where through tenths
+    /// a Schwarz P solid built 0.031 and a gyroid 0.043.
     #[test]
     fn a_solid_reads_the_density_it_builds() {
+        let cells = [
+            (LatticeCell::Gyroid, TpmsKind::Gyroid),
+            (LatticeCell::SchwarzP, TpmsKind::SchwarzP),
+            (LatticeCell::SchwarzD, TpmsKind::SchwarzD),
+            (LatticeCell::SchoenIwp, TpmsKind::SchoenIwp),
+            (LatticeCell::Neovius, TpmsKind::Neovius),
+            (LatticeCell::FischerKochS, TpmsKind::FischerKochS),
+        ];
+        for (cell, kind) in cells {
+            for typed in [0.02, 0.05, 0.055, 0.12, 0.40, 0.87] {
+                let built = kind.solid_density_built(typed);
+                assert!(((built - typed) / typed).abs() < 1e-3, "{kind:?} at {typed} builds {built}");
+                let lines = readout(lattice(cell, cubes(10.0), solid(typed)));
+                assert!(labelled(&lines, "Density built:").is_none(), "{kind:?} at {typed}: {lines:#?}");
+            }
+        }
+        // Separate pieces are said at the number typed.
         let lines = readout(lattice(LatticeCell::SchwarzP, cubes(10.0), solid(0.05)));
-        let built = labelled(&lines, "Density built:").expect("a gap over 1% is said");
-        assert!(built.text.starts_with("0.031") && built.tone == Tone::Warn, "{}", built.text);
-        assert!(labelled(&lines, "Properties:").unwrap().text.contains("at 0.031 a Schwarz P solid"));
+        assert!(labelled(&lines, "Properties:").unwrap().text.contains("at 0.05 a Schwarz P solid"), "{lines:#?}");
 
-        // A gyroid holds together at 0.05, so it is read -- at what it builds, 0.043.
-        let lines = readout(lattice(LatticeCell::Gyroid, cubes(10.0), solid(0.05)));
-        assert!(labelled(&lines, "Density built:").unwrap().text.starts_with("0.043"));
-        let at_built = row("li19-g-solid-e").read(TpmsKind::Gyroid.solid_density_built(0.05)).value.unwrap();
-        let at_typed = row("li19-g-solid-e").read(0.05).value.unwrap();
-        // Lu 2020's offset fit is refused that near its zero, so Li 2019 is shown.
+        // A gyroid holds together at 0.045, and its fit is read at what it builds. Lu 2020's offset
+        // fit is refused that near its zero, so Li 2019 is shown.
+        let lines = readout(lattice(LatticeCell::Gyroid, cubes(10.0), solid(0.045)));
+        let at_built = row("li19-g-solid-e").read(TpmsKind::Gyroid.solid_density_built(0.045)).value.unwrap();
         let hover = &labelled(&lines, "Stiffness:").unwrap().hover;
         assert!(hover.contains(&format!("• Li 2019 (shown): ≈ {}%", pct(at_built))), "{hover}");
-        assert_ne!(pct(at_built), pct(at_typed), "the test must tell the two apart");
-        // Where the two agree, nothing is said.
-        let lines = readout(lattice(LatticeCell::Gyroid, cubes(10.0), solid(0.40)));
-        assert!(labelled(&lines, "Density built:").is_none());
     }
 
     #[test]
@@ -311,8 +321,9 @@
         assert!(strength.text.contains("plateau stress") && strength.text.contains("Li 2019"), "{}", strength.text);
         let others = strength.others.first().expect("Yan and Ataee are counted");
         assert!(others.starts_with("2 other sources, strength defined differently: "), "{others}");
-        let yan = row("yan15-g-solid-strength").read(0.300417).value.unwrap();
-        let ataee = row("ataee18-g-solid-strength").read(0.300417).value.unwrap();
+        let built = TpmsKind::Gyroid.solid_density_built(0.30);
+        let yan = row("yan15-g-solid-strength").read(built).value.unwrap();
+        let ataee = row("ataee18-g-solid-strength").read(built).value.unwrap();
         assert!(others.contains(&format!("{}–{}%", pct(ataee), pct(yan))), "{others}");
     }
 
@@ -388,9 +399,13 @@
             let built = phase_of(&phase, resolve, resolve).expect("every number resolves");
             let rho = uniform_density(CellKind::from(cell), built, 10.0).value().expect("it builds");
             let quoted = match phase {
-                LatticePhase::Solid { .. } => {
-                    let line = labelled(&lines, "Density built:").expect("both solids differ from typed");
-                    (line.text.clone(), format!("{rho:.3}"))
+                LatticePhase::Solid { density } => {
+                    // Read through hundredths a solid builds the number typed (item 101), so the
+                    // number in the Density field is the one quoted and no line says otherwise.
+                    assert!(labelled(&lines, "Density built:").is_none(), "{cell:?}: {lines:#?}");
+                    let typed = resolve(&density).expect("it resolves");
+                    assert!(((rho - typed) / typed).abs() < 1e-3, "{cell:?}: typed {typed}, built {rho}");
+                    continue;
                 }
                 _ => (labelled(&lines, "Density:").expect("a density line").text.clone(), fmt_rho(rho)),
             };
@@ -500,7 +515,8 @@
         for end in text.split("; at the Out-max end, ") {
             assert!(end.contains("[100]") && end.contains("[111] (Deshpande 2001 via Cellucci 2016"), "{end}");
         }
-        let (graph, id) = driven(LatticeCell::Gyroid, |p| LatticePhase::Solid { density: p }, 0.05, 0.40);
+        // 0.045, where Lu 2020's offset fit is past its sensitivity limit (at 0.05 it is not).
+        let (graph, id) = driven(LatticeCell::Gyroid, |p| LatticePhase::Solid { density: p }, 0.045, 0.40);
         let solid = lattice_readout(&Document::new(), &graph, id, None);
         let stiffness = labelled(&solid, "Stiffness:").unwrap();
         assert!(stiffness.text.contains("Li 2019 ≈ ") && stiffness.text.contains("(Lu 2020's fit, the default here"));
@@ -758,7 +774,7 @@
             }
         }
         let note = solid_floor_note(TpmsKind::Neovius, 0.30).unwrap();
-        assert_eq!(note, "below about 0.34 built (0.344 typed) a Neovius solid is separate pieces, not one lattice");
+        assert_eq!(note, "below about 0.34 a Neovius solid is separate pieces, not one lattice");
     }
 
     #[test]

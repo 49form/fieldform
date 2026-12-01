@@ -623,6 +623,7 @@
             reads_mm: 1.0,
             profile_fineness: 1.0,
             profile_degrees: 1.0,
+            spine_degrees: 1.0,
             curves: Vec::new(),
             meshes: Vec::new(),
             cage_bounds: (Point3::origin(), Point3::origin()),
@@ -1472,4 +1473,44 @@
         let again = build(&ball);
         assert_eq!(again.build_cost().pipelines_ms, 0.0, "going back asks the driver for nothing");
         assert_eq!(again.source(), wanted);
+    }
+
+    /// **A spine is read from the cubic through its joints only where its walk stopped short of
+    /// the angle asked** (backlog item 165). Walked to the angle, a bend shows no joint and its
+    /// legs cost a pattern of pipes a fifth less, so it is handed no marks; walked against a
+    /// floor that stops it at a few degrees a joint, it is handed the curve's corners, of which
+    /// an arc has none. A polyline turns only at its corners, so it is never short.
+    #[test]
+    fn a_spine_gets_corner_marks_only_where_its_walk_stopped_short_of_the_angle_asked() {
+        let id = fieldform_scene::CurveId::new();
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let arc = fieldform_scene::Curve::new(
+            id,
+            "bend",
+            2,
+            vec![Point3::new(25.0, 0.0, 0.0), Point3::new(25.0, 25.0, 0.0), Point3::new(0.0, 25.0, 0.0)],
+            vec![1.0, w, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            false,
+        )
+        .unwrap();
+        let met = arc.tessellate_to_angle(0.5, 1e-5);
+        assert!(super::rebuild::corner_marks_where_short(&arc, &met, 0.5).is_empty(), "met: legs");
+        let floored = arc.tessellate_to_angle(0.5, 0.05);
+        let marks = super::rebuild::corner_marks_where_short(&arc, &floored, 0.5);
+        assert_eq!(marks.len(), floored.len(), "short: one mark a point");
+        assert!(marks.iter().all(|m| m.x == 0.0), "and an arc has no corner");
+
+        let bent = fieldform_scene::Curve::polyline(
+            id,
+            "bent",
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(10.0, 0.0, 0.0), Point3::new(10.0, 10.0, 0.0)],
+            false,
+        )
+        .unwrap();
+        let walk = bent.tessellate_to_angle(0.5, 0.05);
+        assert!(
+            super::rebuild::corner_marks_where_short(&bent, &walk, 0.5).is_empty(),
+            "a polyline turns only at its corners, so it is never short"
+        );
     }

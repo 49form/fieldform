@@ -354,6 +354,11 @@ fn curves_for(
             fieldform_gpu::CurveUse::Spine(id) => {
                 (doc.curves[&id].tessellate_to_angle(SPINE_DEGREES, floor), None)
             }
+            // The corners of that same walk, as the application hands them back.
+            fieldform_gpu::CurveUse::Corners(id) => {
+                let curve = &doc.curves[&id];
+                (fieldform_field::corner_polyline(curve, &curve.tessellate_to_angle(SPINE_DEGREES, floor)), None)
+            }
             other => panic!("this harness builds spines, not {other:?}"),
         })
         .collect()

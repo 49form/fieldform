@@ -123,8 +123,9 @@
                 CurveUse::Wall(id, WallPart::Sides),
                 CurveUse::Spine(path),
                 CurveUse::Frame(id),
+                CurveUse::Corners(path),
             ],
-            "the section where a profile's was, then the spine and its frame"
+            "the section where a profile's was, then the spine and its frame, and the spine's corner marks"
         );
         let body = program.field_function();
         // Spine, frame, then the wall's three, which is the order the shader's signature has.

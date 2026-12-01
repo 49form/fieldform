@@ -17,9 +17,35 @@ pub(crate) struct WrittenVerdict {
     /// Points of the region at which the text had no value.
     pub(crate) missing: usize,
     pub(crate) probes: usize,
+    /// Of `outside` points off the surface, how many read flat: the reading, its divisor put
+    /// back, changing by under [`FLAT_RATE`] a millimetre (backlog item 171).
+    pub(crate) flat: usize,
+    pub(crate) outside: usize,
     /// The divisor that would have kept the contract, where one would.
     pub(crate) suggested: Option<f64>,
     pub(crate) when: String,
+}
+
+/// **The rate under which a reading is flat**, a millimetre a millimetre with the divisor put
+/// back. The soft shadow reads `12 · d / t` along its ray, so a reading growing at a twelfth of
+/// the distance still lights a face fully; under a tenth, it starts to shade where nothing is.
+pub(crate) const FLAT_RATE: f64 = 0.1;
+
+/// The share of the region outside the surface, over which Verify reports a flat reading.
+const FLAT_SHARE: f64 = 0.05;
+
+/// What a flat reading costs and what to do about it, on hover.
+const FLAT_HELP: &str = "Off the surface the reading stops growing. That is still a bound, but the occlusion and the soft \
+     shadow read the field off every face and take a reading that stops growing for material close by, so the part is \
+     drawn dark. Take the most of it and the distance to a simpler shape that encloses the surface, which grows.";
+
+impl WrittenVerdict {
+    /// The share of the region outside the surface that reads flat, in per cent, where it is
+    /// over [`FLAT_SHARE`].
+    pub(crate) fn flat_share(&self) -> Option<f64> {
+        (self.outside > 0 && self.flat as f64 > FLAT_SHARE * self.outside as f64)
+            .then(|| 100.0 * self.flat as f64 / self.outside as f64)
+    }
 }
 
 /// The sentence a person needs before they paste (the expression field spec §5.1).
@@ -252,6 +278,10 @@ impl App {
                     if v.missing > 0 {
                         ui.label(egui::RichText::new(format!("{} of {} points have no value", v.missing, v.probes)).small().color(ui.visuals().warn_fg_color));
                     }
+                    if let Some(share) = v.flat_share() {
+                        ui.label(egui::RichText::new(format!("reads flat at {share:.0}% of the region outside it")).small().color(ui.visuals().warn_fg_color))
+                            .on_hover_text(FLAT_HELP);
+                    }
                     ui.label(egui::RichText::new(&v.when).small().weak());
                 }
             }
@@ -452,13 +482,14 @@ impl App {
             }
         };
         let when = image_export::now_tokens();
+        let flat = measured.flat_share().map(|s| format!("; reads flat at {s:.0}% of the region outside it, which the occlusion and the shadow draw dark")).unwrap_or_default();
         let WrittenVerdict { overstatement, deviation, missing, probes, suggested, .. } = measured;
         self.written.verdicts.insert(id, WrittenVerdict { when: format!("{} {}", when.0, when.1), ..measured });
         let name = self.derived_label(id);
         if overstatement > 1e-9 {
             self.warn(format!("{name} overstates the distance by {overstatement:.3} mm: a ray following it walks through the surface. A divisor of {:.3} would keep the contract.", suggested.unwrap_or_default()));
         } else {
-            self.say(format!("{name}: never overstates; gradient off unit by {deviation:.3}; {missing} of {probes} points have no value"));
+            self.say(format!("{name}: never overstates; gradient off unit by {deviation:.3}; {missing} of {probes} points have no value{flat}"));
         }
     }
 }
@@ -503,7 +534,34 @@ pub(crate) fn measure_written(doc: &Document, graph: &Graph, id: NodeId) -> Resu
     // A gradient over one is the rate the divisor has to cover: the value is already over
     // `k`, so the rate it reaches times `k` is what `k` should have been.
     let suggested = (overstatement > 1e-9 || deviation > 0.02).then_some(k_now * (1.0 + deviation));
-    Ok(Some(WrittenVerdict { overstatement, deviation, missing, probes: probes.len(), suggested, when: String::new() }))
+    // Where it reads flat off its surface. A bound that never overstates can still stop growing
+    // -- a cap does -- and the occlusion and the soft shadow, which read the field off every
+    // surface with the divisor put back, take a reading that stops growing for material close
+    // by: a capped cyclide drew black (item 171). Measured where the gradient is, outside.
+    let off: Vec<Point3<f64>> = inner.iter().copied().filter(|p| field.distance(*p) > 0.0).collect();
+    let h = step * 0.5;
+    let flat = off
+        .iter()
+        .filter(|p| {
+            let d = |o: Vector3<f64>| field.distance(**p + o);
+            let grad = Vector3::new(
+                d(Vector3::x() * h) - d(-Vector3::x() * h),
+                d(Vector3::y() * h) - d(-Vector3::y() * h),
+                d(Vector3::z() * h) - d(-Vector3::z() * h),
+            ) / (2.0 * h);
+            grad.norm() * k_now < FLAT_RATE
+        })
+        .count();
+    Ok(Some(WrittenVerdict {
+        overstatement,
+        deviation,
+        missing,
+        probes: probes.len(),
+        flat,
+        outside: off.len(),
+        suggested,
+        when: String::new(),
+    }))
 }
 
 #[cfg(test)]

@@ -141,6 +141,10 @@ fn main() {
                     segments = points.len().saturating_sub(1);
                     (points, None)
                 }
+                // The corners of that same walk, as the application hands them back.
+                fieldform_gpu::CurveUse::Corners(id) => {
+                    (fieldform_field::corner_polyline(&doc.curves[&id], &spine_points(&id)), None)
+                }
                 fieldform_gpu::CurveUse::Frame(node) => {
                     let Some(Node::Sweep { outline, spine, .. }) = graph.node(node) else {
                         unreachable!("a frame belongs to a sweep");

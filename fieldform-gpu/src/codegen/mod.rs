@@ -1707,6 +1707,12 @@ fn generate_inner(
     // panic the process — so an error returned here is the difference between a message in the
     // status bar and the application disappearing.
     validated(&source)?;
+    // Each spine's corner marks, after everything the source names (`CurveUse::Corners`).
+    let spines: Vec<CurveId> =
+        curves.iter().filter_map(|c| if let CurveUse::Spine(id) = c { Some(*id) } else { None }).collect();
+    for id in spines {
+        intern(&mut curves, CurveUse::Corners(id));
+    }
     Ok(ShaderProgram {
         settles,
         size: ShaderSize {
@@ -8279,6 +8285,18 @@ pub enum CurveUse {
     /// against four by `document_cost.rs` on the owner's loft. A linear loft names its section
     /// binding in the slot instead, and the shader never reads it.
     LoftSlope(NodeId, usize),
+    /// Which points of a spine's walk are the curve's own corners: `(1, 0, 0)` at a corner and
+    /// the origin elsewhere, one entry a point of the [`CurveUse::Spine`] of the same curve and in
+    /// step with it -- `fieldform_field::corner_polyline` of that very walk.
+    ///
+    /// **Bound for every spine, and found by the renderer rather than named in the source.** A
+    /// pipe reads its spine from the cubic through the walk's joints (backlog item 165), which
+    /// has to keep the curve's corners as corners, and a run of pipes walks its spines by
+    /// consecutive index; so the renderer writes where each spine's marks start into that spine's
+    /// own span, and every reader of the span finds them with no binding of its own. Appended
+    /// after everything the source names, so no index the source reads moves. A caller that
+    /// hands back no points for it leaves the spine read from its legs, as before.
+    Corners(CurveId),
 }
 
 /// Which curve binding an attractor's target occupies.

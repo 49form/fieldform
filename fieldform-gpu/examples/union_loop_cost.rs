@@ -365,6 +365,11 @@ fn curves_for(
                 doc.curves[&id].tessellate_to_angle(SPINE_DEGREES, floor),
                 None,
             ),
+            // The corners of that same walk, as the application hands them back.
+            fieldform_gpu::CurveUse::Corners(id) => {
+                let curve = &doc.curves[&id];
+                (fieldform_field::corner_polyline(curve, &curve.tessellate_to_angle(SPINE_DEGREES, floor)), None)
+            }
             // A profile is uploaded flattened into its block's own frame and with its narrow band
             // baked, which is `extrude_spokes_cost`'s arrangement and the application's: an arm
             // that uploaded the polyline alone would be measuring the walk the bake replaces.

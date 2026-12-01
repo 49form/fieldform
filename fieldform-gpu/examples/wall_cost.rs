@@ -715,6 +715,8 @@ fn curves_for(
             // A sweep's path, and the frame along it, computed from the very points the path
             // goes up as so that the two bindings index the same samples.
             CurveUse::Spine(id) => (spine_points(doc, id), None),
+            // The corners of that same walk, as the application hands them back.
+            CurveUse::Corners(id) => (fieldform_field::corner_polyline(&doc.curves[&id], &spine_points(doc, id)), None),
             CurveUse::Frame(node) => {
                 let Some(Node::Sweep { outline, spine, .. }) = graph.node(node) else {
                     unreachable!("a frame belongs to a sweep");

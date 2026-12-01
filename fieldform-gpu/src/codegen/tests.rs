@@ -1489,8 +1489,8 @@
         let program = generate(&doc, &graph).expect("a sweep generates a shader");
         assert_eq!(
             program.curves,
-            vec![CurveUse::Profile(sweep), CurveUse::Spine(spine), CurveUse::Frame(sweep)],
-            "profile, spine, frame, in that order"
+            vec![CurveUse::Profile(sweep), CurveUse::Spine(spine), CurveUse::Frame(sweep), CurveUse::Corners(spine)],
+            "profile, spine, frame, in that order, and the spine's corner marks after all three"
         );
         let stretch = fieldform_field::sweep_stretch(&doc, &fieldform_scene::Outline::closed(profile), spine, &Default::default(), &Default::default());
         assert!(stretch > 1.0, "a bent spine costs something: {stretch}");
@@ -2310,9 +2310,48 @@
         validate(&program.source).unwrap();
 
         assert_eq!(program.baked, vec![BakedLeaf::Cage(cage)]);
-        // One curve used twice binds once.
-        assert_eq!(program.curves, vec![CurveUse::Spine(curve)]);
+        // One curve used twice binds once, and its corner marks after it.
+        assert_eq!(program.curves, vec![CurveUse::Spine(curve), CurveUse::Corners(curve)]);
         assert_eq!(program.params.len(), 3);
+    }
+
+    /// **Every spine is bound with its corner marks, after everything the source names**
+    /// (backlog item 165). A pipe reads its spine from the cubic through the walk's joints and keeps
+    /// the curve's corners from the marks, which the renderer finds in the spine's own span, so the
+    /// source names no binding for them -- and appended last, no index the source reads moves: a
+    /// run of pipes still walks its spines at `first + k`, consecutive and first.
+    #[test]
+    fn every_spine_is_bound_with_its_corner_marks_after_what_the_source_names() {
+        let mut doc = fieldform_scene::Document::new();
+        let mut graph = Graph::empty();
+        let mut spines = Vec::new();
+        for k in 0..5 {
+            let id = fieldform_scene::CurveId::new();
+            let x = f64::from(k) * 30.0;
+            doc.curves.insert(
+                id,
+                fieldform_scene::Curve::polyline(
+                    id,
+                    "spoke",
+                    vec![nalgebra::Point3::new(x, 0.0, 0.0), nalgebra::Point3::new(x, 20.0, 0.0), nalgebra::Point3::new(x + 10.0, 30.0, 0.0)],
+                    false,
+                )
+                .unwrap(),
+            );
+            spines.push(id);
+        }
+        let pipes: Vec<Operand> =
+            spines.iter().map(|c| graph.add(Node::Pipe { curve: (*c).into(), radius: ParamRef::Literal(2.0) }).into()).collect();
+        graph.add(Node::Boolean { op: BooleanOp::Union, inputs: pipes });
+        let program = generate(&doc, &graph).expect("a union of pipes generates");
+        validate(&program.source).unwrap();
+        let named: Vec<CurveUse> = spines.iter().map(|c| CurveUse::Spine(*c)).collect();
+        let marks: Vec<CurveUse> = spines.iter().map(|c| CurveUse::Corners(*c)).collect();
+        assert_eq!(program.curves[..5], named[..], "the run's spines first and consecutive");
+        let mut tail = program.curves[5..].to_vec();
+        tail.sort_by_key(|c| marks.iter().position(|m| m == c));
+        assert_eq!(tail, marks, "and one set of marks a spine after them");
+        assert!(!program.field_function().contains("Corners"), "which the source never names");
     }
 
     /// The property the whole design exists for.
@@ -3793,11 +3832,13 @@
                 })
                 .expect("a union");
             let program = generate(&doc, &graph).expect("generates");
+            // Each spine's corner marks come after them all (`CurveUse::Corners`).
             let bound: Vec<fieldform_scene::CurveId> = program
                 .curves
                 .iter()
-                .map(|use_of| match use_of {
-                    CurveUse::Spine(id) => *id,
+                .filter_map(|use_of| match use_of {
+                    CurveUse::Spine(id) => Some(*id),
+                    CurveUse::Corners(_) => None,
                     other => panic!("only spines here, not {other:?}"),
                 })
                 .collect();
@@ -4906,7 +4947,7 @@
 
         let table = |name: &str| -> Vec<f64> {
             let at = body
-                .find(&format!("var {name} = array<f32, 11>("))
+                .find(&format!("var {name} = array<f32, 101>("))
                 .unwrap_or_else(|| panic!("the prelude declares {name}: {body}"));
             let open = at + body[at..].find('(').expect("the array opens");
             let close = open + body[open..].find(')').expect("it closes");
@@ -4922,6 +4963,9 @@
             (fieldform_field::TpmsKind::Gyroid, "gyroid"),
             (fieldform_field::TpmsKind::SchwarzP, "schwarz_p"),
             (fieldform_field::TpmsKind::SchwarzD, "schwarz_d"),
+            (fieldform_field::TpmsKind::SchoenIwp, "schoen_iwp"),
+            (fieldform_field::TpmsKind::Neovius, "neovius"),
+            (fieldform_field::TpmsKind::FischerKochS, "fischer_koch_s"),
         ] {
             let shader = table(name);
             let cpu = kind.density_isovalues();
@@ -4936,7 +4980,7 @@
                 assert!(
                     (s - c).abs() < 1e-6,
                     "{kind:?} at {}% density: the shader reads {s}, the CPU {c}",
-                    i * 10,
+                    i,
                 );
             }
         }

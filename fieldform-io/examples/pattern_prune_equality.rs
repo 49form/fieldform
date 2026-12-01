@@ -193,7 +193,7 @@ fn sample(
     rays: bool,
 ) -> Option<(Vec<f32>, Vec<String>, Option<fieldform_gpu::stats::MarchCapture>)> {
     let program = generate_with_options(doc, graph, true, prune).ok()?;
-    if !program.curves.iter().all(|c| matches!(c, CurveUse::Spine(_))) {
+    if !program.curves.iter().all(|c| matches!(c, CurveUse::Spine(_) | CurveUse::Corners(_))) {
         return None;
     }
     let size = (bounds.1 - bounds.0).norm();
@@ -204,6 +204,11 @@ fn sample(
         .map(|use_of| match use_of {
             // The viewport's own sampling of a spine at its middle rung.
             CurveUse::Spine(id) => (doc.curves[id].tessellate_to_angle(1.0, floor), None),
+            // The corners of that same walk, as the application hands them back.
+            CurveUse::Corners(id) => (
+                fieldform_field::corner_polyline(&doc.curves[id], &doc.curves[id].tessellate_to_angle(1.0, floor)),
+                None,
+            ),
             other => panic!("this check supplies spines only, and the graph wants {other:?}"),
         })
         .collect();

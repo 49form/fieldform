@@ -67,7 +67,7 @@ fn inserted(def: &Definition) -> (Document, PartId) {
 
 /// One case: the readouts of every written field, or for a form built from other blocks, that it
 /// compiles and holds the origin.
-fn measured(key: &str, def: &Definition, values: &[(&str, f64)]) -> Vec<(f64, f64, usize)> {
+fn measured(key: &str, def: &Definition, values: &[(&str, f64)]) -> Vec<(f64, f64, usize, Option<f64>)> {
     let (mut doc, part) = inserted(def);
     for (name, value) in values {
         let id = doc.parameter_named(name).unwrap_or_else(|| panic!("{key} has no number {name}"));
@@ -86,7 +86,7 @@ fn measured(key: &str, def: &Definition, values: &[(&str, f64)]) -> Vec<(f64, f6
         .into_iter()
         .map(|id| {
             let v = measure_written(&doc, &graph, id).expect("measures").expect("a written field");
-            (v.overstatement, v.deviation, v.missing)
+            (v.overstatement, v.deviation, v.missing, v.flat_share())
         })
         .collect()
 }
@@ -119,14 +119,15 @@ fn every_bundled_extension_verifies_at_its_defaults_and_at_each_input_s_extremes
             cases.push((key, def, format!("{input}={hi}"), vec![(*input, *hi)]));
         }
     }
-    let results: Vec<(String, Vec<(f64, f64, usize)>)> = cases
+    let results: Vec<(String, Vec<(f64, f64, usize, Option<f64>)>)> = cases
         .par_iter()
         .map(|(key, def, case, values)| (format!("{key} at {case}"), measured(key, def, values)))
         .collect();
     let mut faults = Vec::new();
     for (case, readings) in results {
-        for (overstatement, deviation, missing) in readings {
-            println!("verify {case}: overstates {overstatement:.2e} mm, gradient off unit by {deviation:.3}, {missing} missing");
+        for (overstatement, deviation, missing, flat) in readings {
+            let flat = flat.map(|s| format!(", reads flat at {s:.0}% outside")).unwrap_or_default();
+            println!("verify {case}: overstates {overstatement:.2e} mm, gradient off unit by {deviation:.3}, {missing} missing{flat}");
             if overstatement > 1e-9 || missing > 0 {
                 faults.push(format!("{case}: overstates {overstatement} mm, {missing} points without a value"));
             }

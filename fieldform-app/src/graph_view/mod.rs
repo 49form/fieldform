@@ -54,8 +54,36 @@ pub(crate) fn comb_id(c: fieldform_scene::CombId) -> NodeId {
     NodeId::from_hex(&format!("{:016x}", c.raw())).expect("sixteen hex digits")
 }
 
+/// [`surface_id`], for the application's own records: an import holds its surfaces.
+pub(crate) fn surface_node(s: QuadMeshId) -> NodeId {
+    surface_id(s)
+}
+
 fn surface_id(s: QuadMeshId) -> NodeId {
     NodeId::from_hex(&format!("{:016x}", s.raw())).expect("sixteen hex digits")
+}
+
+/// The id the light-and-shadow block stands under: there is one a document, so a fixed number,
+/// one no stable id is drawn as (they are random, and this one spells LIGHTSET).
+const LIGHTING_ID: u64 = 0x4c49_4748_5453_4554;
+
+/// The node a notebook row that is not a node of the part stands under in the graph, and the kind
+/// it is drawn as: **one for every kind of row, by an exhaustive match**, so a row kind added to
+/// the notebook does not compile until it has a node here too (the owner's rule, 2026-11-29:
+/// every block is in both views; backlog item 173).
+pub(crate) fn record_node(block: crate::outputs::BlockRef) -> (NodeId, Kind) {
+    use crate::outputs::BlockRef;
+    let hex = |raw: u64| NodeId::from_hex(&format!("{raw:016x}")).expect("sixteen hex digits");
+    match block {
+        BlockRef::Read(r) => (read_id(r), Kind::Read(r)),
+        BlockRef::Comb(c) => (comb_id(c), Kind::Comb(c)),
+        BlockRef::Profile(c) => (curve_id(c), Kind::Profile(c)),
+        BlockRef::Tessellation(t) => (hex(t.raw()), Kind::Record(block)),
+        BlockRef::Export(e) => (hex(e.raw()), Kind::Record(block)),
+        BlockRef::Image(i) => (hex(i.raw()), Kind::Record(block)),
+        BlockRef::Import(s) => (hex(s.raw()), Kind::Record(block)),
+        BlockRef::Lighting => (hex(LIGHTING_ID), Kind::Record(block)),
+    }
 }
 
 /// What the notebook does with a curve's row once loops are folded (`folded_curve_row`): the graph
@@ -763,6 +791,7 @@ impl GraphView {
                     Kind::Curve(c) | Kind::Profile(c) => out.clicked_curve = Some(c),
                     Kind::Read(r) => out.clicked_record = Some(crate::outputs::BlockRef::Read(r)),
                     Kind::Comb(c) => out.clicked_record = Some(crate::outputs::BlockRef::Comb(c)),
+                    Kind::Record(block) => out.clicked_record = Some(block),
                     Kind::Number | Kind::Surface => {}
                 }
             }
@@ -771,6 +800,7 @@ impl GraphView {
                     Kind::Block => out.open_in_notebook = Some(n.id),
                     Kind::Read(r) => out.open_record = Some(crate::outputs::BlockRef::Read(r)),
                     Kind::Comb(c) => out.open_record = Some(crate::outputs::BlockRef::Comb(c)),
+                    Kind::Record(block) => out.open_record = Some(block),
                     _ => {}
                 }
             }

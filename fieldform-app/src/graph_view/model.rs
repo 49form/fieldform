@@ -33,6 +33,11 @@ pub(crate) enum Kind {
     Read(ReadId),
     /// A curvature comb on the curve, profile or body's section it is wired from.
     Comb(CombId),
+    /// One of the notebook's other rows that is a record of the document rather than a node of
+    /// the part -- a tessellation, an export, a saved image, the lighting, an import -- by the
+    /// reference the notebook selects it by ([`super::kind_of`]). Every block is in both views
+    /// (backlog item 173).
+    Record(crate::outputs::BlockRef),
 }
 
 /// One block as the notebook reads it. The adapter in `mod.rs` fills these from the document.

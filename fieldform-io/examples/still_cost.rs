@@ -108,6 +108,11 @@ fn measure(label: &str, doc: &Document, graph: &Graph) -> Vec<String> {
         .iter()
         .map(|use_of| match use_of {
             CurveUse::Spine(id) => Some((doc.curves[id].tessellate_to_angle(1.0, floor), None)),
+            // The corners of that same walk, as the application hands them back.
+            CurveUse::Corners(id) => Some((
+                fieldform_field::corner_polyline(&doc.curves[id], &doc.curves[id].tessellate_to_angle(1.0, floor)),
+                None,
+            )),
             _ => None,
         })
         .collect();

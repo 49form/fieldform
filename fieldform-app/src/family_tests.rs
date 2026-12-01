@@ -543,6 +543,16 @@ fn the_graph_and_the_notebook_agree_on_every_blocks_family() {
             Kind::Surface => Block::Surface(fieldform_scene::QuadMeshId::new()),
             Kind::Read(r) => Block::Read(r),
             Kind::Comb(c) => Block::Comb(c),
+            Kind::Record(record) => match record {
+                crate::outputs::BlockRef::Tessellation(t) => Block::Tessellation(t),
+                crate::outputs::BlockRef::Export(e) => Block::Export(e),
+                crate::outputs::BlockRef::Image(i) => Block::Image(i),
+                crate::outputs::BlockRef::Lighting => Block::Lighting,
+                crate::outputs::BlockRef::Import(s) => Block::Import(s),
+                crate::outputs::BlockRef::Read(r) => Block::Read(r),
+                crate::outputs::BlockRef::Comb(c) => Block::Comb(c),
+                crate::outputs::BlockRef::Profile(c) => Block::Profile(c),
+            },
         };
         assert_eq!(n.family, row.family(&graph), "{} ({:?})", n.label, n.kind);
         checked.insert(format!("{:?}", n.family));

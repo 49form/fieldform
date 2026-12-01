@@ -87,6 +87,11 @@ fn main() {
                 fieldform_gpu::CurveUse::Spine(id) => {
                     (doc.curves[&id].tessellate(fieldform_field::DEFAULT_TOLERANCE_MM), None)
                 }
+                // The corners of that same walk, as the application hands them back.
+                fieldform_gpu::CurveUse::Corners(id) => {
+                    let curve = &doc.curves[&id];
+                    (fieldform_field::corner_polyline(curve, &curve.tessellate(fieldform_field::DEFAULT_TOLERANCE_MM)), None)
+                }
                 fieldform_gpu::CurveUse::Frame(node) => match graph.node(node) {
                     Some(Node::Sweep { outline, spine, .. }) => {
                         let path = doc.curves[&spine.source().expect("a block that names its curve")].tessellate(fieldform_field::DEFAULT_TOLERANCE_MM);

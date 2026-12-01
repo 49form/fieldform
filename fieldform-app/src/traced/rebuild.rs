@@ -556,6 +556,24 @@ impl TracedView {
                     .iter()
                     .find(|(curve, _)| curve == id)
                     .map(|(_, spine)| (spine.clone(), None)),
+                // Which points of that same walk are the curve's own corners, so a pipe read
+                // from the cubic through its joints keeps them -- see `CurveUse::Corners`.
+                // **Only for a walk the floor stopped short of the angle asked**: one that met
+                // it shows no joint, and its legs cost a pattern of pipes a fifth less than the
+                // cubic (`document_cost` on a pattern of twelve), so none are handed back and the
+                // spine is read from its legs as before.
+                fieldform_gpu::CurveUse::Corners(id) => scene
+                    .curves
+                    .iter()
+                    .find(|(curve, _)| curve == id)
+                    .and_then(|(_, spine)| {
+                        let curve = scene.document.curves.get(id)?;
+                        let asked = match quality {
+                            Quality::Draft => scene.spine_degrees.max(super::DRAFT_SPINE_DEGREES),
+                            Quality::Final => scene.spine_degrees,
+                        };
+                        Some((corner_marks_where_short(curve, spine, asked), None))
+                    }),
                 // A point an attractor is drawn toward, as the one-vertex spine it is. The
                 // nearest-place search answers a span of one with that vertex, so nothing in
                 // the shader has to know this is not a curve — see `CurveUse::Point`.
@@ -1009,4 +1027,28 @@ fn held_section_fineness(graph: &fieldform_scene::Graph, node: fieldform_scene::
         Some(fieldform_scene::Node::Sweep { section, .. }) if *section != fieldform_scene::Section::Square => 4.0,
         _ => 1.0,
     }
+}
+
+/// A spine's corner marks where its walk stopped short of `asked` degrees a joint, and none where
+/// it met them -- what the `CurveUse::Corners` binding is handed (backlog item 165).
+pub(super) fn corner_marks_where_short(
+    curve: &fieldform_scene::Curve,
+    spine: &[Point3<f64>],
+    asked: f64,
+) -> Vec<Point3<f64>> {
+    let marks = fieldform_field::corner_polyline(curve, spine);
+    if worst_smooth_turn_degrees(spine, &marks) > asked * 1.01 { marks } else { Vec::new() }
+}
+
+/// The most a walk turns at a joint that is not one of its curve's own corners, in degrees:
+/// how far short of the angle asked the floor on its tolerance stopped it, where it did.
+fn worst_smooth_turn_degrees(points: &[Point3<f64>], marks: &[Point3<f64>]) -> f64 {
+    (1..points.len().saturating_sub(1))
+        .filter(|i| marks.get(*i).is_some_and(|m| m.x < 0.5))
+        .filter_map(|i| {
+            let a = (points[i] - points[i - 1]).try_normalize(1e-12)?;
+            let b = (points[i + 1] - points[i]).try_normalize(1e-12)?;
+            Some(a.dot(&b).clamp(-1.0, 1.0).acos().to_degrees())
+        })
+        .fold(0.0, f64::max)
 }

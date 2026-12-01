@@ -101,6 +101,7 @@ fn main() {
                         unreachable!("this scene's draft rounds its corners")
                     }
                     fieldform_gpu::CurveUse::Frame(_) => unreachable!("this scene sweeps nothing"),
+                    fieldform_gpu::CurveUse::Corners(_) => unreachable!("this scene has no spine"),
                     fieldform_gpu::CurveUse::LoftSpine(_)
                     | fieldform_gpu::CurveUse::LoftSection(..)
                     | fieldform_gpu::CurveUse::LoftSlope(..) => {

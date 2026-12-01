@@ -174,7 +174,7 @@ pub use tessellate::{
     tessellate_within,
 };
 pub use sdf::{CageField, ClosestPoint, MeshError, MeshField};
-pub use spine::{Nearest, Spine};
+pub use spine::{Nearest, Spine, corner_polyline};
 pub use lofted::{derived_centerline_cubic, Lean, LoftError, LoftWallKind, Lofted};
 pub(crate) use lofted::{derived_centerline, Smooth};
 pub use swept::{Held, SectionLaw, SpineFrame, SweepError, Swept, Taper};

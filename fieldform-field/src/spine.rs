@@ -58,6 +58,17 @@ pub(crate) fn corner_marks(curve: &fieldform_scene::Curve, points: &[Point3<f64>
         .collect()
 }
 
+/// [`corner_marks`] as a polyline a shader can be handed beside the walk it marks: `(1, 0, 0)` at
+/// each of `points` that is one of `curve`'s own corners and the origin at every other, one a
+/// point. A pipe reads its walk from the cubic through the joints and keeps these as corners
+/// (backlog item 165), as a sweep keeps the marks `sweep_frame` sends.
+pub fn corner_polyline(curve: &fieldform_scene::Curve, points: &[Point3<f64>]) -> Vec<Point3<f64>> {
+    corner_marks(curve, points)
+        .into_iter()
+        .map(|corner| Point3::new(if corner { 1.0 } else { 0.0 }, 0.0, 0.0))
+        .collect()
+}
+
 /// The nearest point on a spine, and where along it that is.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Nearest {
@@ -286,6 +297,43 @@ fn point_segment_distance_squared(p: Point3<f64>, a: Point3<f64>, b: Point3<f64>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A walk's corner marks are the curve's own corners and no joint the walk cut** (backlog
+    /// item 165): every interior vertex of a polyline, and none of the joints of an arc's walk
+    /// however finely it is cut, one mark a point.
+    #[test]
+    fn corner_polyline_marks_a_polylines_vertices_and_no_joint_of_a_smooth_curve() {
+        let id = fieldform_scene::CurveId::new();
+        let bent = fieldform_scene::Curve::polyline(
+            id,
+            "bent",
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(10.0, 0.0, 0.0), Point3::new(10.0, 5.0, 0.0), Point3::new(20.0, 9.0, 0.0)],
+            false,
+        )
+        .unwrap();
+        let walk = bent.tessellate(0.01);
+        let marks = corner_polyline(&bent, &walk);
+        assert_eq!(marks.len(), walk.len());
+        let corners: Vec<Point3<f64>> = walk.iter().zip(&marks).filter(|(_, m)| m.x > 0.5).map(|(p, _)| *p).collect();
+        assert_eq!(corners, vec![Point3::new(10.0, 0.0, 0.0), Point3::new(10.0, 5.0, 0.0)]);
+
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let arc = fieldform_scene::Curve::new(
+            id,
+            "arc",
+            2,
+            vec![Point3::new(25.0, 0.0, 0.0), Point3::new(25.0, 25.0, 0.0), Point3::new(0.0, 25.0, 0.0)],
+            vec![1.0, w, 1.0],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            false,
+        )
+        .unwrap();
+        for degrees in [4.0, 0.25] {
+            let walk = arc.tessellate_to_angle(degrees, 1e-4);
+            assert!(walk.len() > 3, "the arc is cut into legs");
+            assert!(corner_polyline(&arc, &walk).iter().all(|m| m.x == 0.0), "at {degrees} degrees a joint");
+        }
+    }
 
     /// A straight spine along X, so every answer is checkable by hand.
     fn line() -> Spine {

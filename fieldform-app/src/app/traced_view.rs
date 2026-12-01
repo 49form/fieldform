@@ -154,6 +154,7 @@ impl App {
                     reads_mm: fieldform_gpu::Occlusion::reach(extent.norm() * 0.5),
                     profile_fineness: self.view.quality.profile_bake_fineness(),
                     profile_degrees: fineness.profile_degrees,
+                    spine_degrees: fineness.spine_degrees,
                     curves,
                     cage_bounds: cage_box(&cage),
                 },

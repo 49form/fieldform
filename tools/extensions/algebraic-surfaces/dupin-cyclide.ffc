@@ -7,6 +7,21 @@
 # tube's middle, `tube` its mean radius, `swell` how much it changes. The quartic is
 # normalised by its own gradient on the surface; measured rate 1.12, divisor 1.3.
 # Every typed input is held inside the range verified by a derived number.
+#
+# The quartic over its gradient reads too far off the thin side, so it is capped at the
+# thinnest tube -- and a reading capped at a millimetre or two is what the occlusion and
+# the soft shadow took for material close by everywhere: a thin cyclide drew black (backlog
+# item 171). So the cap is the most of four readings, each never more than the distance:
+#   - the capped quartic, which is the surface itself near it;
+#   - the distance to the annulus every tube centre lies in, less the fattest tube;
+#   - the same annulus with the tube's radius graded along it, `r = tube - swell * x / ring`
+#     at the centre, which reads the sides and the thin end where the first is loose;
+#   - the torus the cyclide is an inversion of, read there and brought back: inversion about
+#     `O` scales every length by `k^2 / (|p - O| |q - O|)`, so `|p - O| d_T(p') / max |q' - O|`
+#     is never more than the distance.
+# `fieldform-field/examples/cyclide_reach.rs` measures each against the exact distance: still a
+# bound everywhere, and a ring of 60 with a tube of 5 reads half the distance at worst where the
+# occlusion looks rather than a sixth, and four fifths of it beyond rather than under a hundredth.
 
 param name=ring value=22
 param name=tube value=9
@@ -15,11 +30,21 @@ number name=held_ring expr="clamp(ring, 12, 60)"
 number name=held_tube expr="clamp(tube, 5, min(18, 0.85 * held_ring))"
 number name=held_swell expr="clamp(swell, 0, min(8, 0.85 * held_tube))"
 number name=b_sq expr="held_ring*held_ring - held_swell*held_swell"
+number name=b_axis expr="sqrt(b_sq)"
 number name=shift expr="held_ring * held_swell / held_tube"
 number name=gap expr="(held_tube*held_tube - held_swell*held_swell) * (held_ring*held_ring - held_tube*held_tube) / (held_tube*held_tube)"
 number name=reach expr="min(held_tube - held_swell, held_ring - held_tube)"
+number name=fat expr="held_tube + held_swell"
+number name=root expr="sqrt(held_tube*held_tube - held_swell*held_swell)"
+number name=inv_o expr="held_swell * (held_tube*held_tube + b_sq) / (held_ring * held_tube + b_axis * root)"
+number name=inv_k2 expr="2 * b_axis * (held_ring * b_axis - held_tube * root) / (held_ring * held_tube + b_axis * root)"
+number name=inv_near expr="(held_ring - inv_o) / (held_tube - held_swell)"
+number name=inv_back expr="(held_ring + inv_o) / (held_tube + held_swell)"
+number name=inv_m expr="(inv_near - inv_back) / 2"
+number name=inv_big expr="(inv_near + inv_back) / 2"
+number name=inv_far expr="abs(inv_m) + inv_big + 1"
 number name=span_x expr="2 * (held_ring + held_swell + held_tube) * 1.05 + 4"
 number name=span_y expr="2 * (held_ring + held_tube) * 1.05 + 4"
 number name=span_z expr="2 * (held_swell + held_tube) * 1.05 + 4"
-expression text="((x*x + y*y + z*z + b_sq - held_tube*held_tube)^2 - 4 * (held_ring * x - held_swell * held_tube)^2 - 4 * b_sq * y*y) / sqrt((4 * held_tube * ((x - shift)^2 + y*y + z*z + gap))^2 + (((x*x + y*y + z*z + b_sq - held_tube*held_tube)^2 - 4 * (held_ring * x - held_swell * held_tube)^2 - 4 * b_sq * y*y) / reach)^2)" size=span_x,span_y,span_z divisor=1.3 claim=bound 'Cyclide'
+expression text="max(((x*x + y*y + z*z + b_sq - held_tube*held_tube)^2 - 4 * (held_ring * x - held_swell * held_tube)^2 - 4 * b_sq * y*y) / sqrt((4 * held_tube * ((x - shift)^2 + y*y + z*z + gap))^2 + (((x*x + y*y + z*z + b_sq - held_tube*held_tube)^2 - 4 * (held_ring * x - held_swell * held_tube)^2 - 4 * b_sq * y*y) / reach)^2), sqrt(max(b_axis - sqrt(x*x + y*y), sqrt(x*x + y*y) - held_ring, 0)^2 + z*z) - fat, (1 - held_swell / held_ring) * sqrt(max(b_axis - sqrt(x*x + y*y), sqrt(x*x + y*y) - held_ring, 0)^2 + z*z) + held_swell / held_ring * x - held_tube, sqrt(((x - inv_o)^2 + y*y + z*z)) * (sqrt((sqrt((inv_k2 * (x - inv_o) / ((x - inv_o)^2 + y*y + z*z) - inv_m)^2 + (inv_k2 * y / ((x - inv_o)^2 + y*y + z*z))^2) - inv_big)^2 + (inv_k2 * z / ((x - inv_o)^2 + y*y + z*z))^2) - 1) / inv_far)" size=span_x,span_y,span_z divisor=1.3 claim=bound 'Cyclide'
 saveextension name="Dupin cyclide" group="Algebraic surfaces" -replace
