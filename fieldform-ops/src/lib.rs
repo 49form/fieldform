@@ -40,7 +40,7 @@ pub use command::{Command, CommandStack, OpError, StackMark, DEFAULT_BYTE_LIMIT}
 pub use fieldform_scene::Document;
 pub use keymap::{Keymap, Modifiers, Shortcut};
 pub use ops::{
-    Batch, Named, OwnershipSnapshot, RenameParameter, SetControlPoints, SetControlWeights, SetCurve, SetCombs, SetLighting, SetReads, SetNotebook, SetImages, SetLocked, SetSections,
+    Batch, Named, OwnershipSnapshot, SetArrangement, RenameParameter, SetControlPoints, SetControlWeights, SetCurve, SetCombs, SetLighting, SetReads, SetNotebook, SetImages, SetLocked, SetSections,
     SetName, SetOutputs, SetOwnership, SetParameter, SetParameterValue, SetPartGraph, SetPartMaterial, SetRelation, SetShown,
     SetSketch, SetSource, SetSurface, SetSurfaceAxis, SetSurfacePoint, SetSurfacePositions, SetVertexPositions, SetVisible,
 };

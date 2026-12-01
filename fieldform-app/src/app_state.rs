@@ -435,12 +435,13 @@ pub(crate) struct NotebookState {
 
 /// The Expression blocks' running state, none of it saved.
 pub(crate) struct WrittenState {
-    /// What verify measured for each Expression block, the text being typed into one, where
-    /// its last parse stopped, and a notice about a paste (`app::written_panel`). None saved.
+    /// What verify measured for each Expression block, the text being typed into one, a notice
+    /// about a paste, and the blocks whose formula is open in a window of its own
+    /// (`app::written_panel`, backlog item 170). None saved.
     pub(crate) verdicts: std::collections::HashMap<NodeId, app::written_panel::WrittenVerdict>,
-    pub(crate) drafts: std::collections::HashMap<NodeId, String>,
-    pub(crate) errors: std::collections::HashMap<NodeId, (usize, String)>,
+    pub(crate) drafts: std::collections::HashMap<NodeId, app::written_panel::FormulaDraft>,
     pub(crate) notices: std::collections::HashMap<NodeId, String>,
+    pub(crate) windows: std::collections::BTreeSet<NodeId>,
 }
 
 /// What the next block of each kind starts with: the last value chosen for one, remembered instead of asked for.

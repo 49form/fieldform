@@ -4,7 +4,7 @@
 //! (backlog item 40, the expression field spec §3.2, §5.1, §9, §10).
 
 use crate::*;
-use fieldform_scene::{Frame, Function, Node, Written, WrittenClaim};
+use fieldform_scene::{Frame, Function, Node, ParamId, Written, WrittenClaim};
 
 /// What verify measured for a block, and when.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +27,40 @@ pub(crate) const WRITTEN_HELP: &str = "Expressions here are v1. Angles are in de
 and no p — write coordinates as x, y, z. There are no conditionals; use min, max, clamp and \
 sign. SDF code copied from published sources will not work as written — and the parts that do \
 parse may draw the wrong shape rather than failing. Rewrite it rather than pasting it.";
+
+/// The width Tidy lays a formula out to, in characters.
+const TIDY_WIDTH: usize = 60;
+
+/// The text being typed into an Expression block's editor, and the block's accepted text it was
+/// started from -- so a draft nobody has typed into follows the block when its text changes
+/// from elsewhere (an undo, a console line, a rename), and one somebody has typed into is kept.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FormulaDraft {
+    pub(crate) text: String,
+    pub(crate) base: String,
+}
+
+impl FormulaDraft {
+    pub(crate) fn of(accepted: &str) -> Self {
+        Self { text: accepted.to_string(), base: accepted.to_string() }
+    }
+
+    /// Takes the block's text `accepted` when it has changed under a draft nobody has typed into.
+    pub(crate) fn follow(&mut self, accepted: &str) {
+        if self.base != accepted {
+            if !self.edited() {
+                self.text = accepted.to_string();
+            }
+            self.base = accepted.to_string();
+        }
+    }
+
+    /// Whether the draft says something other than the block's text. Space at either end is not
+    /// something: the block keeps its text trimmed.
+    pub(crate) fn edited(&self) -> bool {
+        self.text.trim() != self.base.trim()
+    }
+}
 
 /// The text an Expression block starts with: a sphere, written in the distance idiom.
 pub(crate) fn default_text(radius: f64) -> String {
@@ -121,54 +155,43 @@ impl App {
         });
         ui.separator();
 
-        // The text: typed into a draft, committed on Enter, the document unchanged until the
-        // text is accepted (§9). The draft is the application's; the node holds the last
-        // accepted text.
-        let draft = self.written.drafts.entry(id).or_insert_with(|| text.source().to_string());
-        let mut commit = false;
+        // The text: typed into a draft over as many lines as it takes, applied by Ctrl+Enter or
+        // Apply, the document unchanged until the text is accepted (§9, backlog item 170). The
+        // draft is the application's; the node holds the last accepted text.
+        let window_open = self.written.windows.contains(&id);
+        let mut toggle_window = false;
+        let mut tidy = false;
         ui.horizontal(|ui| {
             row_label(ui, "Text:");
-            let response = ui.add(egui::TextEdit::singleline(draft).desired_width(f32::INFINITY).hint_text("sqrt(x*x + y*y + z*z) - radius"));
-            if response.has_focus()
-                && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(t) if looks_like_radians(t))))
-            {
-                self.written.notices.insert(
-                    id,
-                    "That paste carries a number near π: angles here are in degrees, so a radian formula draws the wrong shape.".to_string(),
-                );
-            }
-            if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                commit = true;
-            }
-        });
-        if let Some(notice) = self.written.notices.get(&id).cloned() {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(notice).small().color(ui.visuals().warn_fg_color));
-                if ui.small_button("Dismiss").clicked() {
-                    self.written.notices.remove(&id);
-                }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                toggle_window = ui
+                    .selectable_label(window_open, "\u{2922} Window")
+                    .on_hover_text("Opens the formula in a window of its own, larger and unwrapped, beside the viewport.")
+                    .clicked();
+                tidy = ui
+                    .small_button("Tidy")
+                    .on_hover_text("Lays the formula out over lines at its loosest operators, one argument a line in a long call. Changes nothing it means; Apply to keep it.")
+                    .clicked();
             });
-        }
-        if let Some(error) = self.written.errors.get(&id).cloned() {
-            // The caret where the parser stopped, under the text as the Number block shows it.
-            let caret = format!("{}^", " ".repeat(error.0));
-            ui.label(egui::RichText::new(caret).monospace().small().color(ui.visuals().error_fg_color));
-            ui.label(egui::RichText::new(&error.1).small().color(ui.visuals().error_fg_color));
-        }
-        let draft_now = self.written.drafts.get(&id).cloned().unwrap_or_default();
-        let mut new_text = text.clone();
-        if commit && draft_now != text.source() {
-            match Written::parse(&draft_now, &|name| self.doc.parameter_named(name)) {
-                Ok(parsed) => {
-                    self.written.errors.remove(&id);
-                    self.written.verdicts.remove(&id);
-                    new_text = parsed;
-                }
-                Err(e) => {
-                    self.written.errors.insert(id, (e.offset, e.message.clone()));
-                }
+        });
+        if toggle_window {
+            if window_open {
+                self.written.windows.remove(&id);
+            } else {
+                self.written.windows.insert(id);
             }
         }
+        if tidy {
+            self.tidy_formula(id, text.source());
+        }
+        let edited = self.formula_editor_for(ui, id, &text, "panel", true);
+        let new_text = match edited {
+            Some(parsed) => {
+                self.written.verdicts.remove(&id);
+                parsed
+            }
+            None => text.clone(),
+        };
 
         ui.separator();
         let new_frame = self.frame_controls(ui, id, "Axis:", frame, None);
@@ -240,6 +263,179 @@ impl App {
             ui.label(
                 egui::RichText::new(format!("A divisor of {k:.3} would keep the contract (now {now:.3}).")).small().color(ui.visuals().warn_fg_color),
             );
+        }
+    }
+
+    /// The formula's editor and, under it, what a person needs to know about the draft in it --
+    /// [`Self::formula_text`] then [`Self::formula_status`]. `Some` with the parsed text when it
+    /// was applied this frame.
+    fn formula_editor_for(&mut self, ui: &mut egui::Ui, id: NodeId, text: &Written, place: &'static str, wrap: bool) -> Option<Written> {
+        let apply = self.formula_text(ui, id, text, place, wrap, 0.0);
+        self.formula_status(ui, id, apply)
+    }
+
+    /// The editor for block `id`'s draft, `place` telling the panel's from the window's. A draft
+    /// is made from the block's text the first time, and follows it while nobody has typed into
+    /// it. Whether Ctrl+Enter was pressed in it.
+    fn formula_text(&mut self, ui: &mut egui::Ui, id: NodeId, text: &Written, place: &'static str, wrap: bool, min_height: f32) -> bool {
+        let accepted = text.source();
+        let draft = self.written.drafts.entry(id).or_insert_with(|| FormulaDraft::of(accepted));
+        draft.follow(accepted);
+        let lines = draft.text.split('\n').count();
+        let rows = if wrap { lines.clamp(2, 12) } else { lines.clamp(12, 40) };
+        let doc = &self.doc;
+        let names = |name: &str| doc.parameter_named(name);
+        let output = formula_editor::formula_editor(ui, egui::Id::new(("formula", id.raw(), place)), &mut draft.text, &names, wrap, rows, min_height);
+        if output.response.has_focus()
+            && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(t) if looks_like_radians(t))))
+        {
+            self.written.notices.insert(
+                id,
+                "That paste carries a number near π: angles here are in degrees, so a radian formula draws the wrong shape.".to_string(),
+            );
+        }
+        output.apply
+    }
+
+    /// Under the editor: the paste notice, where the draft's parse stops (line and column, as a
+    /// person counts them), and for a draft that says something other than the block's text,
+    /// that it is not applied, with Apply and Revert. `Some` with the parsed text when it was
+    /// applied this frame, by Apply or by `apply` (Ctrl+Enter); a draft that does not parse is
+    /// never applied.
+    fn formula_status(&mut self, ui: &mut egui::Ui, id: NodeId, mut apply: bool) -> Option<Written> {
+        if let Some(notice) = self.written.notices.get(&id).cloned() {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(notice).small().color(ui.visuals().warn_fg_color));
+                if ui.small_button("Dismiss").clicked() {
+                    self.written.notices.remove(&id);
+                }
+            });
+        }
+        let doc = &self.doc;
+        let names = |name: &str| doc.parameter_named(name);
+        let draft = self.written.drafts.get_mut(&id)?;
+        let error = formula_editor::parse_error(&draft.text, &names);
+        if let Some((from, _, message)) = &error {
+            let (line, column) = formula_editor::line_and_column(&draft.text, *from);
+            ui.label(egui::RichText::new(format!("line {line}, column {column}: {message}")).small().color(ui.visuals().error_fg_color));
+        }
+        let mut revert = false;
+        if draft.edited() {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Not applied").small().color(ui.visuals().warn_fg_color));
+                apply |= ui
+                    .add_enabled(error.is_none(), egui::Button::new("Apply").small())
+                    .on_hover_text("Makes this the block's formula: Ctrl+Enter in the text does the same.")
+                    .on_disabled_hover_text("The formula has a mistake in it: the line above says where.")
+                    .clicked();
+                revert = ui.small_button("Revert").on_hover_text("Puts back the block's formula as it is.").clicked();
+            });
+            ui.label(egui::RichText::new("Enter starts a line; Ctrl+Enter applies.").small().weak());
+        } else {
+            apply = false;
+        }
+        if revert {
+            draft.text = draft.base.clone();
+            return None;
+        }
+        if !apply || error.is_some() {
+            return None;
+        }
+        let parsed = Written::parse(&draft.text, &names).ok()?;
+        draft.text = parsed.source().to_string();
+        draft.base = draft.text.clone();
+        Some(parsed)
+    }
+
+    /// Tidy: the draft laid out over lines by `Written::tidied`, not yet applied. A draft that
+    /// does not parse cannot be laid out, and the console says why.
+    fn tidy_formula(&mut self, id: NodeId, accepted: &str) {
+        let draft = self.written.drafts.entry(id).or_insert_with(|| FormulaDraft::of(accepted));
+        let doc = &self.doc;
+        let refused = match Written::parse(&draft.text, &|n| doc.parameter_named(n)) {
+            Ok(parsed) => {
+                let name = |p: ParamId| doc.parameters.values().find(|q| q.id == p).map(|q| q.name.clone()).unwrap_or_default();
+                if let Some(laid) = parsed.tidied(&name, TIDY_WIDTH) {
+                    draft.text = laid;
+                }
+                None
+            }
+            Err(e) => Some(e),
+        };
+        if let Some(e) = refused {
+            self.warn(format!("Tidy lays out a formula that parses, and this one stops: {e}"));
+        }
+    }
+
+    /// The formulas opened in windows of their own (backlog item 170): each larger than the
+    /// panel's and unwrapped, scrolled both ways, with Tidy, Apply and Revert, editing the same
+    /// draft the panel edits. Drawn every frame, whether or not the block's panel is, and closed
+    /// with its block.
+    pub(crate) fn formula_windows(&mut self, ctx: &egui::Context) {
+        let open: Vec<NodeId> = self.written.windows.iter().copied().collect();
+        for id in open {
+            let Some(Node::Expression { text, frame, size, divisor, claim }) = self.part_graph().node(id).cloned() else {
+                self.written.windows.remove(&id);
+                continue;
+            };
+            let title = format!("{} \u{2014} formula", self.body_label(id));
+            let mut keep = true;
+            let mut applied = None;
+            let mut tidy = false;
+            // Opened beside the viewport, not over the panel it was opened from.
+            let at = self.viewport_rect.map_or(egui::pos2(380.0, 80.0), |r| r.left_top() + egui::vec2(16.0, 16.0));
+            egui::Window::new(title)
+                .id(egui::Id::new(("formula window", id.raw())))
+                .open(&mut keep)
+                .default_pos(at)
+                .default_size([560.0, 360.0])
+                .resizable(true)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        tidy = ui.small_button("Tidy").on_hover_text("Lays the formula out over lines. Apply to keep it.").clicked();
+                        ui.label(egui::RichText::new("x, y, z in the block's frame; angles in degrees").small().weak());
+                    });
+                    // The editor fills the window above its status lines, scrolled both ways.
+                    let status_room = ui.spacing().interact_size.y * 3.0;
+                    let room = (ui.available_height() - status_room).max(80.0);
+                    let mut pressed = false;
+                    egui::ScrollArea::both()
+                        .auto_shrink([false, false])
+                        .max_height(room)
+                        .show(ui, |ui| pressed = self.formula_text(ui, id, &text, "window", false, room - 4.0));
+                    applied = self.formula_status(ui, id, pressed);
+                });
+            if tidy {
+                self.tidy_formula(id, text.source());
+            }
+            if let Some(parsed) = applied {
+                self.written.verdicts.remove(&id);
+                self.replace_node(id, Node::Expression { text: parsed, frame, size, divisor, claim });
+            }
+            if !keep {
+                self.written.windows.remove(&id);
+            }
+        }
+    }
+
+    /// `verify target=<block>`: Verify for an Expression block, from the console (backlog item 40).
+    /// The panel's button and this line run the same measurement and say the same thing.
+    pub(crate) fn verify_written_from_console(&mut self, args: &Args) {
+        let lookup = |t: &str| self.lookup(t);
+        let target = match console_keys::operand_named("verify", "target", args, &lookup) {
+            Ok(target) => target.and_then(|o| o.source()),
+            Err(why) => {
+                self.warn(why);
+                return;
+            }
+        };
+        match target {
+            Some(id) if matches!(self.part_graph().node(id), Some(Node::Expression { .. })) => self.verify_written(id),
+            Some(id) => self.warn(format!(
+                "`verify target=` names an Expression block, and {} is not one -- bare `verify` checks the part",
+                self.body_label(id)
+            )),
+            None => self.warn("`verify target=` names the Expression block to sample"),
         }
     }
 

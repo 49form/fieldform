@@ -589,6 +589,12 @@ fn resolve_place_at(
             .get(curve)
             .map(|c| c.ends().0)
             .ok_or(CompileError::MissingCurve(*curve)),
+        // **Partway along a curve, by arc length**: the one reading, [`on_curve`], so the place
+        // and the facing a plane on a curve takes agree about where on it that is.
+        fieldform_scene::Place::OnCurve { curve, at } => {
+            let c = document.curves.get(curve).ok_or(CompileError::MissingCurve(*curve))?;
+            Ok(on_curve(c, resolve(at).unwrap_or(0.0)).0)
+        }
     }
 }
 
@@ -665,6 +671,9 @@ fn turn_rotation_at(
         }
         fieldform_scene::Turn::Tangent { curve } => {
             aim(fieldform_scene::Frame::Tangent { curve: *curve })
+        }
+        fieldform_scene::Turn::OnCurve { curve, at } => {
+            aim(fieldform_scene::Frame::OnCurve { curve: *curve, at: *at })
         }
         // Nothing: the rotation this block was turned by is in the placement above it, and the
         // references are all that is left. Reading it again is the double turn this variant
@@ -856,6 +865,16 @@ fn resolve_frame_at(
             let ahead = c.evaluate((lo + step).min(hi));
             Ok((at.coords, rotation_from_z(ahead - at)))
         }
+        // **Partway along a curve, square across it, with the roll carried from the start** --
+        // [`on_curve`], which the place reads too.
+        fieldform_scene::Frame::OnCurve { curve, at } => {
+            let c = document
+                .curves
+                .get(curve)
+                .ok_or(CompileError::MissingCurve(*curve))?;
+            let (point, rotation) = on_curve(c, resolve(at).unwrap_or(0.0));
+            Ok((point.coords, rotation))
+        }
         fieldform_scene::Frame::Between { from, to } => {
             let at = |node: &NodeId| {
                 resolve_place_at(
@@ -1032,6 +1051,69 @@ fn mirror_bound_across_plane(
         most = most.max(s);
     }
     Some((least, most))
+}
+
+/// Where `curve` is a fraction `at` of the way along **by arc length**, and the frame there:
+/// `+Z` the way the curve runs, and `+X` carried from the start by the rotation-minimising frame
+/// (backlog item 85, the plane placement spec §2–§3).
+///
+/// **Arc length, not the curve's parameter**, because a Bézier is not parameterised at constant
+/// speed: 0.5 in its parameter lands wherever the control points crowd, and nobody typing 0.5
+/// means that. It is measured on **the same spine** a ramp's "how far along" reads
+/// (`Spine::of_curve` at [`crate::DEFAULT_TOLERANCE_MM`]), so a plane at 0.3 and a ramp changing
+/// at 0.3 agree.
+///
+/// **The roll is carried, not recomputed.** The shortest turn from `+Z` at each point swings by
+/// up to half a turn as the curve passes through `-Z`, and Frenet flips at every inflection; the
+/// rotation-minimising frame does neither, so planes spaced along one curve are square to each
+/// other and a loft between them twists only where the curve does. It is seeded at the start
+/// with the roll [`fieldform_scene::Turn::Tangent`] gives there, so a plane at 0 agrees with one
+/// standing at the curve's start to within the flattening tolerance. A closed curve does not
+/// close in roll: carried once round, the frame comes back turned by the curve's holonomy, which
+/// is accepted for now and said in the panel.
+///
+/// An open curve holds `at` to 0..1; a closed one wraps, so 1.25 is 0.25. A curve with no length
+/// is its one point, facing `+Z`, the fallback a zero axis already gets.
+pub fn on_curve(curve: &fieldform_scene::Curve, at: f64) -> (Point3<f64>, Rotation3<f64>) {
+    let spine = crate::spine::Spine::of_curve(curve, crate::DEFAULT_TOLERANCE_MM);
+    let at = if !at.is_finite() {
+        0.0
+    } else if curve.is_closed() {
+        at.rem_euclid(1.0)
+    } else {
+        at.clamp(0.0, 1.0)
+    };
+    let points = spine.points();
+    let Some(&first) = points.first() else {
+        return (Point3::origin(), Rotation3::identity());
+    };
+    let length = spine.length();
+    if points.len() < 2 || length <= 0.0 {
+        return (first, rotation_from_z(Vector3::z()));
+    }
+    let arc = at * length;
+    let (i, f) = spine.segment_at(arc);
+    let point = points[i] + (points[(i + 1).min(points.len() - 1)] - points[i]) * f;
+    // Seeded with the roll `Frame::Tangent` gives at the start -- the same one-sided difference,
+    // so a plane at 0 rolls as a plane standing at the curve's start does, and only the facing
+    // differs, by the flattening's chord against the curve's own tangent.
+    let (lo, hi) = curve.domain();
+    let start = curve.evaluate(lo);
+    let seed = rotation_from_z(curve.evaluate((lo + (hi - lo) * 1e-4).min(hi)) - start) * Vector3::x();
+    let Some(frame) = crate::swept::SpineFrame::along(&spine, seed) else {
+        return (point, rotation_from_z(points[(i + 1).min(points.len() - 1)] - points[i]));
+    };
+    let (t, n) = frame.at(&spine, arc);
+    // X the carried normal, Z the tangent, Y = Z × X: right-handed, since n × (t × n) = t.
+    let rotation = Rotation3::from_matrix_unchecked(nalgebra::Matrix3::from_columns(&[n, t.cross(&n), t]));
+    (point, rotation)
+}
+
+/// How far along `curve` the point on it nearest `p` is, 0 to 1 by arc length: the inverse of
+/// [`on_curve`], read off the same spine, so a plane moved onto a curve starts where it stood
+/// and a drag along the curve lands where the pointer is.
+pub fn fraction_along(curve: &fieldform_scene::Curve, p: Point3<f64>) -> f64 {
+    crate::spine::Spine::of_curve(curve, crate::DEFAULT_TOLERANCE_MM).nearest(p).map_or(0.0, |n| n.t)
 }
 
 /// The rotation that carries `+Z` onto `axis`, by the shortest turn.

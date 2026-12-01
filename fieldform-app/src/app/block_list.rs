@@ -547,11 +547,10 @@ impl App {
     /// **Only this part's bodies are touched.** `arrangement` is keyed by node across the whole
     /// document, so replacing the map wholesale would forget how every other part was arranged.
     ///
-    /// Not on the undo stack, which is a gap rather than a decision. `rename_curve` and
-    /// `set_body_name` shared it until both went onto the stack through `fieldform_ops::SetName`,
-    /// so a reorder is what is left of it, and backlog item 60 lists it as left to do. A reorder
-    /// changes no geometry, which is why it was always the cheapest of the three to leave.
-    fn arrange_block(&mut self, dragged: NodeId, onto: NodeId) {
+    /// **On the undo stack** (backlog item 60), through `fieldform_ops::SetArrangement`, as a
+    /// rename is through `SetName`: a reorder changes no geometry, but a drag a person did not mean
+    /// is one Ctrl+Z away like any other.
+    pub(crate) fn arrange_block(&mut self, dragged: NodeId, onto: NodeId) {
         if dragged == onto {
             return;
         }
@@ -580,7 +579,7 @@ impl App {
     /// is not a position a person would expect to be refused. The empty space under the rows is
     /// where it lands — the same rectangle that already deselects on a click, now answering a drop
     /// as well.
-    fn arrange_block_last(&mut self, dragged: NodeId) {
+    pub(crate) fn arrange_block_last(&mut self, dragged: NodeId) {
         let mut rows = self.doc.listed_bodies(self.part_graph());
         let Some(from) = rows.iter().position(|id| *id == dragged) else { return };
         if from + 1 == rows.len() {
@@ -591,10 +590,17 @@ impl App {
         self.write_arrangement(&rows);
     }
 
-    /// Writes a rank per row, for this part's bodies only.
+    /// Writes a rank per row, for this part's bodies only, as one step on the history.
     fn write_arrangement(&mut self, rows: &[NodeId]) {
-        for (i, id) in rows.iter().enumerate() {
-            self.doc.arrangement.insert(*id, i as u32);
+        let ranks = rows.iter().enumerate().map(|(i, id)| (*id, Some(i as u32))).collect();
+        self.arrange(ranks);
+    }
+
+    /// Runs one reorder on the history: what a drag and "back to the order they were made" share.
+    fn arrange(&mut self, ranks: Vec<(NodeId, Option<u32>)>) {
+        if let Err(e) = self.stack.execute(&mut self.doc, Box::new(fieldform_ops::SetArrangement::new(ranks))) {
+            self.warn(e.to_string());
+            return;
         }
         self.mark_changed();
     }
@@ -606,13 +612,15 @@ impl App {
     /// document that reads as arranged when nobody has arranged it, and would pin blocks against a
     /// later creation instead of letting it go to the bottom.
     pub(crate) fn clear_arrangement(&mut self) {
-        let mine: Vec<NodeId> = self.part_graph().nodes().map(|(id, _)| id).collect();
-        let before = self.doc.arrangement.len();
-        for id in mine {
-            self.doc.arrangement.remove(&id);
-        }
-        if self.doc.arrangement.len() != before {
-            self.mark_changed();
+        let placed: Vec<(NodeId, Option<u32>)> = self
+            .part_graph()
+            .nodes()
+            .map(|(id, _)| id)
+            .filter(|id| self.doc.arrangement.contains_key(id))
+            .map(|id| (id, None))
+            .collect();
+        if !placed.is_empty() {
+            self.arrange(placed);
         }
     }
 

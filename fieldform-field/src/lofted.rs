@@ -246,8 +246,88 @@ pub struct Lean {
     pub normal: Vector3<f64>,
     /// How far a plane slides, along itself, for each millimetre it stands along `normal` from
     /// `origin`: the path's direction over its part along the normal, less the normal. Square
-    /// to `normal`, and as long as the tangent of the lean.
+    /// to `normal`, and as long as the tangent of the lean. Nought for a turned lean.
     pub slide: Vector3<f64>,
+    /// Where the two sections' planes are not parallel, how the planes between them turn from
+    /// the first's to the last's ([`Turn`]); `None` for sections in parallel planes, which the
+    /// slide above holds. `origin` is then the first section's middle and `normal` its plane's.
+    pub turn: Option<Turn>,
+}
+
+/// How a two-section loft's in-between planes turn, where the sections' planes are not parallel:
+/// a straight path from one section's middle to the other's, and at each place along it a plane
+/// through it turned about one axis from the first section's plane to the last's in even steps,
+/// each in-between section held in its own such plane.
+///
+/// **The parallel lean with its planes turning.** A point is read in the plane through it of
+/// that family -- found by Newton's method on `n(s)·(p − c(s)) = 0`, whose rate in `s` is the
+/// rate the planes advance at, `D` -- and carried to the upright loft by where it is in that
+/// plane and how far along: `s` becomes a height, the plane's own two axes the upright section's.
+/// With no turn that is the slide, exactly. Its Jacobian, in the plane's own axes, is the
+/// identity across the plane and one column along its normal, `(−axis·run, −m·run, height)/D`,
+/// so it stretches nothing by more than the larger root of a quadratic in those
+/// ([`Lean::stretch`]), taken where `D` is least over the region read.
+///
+/// **Only where the planes do not cross.** Planes turning about an axis meet on a line `D = 0`,
+/// at a distance from the path of how far they advance over how fast they turn, across the turn
+/// on the side it turns toward. So the region read is all of space but for that side and beyond
+/// either end: three planes that hold the solid with room -- one along the run, leaning as it
+/// leans ([`Turn::wide`]), and one past each section ([`Turn::back`], [`Turn::front`]) -- and
+/// the stretch is worked out where the planes advance least for a point of the region in its own
+/// plane ([`Turn::least`]), or there is no turned hold and the loft is read square to a curved
+/// path as before. A point past the region is read at the nearest point of it ([`Lean::held`])
+/// as `sqrt(g² + f(q)²)`, `g` the gap: the solid lies in the region, which is convex, so every
+/// way from the point to the solid passes the gap and then `f(q)` at least. It never dips, and
+/// changes no faster than a distance.
+///
+/// Two bounds came first, measured on the owner's wing (`document_cost`, `FIELDFORM_HITS`). A box
+/// on all six sides, read past as `max(g, f(q) − g)`, which falls before it rises: the fuselage
+/// blended to the wing crossed its faces and shaded a ring 14.5 degrees off at the 90th
+/// percentile. And a bound across the turn fixed at the first section, which the wing's sweep of
+/// 283 mm over 326 of span left 414 mm out where the wing reaches 171: its stretch was 3.47,
+/// where the slide's on the same wing untouched is 1.64.
+///
+/// The owner, 2026-11-29, of the same wing with its tip section turned about the vertical: "we
+/// need to be able to loft between" them. Read square to the curved path the two sections set,
+/// a 250 mm chord over 330 mm of span folded through itself and was refused.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Turn {
+    /// The line the planes turn about, a unit vector lying in both sections' planes.
+    pub axis: Vector3<f64>,
+    /// How far the last section's plane is turned from the first's about `axis`, in radians,
+    /// the way that takes the first's normal to the last's.
+    pub angle: f64,
+    /// From the first section's middle to the last's.
+    pub run: Vector3<f64>,
+    /// How long the upright loft is: the mean of how far the run advances along each end's
+    /// normal.
+    pub height: f64,
+    /// The least the planes advance per unit along the run where a point of the region read is
+    /// found, in its own plane: what the stretch is worked out at.
+    pub least: f64,
+    /// How far the region reaches across the turn, toward the side the planes cross on, from
+    /// the straight path: `w − sweep·h` at most, `w` a point's place along `axis × normal` from
+    /// the first section's middle, `h` along its normal, and `sweep` how far the run goes across
+    /// for each millimetre along. The solid's furthest, grown.
+    pub wide: f64,
+    /// How far behind the first section's plane the region reaches, along its normal from its
+    /// middle: the solid's least, grown, and so below nought.
+    pub back: f64,
+    /// How far past the last section the region reaches, along the first's normal: the solid's
+    /// most, grown.
+    pub front: f64,
+}
+
+/// Where a point stands among a turned lean's planes: how far along the run, that plane's normal
+/// and its other axis square to the turn's, the point from the plane's place on the path, and
+/// how fast the planes advance there.
+#[derive(Clone, Copy, Debug)]
+struct TurnedAt {
+    s: f64,
+    normal: Vector3<f64>,
+    across: Vector3<f64>,
+    from: Vector3<f64>,
+    advance: f64,
 }
 
 /// The sine of the angle under which two sections' planes count as parallel and a path as
@@ -294,24 +374,248 @@ impl Lean {
         }
         let normal = if rise < 0.0 { -normal } else { normal };
         let slide = along / rise.abs() - normal;
-        (slide.norm() > PARALLEL).then_some(Lean { origin: first, normal, slide })
+        (slide.norm() > PARALLEL).then_some(Lean { origin: first, normal, slide, turn: None })
     }
 
-    /// `p` slid back to where it stands in the upright loft.
+    /// The turned lean of two sections whose planes are not parallel ([`Turn`]), or `None`:
+    /// not two sections, planes parallel (the slide holds those), a run lying in either plane,
+    /// or planes that cross too near the loft for their turning to be read.
+    pub fn turned(sections: &[Vec<Point3<f64>>]) -> Option<Self> {
+        let [first, last] = sections else { return None };
+        let (first, last) = (without_seam(first), without_seam(last));
+        let (_, n0) = crate::plane_of(first)?;
+        let (_, n1) = crate::plane_of(last)?;
+        let (c0, c1) = (centroid_of(first), centroid_of(last));
+        let run = c1 - c0;
+        let length = run.norm();
+        if length <= 1e-9 {
+            return None;
+        }
+        let n0 = if n0.dot(&run) < 0.0 { -n0 } else { n0 };
+        let n1 = if n1.dot(&run) < 0.0 { -n1 } else { n1 };
+        if n0.dot(&run) < PARALLEL * length || n1.dot(&run) < PARALLEL * length {
+            return None;
+        }
+        let cross = n0.cross(&n1);
+        if cross.norm() <= PARALLEL {
+            return None;
+        }
+        let axis = cross.normalize();
+        let angle = cross.norm().atan2(n0.dot(&n1));
+        // A plane turned a right angle or more has its across axis facing back along the run,
+        // and the region's bound below is worked out for less.
+        if angle >= 0.45 * std::f64::consts::PI {
+            return None;
+        }
+        // The region the solid lies in, grown by a quarter of the furthest any point is from its
+        // section's middle and by how far a point carried round the turn can stand off the
+        // straight between its ends.
+        let reach = first
+            .iter()
+            .map(|p| (p - c0).norm())
+            .chain(last.iter().map(|p| (p - c1).norm()))
+            .fold(0.0f64, f64::max);
+        let grow = 0.25 * reach + reach * (1.0 - (0.5 * angle).cos()) + 1e-3;
+        let across0 = axis.cross(&n0);
+        let sweep = across0.dot(&run) / n0.dot(&run);
+        let (mut wide, mut back, mut front) = (f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+        for p in first.iter().chain(last.iter()) {
+            let (w, h) = (across0.dot(&(p - c0)), n0.dot(&(p - c0)));
+            wide = wide.max(w - sweep * h);
+            back = back.min(h);
+            front = front.max(h);
+        }
+        let turned = Lean {
+            origin: c0,
+            normal: n0,
+            slide: Vector3::zeros(),
+            turn: Some(Turn {
+                axis,
+                angle,
+                run,
+                height: 0.5 * (n0.dot(&run) + n1.dot(&run)),
+                least: 0.0,
+                wide: wide + grow * (1.0 + sweep * sweep).sqrt(),
+                back: back - grow,
+                front: front + grow,
+            }),
+        };
+        // Room to spare: planes that cross within a fifth of the run's own advance of the region
+        // would stretch the reading past use.
+        turned.settled(0.0, 0.2 * n0.dot(&run).min(n1.dot(&run)))
+    }
+
+    /// The same turned lean with its region grown by `by` on both bounded sides -- a thin loft's band,
+    /// which puts material past the sections' own curves -- or `None` if the planes then cross
+    /// inside it. A slide is returned as it is. The decision whether two sections are turned is
+    /// made without it, as the derived centerline's is ([`derived_centerline_cubic`]), so the
+    /// two never disagree about whether the path is straight.
+    pub fn grown(self, by: f64) -> Option<Self> {
+        if self.turn.is_none() || by <= 0.0 {
+            return Some(self);
+        }
+        self.settled(by, 0.0)
+    }
+
+    /// A turned lean's region grown by `by`, and the least its planes advance over it, read in
+    /// 65 planes along the run with the reach across taken a tenth again for between them. Two
+    /// leasts, because a point is found in one plane and searched for through all of them:
+    ///
+    /// - **In its own plane**, which is what stretches the reading. A point `u` across the plane
+    ///   `s` along stands at `w − sweep·h = u·(cos + sweep·sin)` and `h = s·run_h − u·sin`, so
+    ///   the region holds it to `u ≤ wide / (cos + sweep·sin)` and `u ≤ (s·run_h − back) / sin`,
+    ///   and the plane advances there by `n·run − α·u` at least.
+    /// - **In every plane**, which keeps one plane through each point: the reach across the plane
+    ///   `s` of any point of the region, `cos·(w − s·run_w) − sin·(h − s·run_h)`, is largest on
+    ///   the leaning bound at one end of `h`'s range. Above nought, the search's function is
+    ///   monotone.
+    ///
+    /// `None` unless the first is above `floor` and the second above nought, or where the leaning
+    /// bound would turn to face back along the run.
+    fn settled(mut self, by: f64, floor: f64) -> Option<Self> {
+        let mut turn = self.turn?;
+        let across0 = turn.axis.cross(&self.normal);
+        let (run_w, run_h) = (across0.dot(&turn.run), self.normal.dot(&turn.run));
+        let sweep = run_w / run_h;
+        turn.wide += by * (1.0 + sweep * sweep).sqrt();
+        turn.back -= by;
+        turn.front += by;
+        self.turn = Some(turn);
+        let (mut least, mut anywhere) = (f64::INFINITY, f64::INFINITY);
+        for i in 0..=64 {
+            let s = f64::from(i) / 64.0;
+            let (sin, cos) = (turn.angle * s).sin_cos();
+            let advance = self.turned_axes(s).0.dot(&turn.run);
+            let lean = cos + sweep * sin;
+            if lean < 0.1 {
+                return None;
+            }
+            let mut reach = turn.wide / lean;
+            if sin > 1e-12 {
+                reach = reach.min((s * run_h - turn.back) / sin);
+            }
+            least = least.min(advance - turn.angle * (1.1 * reach.max(0.0) + 1e-3));
+            let across = |h: f64| cos * (turn.wide + sweep * h - s * run_w) - sin * (h - s * run_h);
+            let most = across(turn.back).max(across(turn.front));
+            anywhere = anywhere.min(advance - turn.angle * (1.1 * most.max(0.0) + 1e-3));
+        }
+        if !(least > floor) || !(anywhere > 0.0) {
+            return None;
+        }
+        turn.least = least;
+        self.turn = Some(turn);
+        Some(self)
+    }
+
+    /// The normal and the across axis of a turned lean's plane `s` along the run: the first
+    /// section's turned by `s` of the angle, and held at either end's past it.
+    fn turned_axes(&self, s: f64) -> (Vector3<f64>, Vector3<f64>) {
+        let Some(turn) = &self.turn else { return (self.normal, Vector3::zeros()) };
+        let across0 = turn.axis.cross(&self.normal);
+        let (sin, cos) = (turn.angle * s.clamp(0.0, 1.0)).sin_cos();
+        (self.normal * cos + across0 * sin, across0 * cos - self.normal * sin)
+    }
+
+    /// Which of a turned lean's planes `p` lies on: Newton's method on how far `p` stands off
+    /// the plane `s` along, from where the two end planes put it, its step taken at no less
+    /// than half the least advance so that a point beyond the region still settles.
+    fn turned_at(&self, p: Point3<f64>) -> TurnedAt {
+        let turn = self.turn.expect("a turned lean");
+        let d0 = self.normal.dot(&(p - self.origin));
+        let (n1, _) = self.turned_axes(1.0);
+        let d1 = n1.dot(&(p - self.origin - turn.run));
+        let mut s = if (d0 - d1).abs() > 1e-12 { d0 / (d0 - d1) } else { 0.5 };
+        let floor = 0.5 * turn.least.max(1e-9);
+        let at = |s: f64| {
+            let (normal, across) = self.turned_axes(s);
+            let from = p - (self.origin + turn.run * s);
+            let turning = if s > 0.0 && s < 1.0 { turn.angle * across.dot(&from) } else { 0.0 };
+            TurnedAt { s, normal, across, from, advance: normal.dot(&turn.run) - turning }
+        };
+        for _ in 0..16 {
+            let here = at(s);
+            let step = here.normal.dot(&here.from) / here.advance.max(floor);
+            s += step;
+            if step.abs() <= 1e-13 * (1.0 + s.abs()) {
+                break;
+            }
+        }
+        at(s)
+    }
+
+    /// `p` slid back to where it stands in the upright loft. For a turned lean `p` is a point
+    /// of its region ([`Lean::held`]), where one plane passes through it.
     pub fn upright(&self, p: Point3<f64>) -> Point3<f64> {
-        p - self.slide * self.normal.dot(&(p - self.origin))
+        let Some(turn) = &self.turn else {
+            return p - self.slide * self.normal.dot(&(p - self.origin));
+        };
+        let at = self.turned_at(p);
+        let across0 = turn.axis.cross(&self.normal);
+        self.origin
+            + turn.axis * turn.axis.dot(&at.from)
+            + across0 * at.across.dot(&at.from)
+            + self.normal * (turn.height * at.s)
     }
 
     /// A point of the upright loft, slid out to where the leaning loft has it: [`Lean::upright`]
     /// undone.
     pub fn slid(&self, q: Point3<f64>) -> Point3<f64> {
-        q + self.slide * self.normal.dot(&(q - self.origin))
+        let Some(turn) = &self.turn else {
+            return q + self.slide * self.normal.dot(&(q - self.origin));
+        };
+        let across0 = turn.axis.cross(&self.normal);
+        let s = self.normal.dot(&(q - self.origin)) / turn.height;
+        let (_, across) = self.turned_axes(s);
+        self.origin
+            + turn.run * s
+            + turn.axis * turn.axis.dot(&(q - self.origin))
+            + across * across0.dot(&(q - self.origin))
     }
 
-    /// A gradient of the upright loft's field, as the leaning loft's is at the point slid from:
-    /// the transpose of the slide back. Not a unit vector.
-    pub fn leant(&self, gradient: Vector3<f64>) -> Vector3<f64> {
-        gradient - self.normal * self.slide.dot(&gradient)
+    /// A gradient of the upright loft's field at `q`, a point of the upright loft, as the
+    /// leaning loft's is where `q` was slid from: the transpose of the slide back, or of the
+    /// turned map's Jacobian. Asked at the upright point so that the shader, which has it, need
+    /// not search for the plane again: its height is how far along, its across part how far
+    /// across the turn. Not a unit vector.
+    pub fn leant(&self, q: Point3<f64>, gradient: Vector3<f64>) -> Vector3<f64> {
+        let Some(turn) = &self.turn else {
+            return gradient - self.normal * self.slide.dot(&gradient);
+        };
+        let across0 = turn.axis.cross(&self.normal);
+        let s = self.normal.dot(&(q - self.origin)) / turn.height;
+        let (normal, across) = self.turned_axes(s);
+        let turning = if s > 0.0 && s < 1.0 { turn.angle * across0.dot(&(q - self.origin)) } else { 0.0 };
+        let advance = normal.dot(&turn.run) - turning;
+        let (ga, gw, gz) = (gradient.dot(&turn.axis), gradient.dot(&across0), gradient.dot(&self.normal));
+        let along = turn.height * gz - ga * turn.axis.dot(&turn.run) - gw * across.dot(&turn.run);
+        turn.axis * ga + across * gw + normal * (along / advance.max(turn.least))
+    }
+
+    /// Where a point is read from and how far it was moved there: for a turned lean the nearest
+    /// point of the region its planes are read in and the gap, and the point itself for a slide,
+    /// which reads everywhere. A reading `f` at the point held stands for `sqrt(gap² + f²)` at
+    /// the point itself ([`Turn`]).
+    pub fn held(&self, p: Point3<f64>) -> (Point3<f64>, f64) {
+        let Some(turn) = &self.turn else { return (p, 0.0) };
+        let across0 = turn.axis.cross(&self.normal);
+        let (w, h) = (across0.dot(&(p - self.origin)), self.normal.dot(&(p - self.origin)));
+        let sweep = across0.dot(&turn.run) / self.normal.dot(&turn.run);
+        if w - sweep * h <= turn.wide && h >= turn.back && h <= turn.front {
+            return (p, 0.0);
+        }
+        // The region across the turn's two axes is a strip between the two ends' planes, cut by
+        // the leaning bound; the nearest point of it is the nearest of its three edges'.
+        let corner = |h: f64| (turn.wide + sweep * h, h);
+        let ray = |h: f64| (w.min(corner(h).0), h);
+        let slope = (1.0 + sweep * sweep).sqrt();
+        let (dw, dh) = (sweep / slope, 1.0 / slope);
+        let (w0, h0) = corner(turn.back);
+        let t = ((w - w0) * dw + (h - h0) * dh).clamp(0.0, (turn.front - turn.back) * slope);
+        let (wn, hn) = [ray(turn.back), ray(turn.front), (w0 + dw * t, h0 + dh * t)]
+            .into_iter()
+            .min_by(|a, b| (a.0 - w).hypot(a.1 - h).total_cmp(&(b.0 - w).hypot(b.1 - h)))
+            .expect("three edges");
+        (p + across0 * (wn - w) + self.normal * (hn - h), (wn - w).hypot(hn - h))
     }
 
     /// What a reading of the upright loft is divided by to stay a lower bound once it is read
@@ -321,9 +625,25 @@ impl Lean {
     /// A plain wall owes only `sqrt(1 + k^2)`, as a leaning extrude's does. A section that
     /// changes along the path, or a rim, has a slope along the normal too, and the larger figure
     /// is the one that covers every direction a reading can change in.
+    ///
+    /// **Turned, the same figure for the turned map**: across the plane it is the identity and
+    /// along its normal the column `(a, b, c) = (−axis·run, −across·run, height)/advance`, whose
+    /// larger singular value squared is `(T + sqrt(T² − 4c²))/2` with `T = 1 + a² + b² + c²` --
+    /// the slide's when nothing turns -- and grows with each of the three, so it is taken at their
+    /// largest: where the planes advance least, and `across·run` at its largest along the run.
     pub fn stretch(&self) -> f64 {
-        let k = self.slide.norm();
-        0.5 * (k + (k * k + 4.0).sqrt())
+        let Some(turn) = &self.turn else {
+            let k = self.slide.norm();
+            return 0.5 * (k + (k * k + 4.0).sqrt());
+        };
+        let a = turn.axis.dot(&turn.run).abs() / turn.least;
+        let b = (0..=32)
+            .map(|i| self.turned_axes(i as f64 / 32.0).1.dot(&turn.run).abs())
+            .fold(0.0f64, f64::max)
+            / turn.least;
+        let c = turn.height / turn.least;
+        let t = 1.0 + a * a + b * b + c * c;
+        (0.5 * (t + (t * t - 4.0 * c * c).max(0.0).sqrt())).sqrt()
     }
 }
 
@@ -416,7 +736,11 @@ pub fn derived_centerline_cubic(sections: &[Vec<Point3<f64>>]) -> Option<[Point3
         return None;
     }
     let along = chord / span;
-    if common_normal(sections).is_some() {
+    // **Straight where the sections are held in their own planes**: parallel ones, which the
+    // slide holds, and two whose planes turn, where they turn evenly along the run without
+    // crossing near it ([`Lean::turned`]). Only planes that turn too sharply for that, or more
+    // than two sections, set off square to each.
+    if common_normal(sections).is_some() || Lean::turned(sections).is_some() {
         let handle = along * (span / 3.0);
         return Some([a, a + handle, b - handle, b]);
     }
@@ -1651,7 +1975,7 @@ impl Lofted {
     /// leans. What a reader draws. The shader is handed `spine`, the upright one, and slides its
     /// point back to it.
     pub fn path_as_drawn(&self) -> Vec<Point3<f64>> {
-        match self.lean {
+        match &self.lean {
             Some(lean) => self.spine.points().iter().map(|p| lean.slid(*p)).collect(),
             None => self.spine.points().to_vec(),
         }
@@ -1995,8 +2319,35 @@ impl Lofted {
 impl ScalarField for Lofted {
     fn distance(&self, p: Point3<f64>) -> f64 {
         // A leaning loft is the upright one read at the point slid back; its divisor is in the
-        // stretch already (`Lofted::leaning`).
-        let p = self.lean.map_or(p, |lean| lean.upright(p));
+        // stretch already (`Lofted::leaning`). A turned one is read at the nearest point of the
+        // region its planes are read in, and a point past it as the gap and that reading square
+        // to each other, the solid being inside the region ([`Turn`]).
+        match &self.lean {
+            None => self.upright_distance(p),
+            Some(lean) => {
+                let (q, gap) = lean.held(p);
+                let read = self.upright_distance(lean.upright(q));
+                if gap > 0.0 { gap.hypot(read.max(0.0)) } else { read }
+            }
+        }
+    }
+
+    fn normalization(&self) -> Normalization {
+        // A section travelling along a path is read in planes the bend stretches, and its own
+        // travel adds a rate of its own; both are divided out, and what is left is a bound.
+        // A blend against a loft is marked approximate, as one against a sweep is.
+        Normalization::LowerBound
+    }
+
+    fn lipschitz(&self) -> f64 {
+        1.0
+    }
+}
+
+impl Lofted {
+    /// The upright loft's reading at `p`, a point of it: [`ScalarField::distance`] for a loft
+    /// read square to its path, and what a leaning one reads at the point slid back.
+    fn upright_distance(&self, p: Point3<f64>) -> f64 {
         let Some(near) = self.spine.nearest(p) else {
             return f64::INFINITY;
         };
@@ -2042,17 +2393,6 @@ impl ScalarField for Lofted {
             section.max(slab)
         };
         combined / self.stretch
-    }
-
-    fn normalization(&self) -> Normalization {
-        // A section travelling along a path is read in planes the bend stretches, and its own
-        // travel adds a rate of its own; both are divided out, and what is left is a bound.
-        // A blend against a loft is marked approximate, as one against a sweep is.
-        Normalization::LowerBound
-    }
-
-    fn lipschitz(&self) -> f64 {
-        1.0
     }
 }
 
@@ -2758,10 +3098,12 @@ mod tests {
     /// those was refused as folding.
     #[test]
     fn a_derived_centerline_leaves_each_section_along_its_own_normal() {
-        // Two circles offset in x and z, the second turned a quarter of a radian about Y: the
-        // path has to leave the first going up and arrive at the second the way it faces.
+        // Two circles offset in x and z, the second turned 70 degrees about Y: the path has to
+        // leave the first going up and arrive at the second the way it faces. Turned that far
+        // the planes cross within reach of the run, so the sections are not held in turning
+        // planes along a straight one (`Lean::turned`) but set off square to each.
         let a = circle(10.0, 0.0, 64);
-        let turn = 0.25f64;
+        let turn = 70f64.to_radians();
         let facing = Vector3::new(turn.sin(), 0.0, turn.cos());
         let b: Vec<Point3<f64>> = circle(10.0, 0.0, 64)
             .iter()
@@ -2798,6 +3140,54 @@ mod tests {
         let over = lean.upright(Point3::new(40.0, 0.0, 60.0));
         assert!((over - Point3::new(0.0, 0.0, 60.0)).norm() < 1e-9, "{over:?}");
         assert!((lean.slid(over) - Point3::new(40.0, 0.0, 60.0)).norm() < 1e-9, "and out again");
+    }
+
+    /// **A turned lean leaves the first section where it is, stands the last level over it, and
+    /// undoes itself** -- and as its turn goes to nothing it is the slide: two circles, the second
+    /// moved up and across and turned about Y.
+    #[test]
+    fn a_turned_lean_stands_the_last_section_over_the_first_and_tends_to_the_slide() {
+        let a = circle(10.0, 0.0, 64);
+        let turned_by = |turn: f64| -> Vec<Point3<f64>> {
+            circle(10.0, 0.0, 64)
+                .iter()
+                .map(|p| Point3::new(40.0 + p.x * turn.cos(), p.y, 60.0 - p.x * turn.sin()))
+                .collect()
+        };
+        let b = turned_by(0.25);
+        let lean = Lean::turned(&[a.clone(), b.clone()]).expect("turned a quarter radian, held");
+        let turn = lean.turn.expect("turned");
+        assert!((turn.angle - 0.25).abs() < 1e-9 && turn.axis.cross(&Vector3::y()).norm() < 1e-9, "{turn:?}");
+        for p in &a {
+            let q = lean.upright(*p);
+            assert!((q - p).norm() < 1e-9, "the first section stays where it is: {p:?} to {q:?}");
+        }
+        for p in &b {
+            let q = lean.upright(*p);
+            assert!((lean.normal.dot(&(q - lean.origin)) - turn.height).abs() < 1e-9, "level over the first: {q:?}");
+            assert!((lean.slid(q) - p).norm() < 1e-9, "and back: {q:?}");
+        }
+        for k in 0..200 {
+            let t = f64::from(k);
+            let p = Point3::new(20.0 + 25.0 * (0.37 * t).sin(), 9.0 * (0.61 * t).cos(), 30.0 + 35.0 * (0.23 * t).sin());
+            // Anywhere in its region.
+            let (p, _) = lean.held(p);
+            let q = lean.upright(p);
+            assert!((lean.slid(q) - p).norm() < 1e-8, "undone at {p:?}");
+        }
+        // Turned by a tenth of a degree, just past where two planes count as parallel, it reads
+        // as the slide between the same two level, to within the turn's own reach.
+        let nearly = Lean::turned(&[a.clone(), turned_by(0.1f64.to_radians())]).expect("held");
+        let level: Vec<Point3<f64>> = circle(10.0, 60.0, 64).iter().map(|p| p + Vector3::new(40.0, 0.0, 0.0)).collect();
+        let path = derived_centerline(&[a.clone(), level.clone()], 48).expect("a path");
+        let slide = Lean::of(&[a, level], &path).expect("parallel and out of line");
+        for k in 0..50 {
+            let t = f64::from(k);
+            let p = Point3::new(20.0 + 15.0 * (0.37 * t).sin(), 8.0 * (0.61 * t).cos(), 30.0 + 25.0 * (0.23 * t).sin());
+            let (turned, slid) = (nearly.upright(p), slide.upright(p));
+            assert!((turned - slid).norm() < 0.2, "{turned:?} against the slide's {slid:?}");
+        }
+        assert!((nearly.stretch() - slide.stretch()).abs() < 0.02, "{} against {}", nearly.stretch(), slide.stretch());
     }
 
     /// A loft on its own derived centerline is an ordinary loft: the two circles above station

@@ -823,6 +823,47 @@ impl App {
                     );
                 }
             }
+            // **Partway along a curve** (backlog item 85): the curve, and how far along it by its
+            // length, a number like any other.
+            fieldform_scene::Frame::OnCurve { curve, at } => {
+                ui.horizontal(|ui| {
+                    row_label(ui, "Curve:");
+                    let offered = self.curve_choices(&lines);
+                    let shown = self.shown_label(&offered, curve, "—");
+                    if let Some(picked) = self.reference_field(
+                        ui,
+                        (id, "frame_on_curve"),
+                        curve,
+                        &shown,
+                        &offered,
+                        RefKind::Curve,
+                        DropsFrom::curve(|c| c),
+                    ) {
+                        out = fieldform_scene::Frame::OnCurve { curve: picked, at };
+                    }
+                });
+                self.host_nested_curve(ui, curve);
+                let (along, _) = self.parametric_field_in(
+                    ui,
+                    "Along:",
+                    at,
+                    0.005,
+                    ALONG_FRACTION,
+                    "How far along the curve, by its length: 0 at its start, 1 at its end.",
+                    "",
+                );
+                if along != at {
+                    out = fieldform_scene::Frame::OnCurve { curve, at: along };
+                }
+                ui.label(
+                    egui::RichText::new(
+                        "Square across the curve here, turned no more than the curve turns from \
+                         its start. Read from the curve — redraw it and this follows.",
+                    )
+                    .small()
+                    .weak(),
+                );
+            }
         }
         out
     }

@@ -495,6 +495,36 @@ fn check_reports_a_problem_and_inspect_names_a_blocks_readers() {
     assert_eq!(gone["error"]["code"], "not_found");
 }
 
+/// **`check` reports a written field that overstates the distance, with the divisor that keeps
+/// its claim**, and says nothing once it is divided by that. A sphere written at twice its
+/// distance changes two millimetres a millimetre: at a divisor of one it claims twice the room it
+/// has, the fault that drew a sculpted vase whole from near and not at all from two metres.
+#[test]
+fn check_reports_an_expression_that_overstates_with_the_divisor_that_keeps_its_claim() {
+    let Some(mut app) = headless_app() else { return };
+    run(&mut app, "expression text=\"2 * (sqrt(x*x + y*y + z*z) - 10)\" size=30,30,30 claim=bound 'doubled'");
+    let c = read(&mut app, "check", serde_json::json!({}));
+    let found = c["problems"].as_array().unwrap().iter().find(|p| p["code"] == "expression_overstates").cloned();
+    let found = found.unwrap_or_else(|| panic!("an overstating expression is a problem: {c}"));
+    assert_eq!(found["block"]["name"], "doubled", "{found}");
+    let message = found["message"].as_str().unwrap();
+    let k: f64 = message
+        .split("A divisor of ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|k| k.parse().ok())
+        .unwrap_or_else(|| panic!("the divisor is named: {message}"));
+    assert!((1.9..2.2).contains(&k), "about two: {message}");
+    drop(app);
+    let Some(mut app) = headless_app() else { return };
+    run(&mut app, "expression text=\"2 * (sqrt(x*x + y*y + z*z) - 10)\" size=30,30,30 claim=bound divisor=2 'halved'");
+    let c = read(&mut app, "check", serde_json::json!({}));
+    assert!(
+        !c["problems"].as_array().unwrap().iter().any(|p| p["code"] == "expression_overstates"),
+        "divided by two it keeps its claim: {c}"
+    );
+}
+
 #[test]
 fn a_view_that_is_not_one_is_refused_with_the_views_there_are() {
     let Some(mut app) = headless_app() else { return };

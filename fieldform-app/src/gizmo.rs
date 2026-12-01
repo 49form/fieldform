@@ -691,6 +691,55 @@ const EXTRUDE_COLOUR: egui::Color32 = egui::Color32::from_rgb(240, 150, 60);
 /// now" is never ambiguous.
 const LIVE: egui::Color32 = egui::Color32::from_rgb(255, 214, 64);
 
+/// Whether a projected point is near enough the viewport to be drawn as part of a ring: within
+/// four of its diagonals of its middle. A point just in front of the eye projects to somewhere
+/// arbitrarily far away, and a segment to it is a streak across the screen, not a piece of ring.
+fn on_the_screen(p: egui::Pos2, rect: egui::Rect) -> bool {
+    p.x.is_finite() && p.y.is_finite() && p.distance(rect.center()) < 4.0 * rect.size().length().max(1.0)
+}
+
+/// How open a ring's ellipse is on screen, from its projected points: its minor axis over its
+/// major, 0 for a ring seen edge-on (a line) and 1 for one seen face-on (a circle). Read from
+/// the spread of the points about their middle, so it needs no view vector and holds under
+/// both projections, as the axes' own edge-on test does.
+fn ring_openness(points: &[egui::Pos2]) -> f32 {
+    if points.len() < 3 {
+        return 0.0;
+    }
+    let n = points.len() as f32;
+    let middle = points.iter().fold(egui::Vec2::ZERO, |a, p| a + p.to_vec2()) / n;
+    let (mut xx, mut xy, mut yy) = (0.0_f32, 0.0_f32, 0.0_f32);
+    for p in points {
+        let d = p.to_vec2() - middle;
+        xx += d.x * d.x;
+        xy += d.x * d.y;
+        yy += d.y * d.y;
+    }
+    let (xx, xy, yy) = (xx / n, xy / n, yy / n);
+    let mean = 0.5 * (xx + yy);
+    let spread = (0.25 * (xx - yy) * (xx - yy) + xy * xy).sqrt();
+    let (major, minor) = (mean + spread, (mean - spread).max(0.0));
+    if major <= 0.0 { 0.0 } else { (minor / major).sqrt() }
+}
+
+/// How much of its colour a ring keeps at an openness: all of it from a quarter open, a fifth of it
+/// edge-on, and a straight ramp between.
+fn edge_on_fade(openness: f32) -> f32 {
+    let k = ((openness - 0.03) / 0.22).clamp(0.0, 1.0);
+    0.2 + 0.8 * k
+}
+
+/// The segments a ring is drawn with, from its points as projected (`None` where a point could not
+/// be), and how much of its colour it keeps (backlog item 20): a segment only between two points that
+/// were both drawn and are both near the viewport `rect`, so a gap breaks the ring rather than being
+/// bridged; and the fade by how open its ellipse is.
+fn ring_strokes(projected: &[Option<egui::Pos2>], rect: egui::Rect) -> (Vec<[egui::Pos2; 2]>, f32) {
+    let kept: Vec<Option<egui::Pos2>> = projected.iter().map(|p| p.filter(|q| on_the_screen(*q, rect))).collect();
+    let drawn: Vec<egui::Pos2> = kept.iter().flatten().copied().collect();
+    let segments = kept.windows(2).filter_map(|w| Some([w[0]?, w[1]?])).collect();
+    (segments, edge_on_fade(ring_openness(&drawn)))
+}
+
 /// Paints the manipulator.
 ///
 /// `live` is the handle being dragged, if any; `hovered` the one under the cursor. A drag wins:
@@ -732,11 +781,18 @@ pub fn paint(
 
     for handle in frame.handles.all() {
         match handle {
+            // **A ring is broken where a point cannot be drawn, never joined across it**, and fades
+            // as it turns edge-on (backlog item 20). Joining the neighbours of a point that did not
+            // project, or of one projected from just in front of the eye to somewhere far off the
+            // screen, drew a streak across the viewport; and a ring seen edge-on is a line the drag
+            // already refuses ("that handle is edge-on"), so it is drawn faint, saying the same.
             Handle::Arc(i) => {
-                let points: Vec<egui::Pos2> =
-                    frame.arc_points(i).iter().filter_map(|p| project(*p)).collect();
-                for w in points.windows(2) {
-                    painter.line_segment([w[0], w[1]], egui::Stroke::new(1.6_f32, tint(handle)));
+                let projected: Vec<Option<egui::Pos2>> = frame.arc_points(i).iter().map(|p| project(*p)).collect();
+                let (segments, fade) = ring_strokes(&projected, painter.clip_rect());
+                let c = tint(handle);
+                let colour = egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (c.a() as f32 * fade) as u8);
+                for segment in segments {
+                    painter.line_segment(segment, egui::Stroke::new(1.6_f32, colour));
                 }
             }
             Handle::Plane(i) => {
@@ -1202,5 +1258,75 @@ mod tests {
         let near = Frame::reach_for(10.0);
         let far = Frame::reach_for(20.0);
         assert!((far / near - 2.0).abs() < 1e-9, "{near} then {far}");
+    }
+
+    /// **A ring is broken where a point cannot be drawn, never joined across it, and fades as it
+    /// turns edge-on** (backlog item 20). A ring of eight points with one that did not project and
+    /// one projected far off the screen draws no segment touching either; seen face-on it keeps
+    /// its colour, flattened to a line it keeps a fifth.
+    #[test]
+    fn a_ring_breaks_at_a_point_it_cannot_draw_and_fades_edge_on() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let circle = |squash: f32| -> Vec<Option<egui::Pos2>> {
+            (0..=8)
+                .map(|k| {
+                    let t = k as f32 / 8.0 * std::f32::consts::TAU;
+                    Some(egui::pos2(400.0 + 100.0 * t.cos(), 300.0 + 100.0 * squash * t.sin()))
+                })
+                .collect()
+        };
+        let (whole, face_on) = ring_strokes(&circle(1.0), rect);
+        assert_eq!(whole.len(), 8, "a whole ring is every segment");
+        assert!((face_on - 1.0).abs() < 1e-6, "face-on it keeps its colour: {face_on}");
+
+        let mut broken = circle(1.0);
+        let behind = broken[3];
+        broken[3] = None;
+        let away = broken[6].unwrap();
+        broken[6] = Some(egui::pos2(1.0e7, -3.0e6));
+        let (segments, _) = ring_strokes(&broken, rect);
+        assert_eq!(segments.len(), 4, "the four segments touching the two bad points are gone: {segments:?}");
+        for [a, b] in &segments {
+            assert!((*a - *b).length() < 100.0, "no segment bridges a gap: {a:?} to {b:?}");
+            assert!(Some(*a) != behind && Some(*b) != behind && *a != away && *b != away);
+        }
+
+        let (_, edge_on) = ring_strokes(&circle(0.0), rect);
+        assert!((edge_on - 0.2).abs() < 1e-6, "edge-on it keeps a fifth: {edge_on}");
+        let (_, tilted) = ring_strokes(&circle(0.12), rect);
+        assert!(tilted > 0.2 && tilted < 1.0, "between, between: {tilted}");
+    }
+
+    /// **The fade agrees with a real camera**: looking along a ring's own plane it reads as a line
+    /// and is drawn faint; looking down its axis it reads as a circle at full colour.
+    #[test]
+    fn a_ring_seen_along_its_plane_by_the_camera_is_drawn_faint() {
+        use crate::camera::OrbitCamera;
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let aspect = rect.width() / rect.height();
+        let faded = |toward: Vector3<f32>, up: Vector3<f32>| {
+            let mut camera = OrbitCamera::default();
+            camera.frame(Point3::origin(), 50.0);
+            camera.begin_snap_toward(toward, up);
+            while camera.tick_snap(10.0) {}
+            let frame = Frame {
+                pivot: Point3::origin(),
+                basis: Rotation3::identity(),
+                reach: Frame::reach_for(camera.view_half_height(Point3::origin()) as f64),
+                handles: Handles::extended(),
+                extrude: None,
+            };
+            // Ring 2 turns about Z: it lies in the XY plane.
+            let projected: Vec<Option<egui::Pos2>> = frame
+                .arc_points(2)
+                .iter()
+                .map(|p| camera.project_to_screen(aspect, rect, p.cast::<f32>()))
+                .collect();
+            ring_strokes(&projected, rect).1
+        };
+        let along_its_plane = faded(Vector3::x(), Vector3::z());
+        let down_its_axis = faded(Vector3::z(), Vector3::y());
+        assert!(along_its_plane < 0.3, "seen edge-on it is faint: {along_its_plane}");
+        assert!(down_its_axis > 0.99, "seen face-on it is not: {down_its_axis}");
     }
 }

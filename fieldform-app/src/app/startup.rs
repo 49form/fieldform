@@ -330,8 +330,8 @@ impl App {
             written: WrittenState {
                 verdicts: std::collections::HashMap::new(),
                 drafts: std::collections::HashMap::new(),
-                errors: std::collections::HashMap::new(),
                 notices: std::collections::HashMap::new(),
+                windows: std::collections::BTreeSet::new(),
             },
             started: std::time::Instant::now(),
             stack: CommandStack::default(),

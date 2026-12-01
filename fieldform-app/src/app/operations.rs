@@ -794,9 +794,27 @@ impl App {
     /// Whatever was typed after its word -- `sphere radius=10 centre=40,0,0` -- is read before
     /// anything is added, so a refused key leaves no default block behind.
     pub(crate) fn add_primitive_with(&mut self, kind: PrimitiveKind, args: &Args) {
-        // `plane on=`: a plane standing on a point, or on a body's surface at a place.
-        if kind == PrimitiveKind::Plane && args.get("on").is_some() {
-            self.plane_on_surface_command(args);
+        // `plane on=`: a plane standing partway along a curve (backlog item 85), on a point, or on
+        // a body's surface at a place.
+        if kind == PrimitiveKind::Plane
+            && let Some(on) = args.get("on")
+        {
+            match self.curve_named(&on.text()) {
+                Some(curve) => self.plane_on_curve_command(curve, args),
+                None => self.plane_on_surface_command(args),
+            }
+            return;
+        }
+        // **A plane made with a curve selected stands on that curve**, at its start (the plane
+        // placement instructions §2.1): Create > Plane, and Plane under More… on the curve's
+        // right-click menu, with no new entry for either. Only with nothing typed, so a line that
+        // says where says it.
+        if kind == PrimitiveKind::Plane
+            && args.iter().next().is_none()
+            && let Some(curve) = self.selected_curve
+            && self.doc.curve(curve).is_some()
+        {
+            self.plane_on_curve_command(curve, args);
             return;
         }
         let centre = [ParamRef::Literal(0.0); 3];
@@ -1188,6 +1206,18 @@ impl App {
                             "Square across the curve where it starts. These angles are read \
                              from the curve, not typed — redraw it and this follows.",
                         ),
+                        Turn::OnCurve { curve, .. } => (
+                            format!(
+                                "across {}",
+                                self.doc
+                                    .curves
+                                    .get(&curve)
+                                    .map_or_else(|| "a curve".to_string(), |c| c.name.clone())
+                            ),
+                            "Square across the curve where it stands on it, turned no more than \
+                             the curve turns from its start. Read from the curve, not typed — \
+                             redraw it, or move along it, and this follows.",
+                        ),
                         Turn::By(_) => unreachable!("handled above"),
                         // The panel reads the document's own graph, which never holds one:
                         // `Turn::Absorbed` is made by flattening and lives only in the lowered
@@ -1414,6 +1444,18 @@ impl App {
                             ),
                             "Standing where this curve begins — drag that end and this \
                              follows it",
+                        ),
+                        fieldform_scene::Place::OnCurve { curve, at } => (
+                            format!(
+                                "{} at {:.2}",
+                                self.doc
+                                    .curves
+                                    .get(&curve)
+                                    .map_or_else(|| "a curve".to_string(), |c| c.name.clone()),
+                                self.resolve(at)
+                            ),
+                            "Standing partway along this curve, by its length: 0 at its start, \
+                             1 at its end — redraw the curve and this follows it",
                         ),
                         fieldform_scene::Place::At(_) => unreachable!("handled above"),
                     };

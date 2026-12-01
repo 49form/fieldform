@@ -15,6 +15,20 @@ use crate::*;
 /// come from the selection each time, or a session would build on the last session's operand.
 use super::tool_panel::MADE_FROM;
 
+/// Whether `key` is one `op` lays out from what its block is made from, and so is not remembered
+/// either: remembered, it would place the next block by the last one's operand.
+///
+/// **A revolve's axis and its origin.** They are laid beside the profile (`axis_beside`), so they
+/// belong to that profile as much as the `profile=` key does. Remembered, the second profile drawn
+/// in a document was revolved about the first one's axis -- through itself and refused, or into a
+/// ring about a line nowhere near it -- which the owner reported as being unable to have more than
+/// one revolve in a document. A twist's, a mirror's and a pattern's axes are not on this list:
+/// those are the world's axes through its origin whatever the body, so the last one kept is a
+/// choice worth remembering.
+fn laid_out_from_what_it_is_made_of(op: &str, key: &str) -> bool {
+    matches!((op, key), ("create.revolve", "axis" | "origin"))
+}
+
 /// What a pending session needs to be kept or taken back.
 pub(crate) struct Session {
     pub(crate) command: &'static commands::Command,
@@ -117,7 +131,9 @@ impl App {
             let remembered = written
                 .keys
                 .iter()
-                .filter(|(k, _)| !MADE_FROM.contains(k) && *k != "wrap")
+                .filter(|(k, _)| {
+                    !MADE_FROM.contains(k) && *k != "wrap" && !laid_out_from_what_it_is_made_of(session.command.op, k)
+                })
                 .fold(Args::new(), |a, (k, v)| a.with(k, console::parse_value(v)));
             self.tools.last_values.insert(session.command.id, remembered);
         }

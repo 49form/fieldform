@@ -3637,7 +3637,23 @@ impl NodeEmitter<'_> {
             // a section dragged along its own plane refills them; written into the call only for
             // a loft that leans, so one read square to its path is the call it always was. The
             // divisor the slide costs is in the bound below already.
+            //
+            // **A turned loft is the same with eighteen** (`loft_turned_slots`) and its own
+            // pair of calls: the point held to the region its planes are read in and carried to
+            // the upright loft by the plane through it, and the reading taken back out through the gap
+            // (`loft_turned_gap`). Which of the two holds is written into the call, as a sweep's
+            // landing is: a compiler cannot remove a branch on a slot.
+            let mut turned_at = None;
+            let point = p.to_string();
             let p = match lofted.lean() {
+                Some(lean) if lean.turn.is_some() => {
+                    let at = params.len();
+                    for value in loft_turned_slots(&lean) {
+                        params.push(ParamRef::Literal(finite(value, "a loft's turn")?));
+                    }
+                    turned_at = Some(at);
+                    format!("loft_turned_upright({p}, {at}u)")
+                }
                 Some(lean) => {
                     let at = params.len();
                     for value in lean.origin.iter().chain(lean.normal.iter()).chain(lean.slide.iter()) {
@@ -3684,7 +3700,7 @@ impl NodeEmitter<'_> {
             params.push(ParamRef::Literal(loft_wall_slot(lofted.wall())));
             // A hard rim is the call it always was; a rim is the `_rim_` call with its reach a
             // slot after the bound and its exponent a literal, as the extrude's is.
-            if rims.is_plainly_hard() {
+            let call = if rims.is_plainly_hard() {
                 format!(
                     "loft_distance({s}u, {f}u, {p}, {table}u, {}u, params[{eased}], \
                      params[{bend}], params[{wall}])",
@@ -3700,6 +3716,10 @@ impl NodeEmitter<'_> {
                     sections.len(),
                     rim_vector(r, rims, "0.0"),
                 )
+            };
+            match turned_at {
+                Some(at) => format!("loft_turned_gap({call}, {point}, {at}u)"),
+                None => call,
             }
         })
     }
@@ -3728,6 +3748,21 @@ fn lattice_literals(
         format!("{:?}", lattice_phase_index(phase)),
     )
 }
+
+/// A turned loft's eighteen slots, in the order `loft_turned_upright` reads them: the first
+/// section's middle and its plane's normal, the axis, the run, the angle, the height, the least
+/// advance, and the region's three bounds.
+fn loft_turned_slots(lean: &fieldform_field::Lean) -> Vec<f64> {
+    let turn = lean.turn.expect("a turned lean");
+    let mut slots: Vec<f64> = Vec::with_capacity(LOFT_TURNED_SLOTS);
+    slots.extend(lean.origin.iter().chain(lean.normal.iter()).chain(turn.axis.iter()).chain(turn.run.iter()));
+    slots.extend([turn.angle, turn.height, turn.least, turn.wide, turn.back, turn.front]);
+    debug_assert_eq!(slots.len(), LOFT_TURNED_SLOTS);
+    slots
+}
+
+/// How many slots a turned loft pushes before its table, counted by the normal pass.
+const LOFT_TURNED_SLOTS: usize = 18;
 
 /// The number `loft_on` reads for what a thin loft's sections are: nought for a solid loft.
 fn loft_wall_slot(wall: Option<fieldform_field::LoftWallKind>) -> f64 {
@@ -4166,6 +4201,9 @@ fn normal_function(
     let mut mirror_folded: HashMap<usize, String> = HashMap::new();
     // The same for an attractor, and for the same reason as in the value pass.
     let mut attract_slots: HashMap<usize, (usize, usize)> = HashMap::new();
+    // And for a twist: its axis's place, which axis, and its rate, so its normal can be turned
+    // back out of the frame its body was read in.
+    let mut twist_slots: HashMap<usize, (String, usize, usize)> = HashMap::new();
     // And for a scale: the three factors the point was squeezed by, which the gradient is
     // divided by on the way back out.
     let mut scale_slots: HashMap<usize, String> = HashMap::new();
@@ -4205,6 +4243,7 @@ fn normal_function(
                      params[{ax}], {at});\n",
                     index + 1,
                 ));
+                twist_slots.insert(index + 1, (at, ax, r));
             }
             // The same two slots the value pass pushes, counted rather than collected. The
             // curve is already interned by then, so this looks it up instead of adding it.
@@ -5203,9 +5242,16 @@ fn normal_function(
                 // shifts every number after it and nothing says so.
                 let s = params;
                 params += 1;
+                // **Turned back out**, as an attractor's is: the body was read at the point
+                // unwound, so its normal is in the unwound frame (`twist_normal`). Over the
+                // same divisor as the value, so a blend above it weighs the gradient it has.
+                let (at, ax, r) = &twist_slots[&inner];
                 (
                     format!("({} / params[{s}])", value_of(&slot, (*input, inner))?),
-                    normal_of(&slot, (*input, inner))?,
+                    format!(
+                        "(twist_normal(p{inner}, radians(params[{r}]), params[{ax}], {at}, {}) / params[{s}])",
+                        normal_of(&slot, (*input, inner))?,
+                    ),
                 )
             }
             // The value divides; the normal is **turned**, not passed through.
@@ -5603,17 +5649,25 @@ fn normal_function(
                     .position(|x| *x == CurveUse::Frame(id))
                     .expect("interned above");
                 // A leaning loft's nine slots before the table, as the value pass pushed them:
-                // the point slid back going in, and the normal brought forward coming out.
-                let lean = fieldform_field::loft_built(document, sections, *spine, *smooth)
+                // the point slid back going in, and the normal brought forward coming out. A
+                // turned one's eighteen, its upright point a statement of its own, since the
+                // normal is brought out from it and the point is searched for once.
+                let held = fieldform_field::loft_built(document, sections, *spine, *smooth)
                     .and_then(|lofted| lofted.lean())
-                    .map(|_| {
+                    .map(|lean| {
                         let at = params;
-                        params += 9;
-                        at
+                        let turned = lean.turn.is_some();
+                        params += if turned { LOFT_TURNED_SLOTS } else { 9 };
+                        (at, turned)
                     });
-                let (p, leant) = match lean {
-                    Some(at) => (format!("loft_upright({p}, {at}u)"), Some(at)),
-                    None => (p.to_string(), None),
+                let point = p.to_string();
+                let p = match held {
+                    Some((at, false)) => format!("loft_upright({point}, {at}u)"),
+                    Some((at, true)) => {
+                        blocks_before.push(format!("    let lu{n} = loft_turned_upright({point}, {at}u);\n"));
+                        format!("lu{n}")
+                    }
+                    None => point.clone(),
                 };
                 let table = params;
                 params += 5 * sections.len() + 1;
@@ -5640,8 +5694,11 @@ fn normal_function(
                         rim_vector(r, rims, "0.0"),
                     )
                 };
-                blocks_before.push(match leant {
-                    Some(at) => format!("    let sw{n} = loft_leant({call}, {at}u);\n"),
+                blocks_before.push(match held {
+                    Some((at, false)) => format!("    let sw{n} = loft_leant({call}, {at}u);\n"),
+                    Some((at, true)) => {
+                        format!("    let sw{n} = loft_turned_leant({call}, lu{n}, {point}, {at}u);\n")
+                    }
                     None => format!("    let sw{n} = {call};\n"),
                 });
                 (format!("sw{n}.w"), format!("sw{n}.xyz"))

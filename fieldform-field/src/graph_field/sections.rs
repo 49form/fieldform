@@ -437,6 +437,25 @@ pub fn extrude_thin_inset(document: &Document, node: &Node) -> Option<(f64, f64)
     crate::profile::thin_inset(number(height)?, slope(draft)?, depth, *corners)
 }
 
+/// How fast an extrude's reading can change: one, or the rate its section's thin grid measured
+/// where its draft eats a tail ([`crate::ThinGrid::rate`]) -- what [`crate::graph_lipschitz`]
+/// answers for it, and so what a tile's operand mask allows. The section is laid down and its
+/// grid built as the compile does, at a tolerance of a micron for its flatness.
+pub fn extrude_thin_rate(document: &Document, node: &Node) -> f64 {
+    let Some((deepest, slope)) = extrude_thin_inset(document, node) else { return 1.0 };
+    let Node::Extrude { outline, sweep, .. } = node else { return 1.0 };
+    let Ok(section) = extrude_section(document, outline, sweep, crate::profile::PROFILE_TURN_DEGREES) else {
+        return 1.0;
+    };
+    let rotation = rotation_from_z(section.normal);
+    let origin = section.origin.coords;
+    let into = move |p: Point3<f64>| Point3::from(rotation.inverse_transform_vector(&(p.coords - origin)));
+    match crate::Profile::in_plane(&section.points, into, 1e-3) {
+        Ok(profile) => profile.thinned(deepest, slope).thin().map_or(1.0, |grid| grid.rate()),
+        Err(_) => 1.0,
+    }
+}
+
 /// `profile`, the section of the block `node`, carrying the pairs of walls the block's draft
 /// closes on where it is an extrude read so ([`extrude_thin_inset`]), and as it was otherwise.
 /// For whoever lays a section out for the shader: the compile does the same to its own, and a

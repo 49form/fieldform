@@ -1315,7 +1315,9 @@ fn build() -> Vec<Command> {
         op("part.critical", "critical", "Critical surface")
             .hint("Marks a surface that must not move: `critical node=bore tol=0.01`."),
         op("part.verify", "verify", "Verify")
-            .hint("Measures every critical surface against its mark."),
+            .hint("Measures every critical surface against its mark. `verify target=<Expression block>` \
+                   samples that block's region instead: whether it ever claims more room than \
+                   there is, and how far its gradient is from one."),
         op("script.run", "run", "Run script")
             .hint("The file's lines through this console: `run file=\"C:/tests/scene.ffc\"`."),
         op("check.expect", "expect", "Expect")

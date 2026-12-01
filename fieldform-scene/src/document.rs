@@ -1574,7 +1574,11 @@ impl Document {
                 .find(|name| !taken(name))
                 .expect("always terminates");
         }
+        let renamed = self.parameters.get(&id).is_some_and(|held| held.name != parameter.name);
         self.parameters.insert(id, parameter);
+        if renamed {
+            self.rerender_written_texts();
+        }
         let mut touched = self.parameters_reading(id);
         touched.push(id);
         let stale: Vec<ParamId> = touched
@@ -1734,7 +1738,22 @@ impl Document {
                 e.rerender(&|read| names.get(&read).cloned().unwrap_or_else(|| read.to_string()));
             }
         }
+        self.rerender_written_texts();
         Ok(())
+    }
+
+    /// Writes every parameter's current name into every Expression block's text, whose tree
+    /// holds ids and whose text says names: what a rename, and its undo, owe the blocks. Left as
+    /// it was, a text said the old name, and the block's next Apply and the next open of the
+    /// file both refused it. Only the names in a text change, so one laid out over lines stays
+    /// laid out (backlog item 170), and a text that reads none of the renamed is written back
+    /// as it was.
+    fn rerender_written_texts(&mut self) {
+        let names: HashMap<ParamId, String> =
+            self.parameters.values().map(|p| (p.id, p.name.clone())).collect();
+        for part in self.parts.values_mut() {
+            part.graph.rerender_written(&|read| names.get(&read).cloned().unwrap_or_else(|| read.to_string()));
+        }
     }
 
     /// A parameter's name, or its id written out when there is no such parameter — for a

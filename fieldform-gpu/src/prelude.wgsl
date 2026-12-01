@@ -7228,17 +7228,163 @@ fn loft_upright(p: vec3<f32>, at: u32) -> vec3<f32> {
 }
 
 // The upright loft's value and normal, as the leaning loft's are at the point slid from: the
-// value as it is, its divisor being in the bound already, and the normal through the transpose
-// of the slide back (`Lean::leant`), made a unit again.
+// value as it is, its divisor being in the bound already, and the gradient through the transpose
+// of the slide back (`Lean::leant`), with its length, as `loft_rim_value_normal` hands it.
 fn loft_leant(reading: vec4<f32>, at: u32) -> vec4<f32> {
     let normal = vec3<f32>(params[at + 3u], params[at + 4u], params[at + 5u]);
     let slide = vec3<f32>(params[at + 6u], params[at + 7u], params[at + 8u]);
     let g = reading.xyz - normal * dot(slide, reading.xyz);
-    let l = length(g);
-    if l < 1e-12 {
+    if length(g) < 1e-12 {
         return reading;
     }
-    return vec4<f32>(g / l, reading.w);
+    return vec4<f32>(g, reading.w);
+}
+
+// **A turned loft** (`fieldform_field::Turn`): two sections whose planes are not parallel, held
+// in planes turning evenly between theirs along the straight path from one middle to the other.
+// Eighteen slots: the first section's middle and its plane's normal, the axis the planes turn
+// about, the run, the angle, the upright loft's height, the least the planes advance where a
+// point of the region read is found, and the region's three bounds: across the turn from the
+// path, leaning as it leans, behind the first section and past the last (`Turn`).
+//
+// The point is held to the region first (`Lean::held`): there one plane passes through each
+// point, found by Newton's method on how far the point stands off the plane `s` along, its step
+// taken at no less than half the least advance, as the kernel's is. Then the point's place in
+// that plane and how far along make the upright point: `s` a height, the plane's two axes the
+// upright section's.
+//
+// `loft_turned_held` is `Lean::held`: the nearest point of the region, and in `w` how it was
+// reached -- nought for a point inside, one along an edge's own normal, two at a corner -- which
+// is what the hold takes away from a gradient (`loft_turned_leant`).
+fn loft_turned_held(p: vec3<f32>, at: u32) -> vec4<f32> {
+    let origin = vec3<f32>(params[at], params[at + 1u], params[at + 2u]);
+    let n0 = vec3<f32>(params[at + 3u], params[at + 4u], params[at + 5u]);
+    let axis = vec3<f32>(params[at + 6u], params[at + 7u], params[at + 8u]);
+    let run = vec3<f32>(params[at + 9u], params[at + 10u], params[at + 11u]);
+    let wide = params[at + 15u];
+    let back = params[at + 16u];
+    let front = params[at + 17u];
+    let across0 = cross(axis, n0);
+    let w = dot(across0, p - origin);
+    let h = dot(n0, p - origin);
+    let sweep = dot(across0, run) / dot(n0, run);
+    if w - sweep * h <= wide && h >= back && h <= front {
+        return vec4<f32>(p, 0.0);
+    }
+    // The nearest of the strip's three edges: the two ends' rays and the leaning bound.
+    let low = vec2<f32>(min(w, wide + sweep * back), back);
+    let high = vec2<f32>(min(w, wide + sweep * front), front);
+    let slope = sqrt(1.0 + sweep * sweep);
+    let along = vec2<f32>(sweep, 1.0) / slope;
+    let start = vec2<f32>(wide + sweep * back, back);
+    let t = clamp(dot(vec2<f32>(w, h) - start, along), 0.0, (front - back) * slope);
+    let slant = start + along * t;
+    let here = vec2<f32>(w, h);
+    var best = low;
+    var corner = w >= wide + sweep * back;
+    if distance(high, here) < distance(best, here) {
+        best = high;
+        corner = w >= wide + sweep * front;
+    }
+    if distance(slant, here) < distance(best, here) {
+        best = slant;
+        corner = t <= 0.0 || t >= (front - back) * slope;
+    }
+    return vec4<f32>(p + across0 * (best.x - w) + n0 * (best.y - h), select(1.0, 2.0, corner));
+}
+
+fn loft_turned_upright(p: vec3<f32>, at: u32) -> vec3<f32> {
+    let origin = vec3<f32>(params[at], params[at + 1u], params[at + 2u]);
+    let n0 = vec3<f32>(params[at + 3u], params[at + 4u], params[at + 5u]);
+    let axis = vec3<f32>(params[at + 6u], params[at + 7u], params[at + 8u]);
+    let run = vec3<f32>(params[at + 9u], params[at + 10u], params[at + 11u]);
+    let angle = params[at + 12u];
+    let height = params[at + 13u];
+    let least = params[at + 14u];
+    let q = loft_turned_held(p, at).xyz;
+    let across0 = cross(axis, n0);
+    let n1 = n0 * cos(angle) + across0 * sin(angle);
+    let d0 = dot(n0, q - origin);
+    let d1 = dot(n1, q - origin - run);
+    var s = select(0.5, d0 / (d0 - d1), abs(d0 - d1) > 1e-6);
+    for (var i = 0u; i < 16u; i = i + 1u) {
+        let t = angle * clamp(s, 0.0, 1.0);
+        let n = n0 * cos(t) + across0 * sin(t);
+        let w = across0 * cos(t) - n0 * sin(t);
+        let off = q - (origin + run * s);
+        var advance = dot(n, run);
+        if (s > 0.0 && s < 1.0) {
+            advance = advance - angle * dot(w, off);
+        }
+        let step = dot(n, off) / max(advance, 0.5 * least);
+        s = s + step;
+        if (abs(step) <= 1e-6 * (1.0 + abs(s))) {
+            break;
+        }
+    }
+    let t = angle * clamp(s, 0.0, 1.0);
+    let w = across0 * cos(t) - n0 * sin(t);
+    let off = q - (origin + run * s);
+    return origin + axis * dot(axis, off) + across0 * dot(w, off) + n0 * (height * s);
+}
+
+// A turned loft's reading at the point held to its region, as the point itself reads it: the
+// gap and the reading square to each other, the solid being inside the region, which is convex.
+// It never dips past the region's bound and changes no faster than a distance.
+fn loft_turned_gap(reading: f32, p: vec3<f32>, at: u32) -> f32 {
+    let gap = length(p - loft_turned_held(p, at).xyz);
+    if gap > 0.0 {
+        return length(vec2<f32>(gap, max(reading, 0.0)));
+    }
+    return reading;
+}
+
+// The upright loft's value and normal at `u`, the upright point, as the turned loft's are at
+// `p`: the value through the gap, and the gradient through the transpose of the turned map's
+// Jacobian (`Lean::leant`), read from `u` itself -- its height is how far along, its part across
+// the turn how far across -- so the plane is not searched for again. With its length, as
+// `loft_leant`'s.
+fn loft_turned_leant(reading: vec4<f32>, u: vec3<f32>, p: vec3<f32>, at: u32) -> vec4<f32> {
+    let origin = vec3<f32>(params[at], params[at + 1u], params[at + 2u]);
+    let n0 = vec3<f32>(params[at + 3u], params[at + 4u], params[at + 5u]);
+    let axis = vec3<f32>(params[at + 6u], params[at + 7u], params[at + 8u]);
+    let run = vec3<f32>(params[at + 9u], params[at + 10u], params[at + 11u]);
+    let angle = params[at + 12u];
+    let height = params[at + 13u];
+    let least = params[at + 14u];
+    let across0 = cross(axis, n0);
+    let s = dot(n0, u - origin) / height;
+    let t = angle * clamp(s, 0.0, 1.0);
+    let n = n0 * cos(t) + across0 * sin(t);
+    let w = across0 * cos(t) - n0 * sin(t);
+    var advance = dot(n, run);
+    if (s > 0.0 && s < 1.0) {
+        advance = advance - angle * dot(across0, u - origin);
+    }
+    let g = reading.xyz;
+    let along = height * dot(g, n0) - dot(g, axis) * dot(axis, run) - dot(g, across0) * dot(w, run);
+    var leant = axis * dot(g, axis) + w * dot(g, across0) + n * (along / max(advance, least));
+    // Past the region, the gradient of `sqrt(gap² + f(q)²)`: the gap's way out, and `f`'s
+    // gradient with what the hold takes away -- its part along the edge's normal, which is the
+    // way out, or at a corner both of the turn's axes.
+    let held = loft_turned_held(p, at);
+    let out = p - held.xyz;
+    let gap = length(out);
+    let value = loft_turned_gap(reading.w, p, at);
+    if gap > 0.0 && value > 1e-12 {
+        let f = max(reading.w, 0.0);
+        if held.w > 1.5 {
+            leant = leant - across0 * dot(across0, leant) - n0 * dot(n0, leant);
+        } else {
+            let way = out / gap;
+            leant = leant - way * dot(way, leant);
+        }
+        leant = (out + leant * f) / value;
+    }
+    if length(leant) < 1e-12 {
+        return vec4<f32>(reading.xyz, value);
+    }
+    return vec4<f32>(leant, value);
 }
 
 fn loft_station(table: u32, k: u32) -> f32 {
@@ -7708,6 +7854,12 @@ fn loft_rim_distance(
 
 // Value and normal from one walk of the spine, as `sweep_value_normal` is and for the measured
 // reason recorded there: the driver unrolls that walk into every call site.
+//
+// **The normal is the gradient with its length**, as a blend's is (`blend_bound_normal`), and
+// for the same reason: a blend weighs the gradient each operand hands it, and a loft's reading is
+// divided by its stretch, so its gradient is that much shorter than a unit. Handed a unit, a
+// blend of a loft leant its fillet toward the loft: the wing turned at its tip, blended into a
+// fuselage, read its normals 14.5 degrees off the field's own gradient at the 90th percentile.
 fn loft_rim_value_normal(
     spine: u32,
     frame: u32,
@@ -7747,7 +7899,7 @@ fn loft_rim_value_normal(
     if l < 1e-12 {
         return vec4<f32>(0.0, 0.0, 1.0, value);
     }
-    return vec4<f32>(n / l, value);
+    return vec4<f32>(n / (2.0 * h), value);
 }
 
 // ---- end of profile solids ----
@@ -8925,6 +9077,45 @@ fn unwind_point(p: vec3<f32>, radians_per_mm: f32, axis: f32, at: vec3<f32>) -> 
         world = turned;
     }
     return world + at;
+}
+
+// A twisted body's gradient, from its body's gradient `g` at `q`, the point already unwound
+// (`unwind_point`): the transpose of the unwinding's Jacobian, in the same frame where the axis
+// is the third coordinate. Across the axis it turns `g` back by the angle the point was unwound
+// by; along it, it adds the rate times how `g` would turn the point round, `k·(q.y·g.x − q.x·g.y)`.
+// Not a unit vector -- the caller divides it by the twist's stretch, as the value is.
+//
+// The body's normal used to be handed on as it was, in the unwound frame, so a twisted body was
+// lit as though it were not twisted: a vase wound 0.2 degrees a millimetre shaded 19 degrees off
+// its own surface at the median, and `gpu_matches_cpu`'s twisted bar 38 at the 99th percentile.
+fn twist_normal(q: vec3<f32>, radians_per_mm: f32, axis: f32, at: vec3<f32>, g: vec3<f32>) -> vec3<f32> {
+    let d = q - at;
+    var local: vec3<f32>;
+    var gl: vec3<f32>;
+    if axis < 0.5 {
+        local = vec3<f32>(d.y, d.z, d.x);
+        gl = vec3<f32>(g.y, g.z, g.x);
+    } else if axis < 1.5 {
+        local = vec3<f32>(d.z, d.x, d.y);
+        gl = vec3<f32>(g.z, g.x, g.y);
+    } else {
+        local = d;
+        gl = g;
+    }
+    let angle = -radians_per_mm * local.z;
+    let c = cos(angle);
+    let s = sin(angle);
+    let turned = vec3<f32>(
+        c * gl.x + s * gl.y,
+        c * gl.y - s * gl.x,
+        gl.z + radians_per_mm * (local.y * gl.x - local.x * gl.y),
+    );
+    if axis < 0.5 {
+        return vec3<f32>(turned.z, turned.x, turned.y);
+    } else if axis < 1.5 {
+        return vec3<f32>(turned.y, turned.z, turned.x);
+    }
+    return turned;
 }
 
 /// Where a point sits relative to one instance of a linear pattern.

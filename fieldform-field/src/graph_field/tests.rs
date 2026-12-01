@@ -6026,6 +6026,128 @@
         ));
     }
 
+    /// **Two sections whose planes are turned about a line in both loft straight from one to the
+    /// other, each in-between section held in a plane turned evenly between theirs** -- the same
+    /// wing with its tip turned about the vertical, which the owner drew next (2026-11-29) and was
+    /// refused: read square to the curved path the two set, the sections folded through it.
+    ///
+    /// Two squares, the second half the size, 100 mm up Y and 100 mm back along X, and turned 20
+    /// degrees about Z. So the solid is known in closed form: `s` along, a square of half side
+    /// `20 − 10 s` about `(−100 s, 100 s, 0)` in the plane turned `20 s` degrees, its sides along
+    /// Z and along `(cos, sin, 0)` of that turn. Asserted as the parallel loft's are: where its
+    /// walls are half way, that it ends in the sections' own planes, that the readers hold it, and
+    /// that its reading is never further than the truth.
+    #[test]
+    fn a_loft_of_two_sections_turned_apart_runs_straight_and_turns_between_their_planes() {
+        let mut doc = Document::new();
+        let turned = 20f64.to_radians();
+        let square = |half: f64, s: f64| -> Vec<Point3<f64>> {
+            let (sin, cos) = (turned * s).sin_cos();
+            [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                .iter()
+                .map(|(u, w)| Point3::new(-100.0 * s + half * u * cos, 100.0 * s + half * u * sin, half * w))
+                .collect()
+        };
+        let mut add = |points: Vec<Point3<f64>>| {
+            let curve =
+                fieldform_scene::Curve::polyline(fieldform_scene::CurveId::new(), "section", points, true)
+                    .expect("closed");
+            let id = curve.id;
+            doc.curves.insert(id, curve);
+            id
+        };
+        let (root, tip) = (add(square(20.0, 0.0)), add(square(10.0, 1.0)));
+        let sections =
+            vec![fieldform_scene::Outline::closed(root), fieldform_scene::Outline::closed(tip)];
+        let mut graph = Graph::empty();
+        let node = graph.add(Node::Loft {
+            rims: Default::default(),
+            sections: sections.clone(),
+            spine: None,
+            smooth: fieldform_scene::LoftSmooth::G0,
+        });
+
+        let parts = loft_parts(&doc, &sections, None, crate::profile::PROFILE_TURN_DEGREES, crate::DEFAULT_TOLERANCE_MM)
+            .expect("the parts are read");
+        let lean = parts.lean.expect("two sections turned apart are held in their planes");
+        let turn = lean.turn.expect("turned, not slid");
+        assert!(turn.axis.cross(&Vector3::z()).norm() < 1e-9, "about the vertical: {:?}", turn.axis);
+        assert!((turn.angle - turned).abs() < 1e-9, "by the turn drawn: {}", turn.angle.to_degrees());
+        // Straight from one middle to the other.
+        let end = *parts.spine.last().expect("a path");
+        assert!((end - Point3::new(-100.0, 100.0, 0.0)).norm() < 1e-9, "{end:?}");
+        for leg in parts.spine.windows(2) {
+            let way = (leg[1] - leg[0]).normalize();
+            assert!(way.dot(&Vector3::new(-1.0, 1.0, 0.0).normalize()) > 1.0 - 1e-12, "straight: {way:?}");
+        }
+        let built = build_loft(&parts, fieldform_scene::LoftSmooth::G0).expect("builds");
+        let drawn_end = *built.path_as_drawn().last().expect("a path");
+        assert!((drawn_end - end).norm() < 1e-9, "drawn where it runs: {drawn_end:?}");
+
+        let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("a turned loft compiles");
+        let inside = |p: Point3<f64>| field.distance(p) < 0.0;
+        // Half way: a square of half side 15 about (-50, 50, 0), its sides along Z and along the
+        // plane turned 10 degrees.
+        let (sin, cos) = (0.5 * turned).sin_cos();
+        let (middle, side) = (Point3::new(-50.0, 50.0, 0.0), Vector3::new(cos, sin, 0.0));
+        for (across, up, within) in [
+            (0.0, 0.0, true),
+            (14.9, 0.0, true),
+            (15.1, 0.0, false),
+            (-14.9, 0.0, true),
+            (-15.1, 0.0, false),
+            (0.0, 14.9, true),
+            (0.0, 15.1, false),
+        ] {
+            let p = middle + side * across + Vector3::z() * up;
+            assert_eq!(inside(p), within, "half way, {across} across and {up} up");
+        }
+        // It ends in the sections' planes: the root's whole section, and nothing beyond it; the
+        // tip's own plane, turned, and nothing beyond that.
+        assert!(inside(Point3::new(19.0, 0.5, 0.0)) && !inside(Point3::new(19.0, -0.5, 0.0)), "the root's plane");
+        let tip_normal = Vector3::new(-turned.sin(), turned.cos(), 0.0);
+        let tip_middle = Point3::new(-100.0, 100.0, 0.0);
+        assert!(inside(tip_middle - tip_normal * 0.5) && !inside(tip_middle + tip_normal * 0.5), "the tip's plane");
+
+        // Every reader of a loft holds it.
+        let (lo, hi) = graph_extent(&doc, &graph, node).as_box().expect("a loft is bounded");
+        assert!(lo.x <= -110.0 && hi.x >= 20.0 && lo.y <= 0.0 && hi.y >= 100.0, "{lo:?}..{hi:?}");
+        let stretch = loft_stretch(&doc, &sections, None, fieldform_scene::LoftSmooth::G0);
+        assert!((step_multiplier(&doc, &graph) - stretch).abs() < 1e-9, "the steps are bought by the bound");
+
+        // **Never further than the truth**, against the solid's own surface sampled about a
+        // millimetre apart.
+        let mut surface: Vec<Point3<f64>> = Vec::new();
+        for step in 0..=100 {
+            let s = f64::from(step) / 100.0;
+            let h = 20.0 - 10.0 * s;
+            let (sin, cos) = (turned * s).sin_cos();
+            let (c, e) = (Point3::new(-100.0 * s, 100.0 * s, 0.0), Vector3::new(cos, sin, 0.0));
+            for k in 0..=40 {
+                let t = h * (f64::from(k) / 20.0 - 1.0);
+                surface.extend([c + e * h + Vector3::z() * t, c - e * h + Vector3::z() * t, c + e * t + Vector3::z() * h, c + e * t - Vector3::z() * h]);
+                if step == 0 || step == 100 {
+                    surface.extend((0..=40).map(|m| c + e * t + Vector3::z() * (h * (f64::from(m) / 20.0 - 1.0))));
+                }
+            }
+        }
+        let mut worst = f64::NEG_INFINITY;
+        for i in 0..18 {
+            for j in 0..14 {
+                for k in 0..5 {
+                    let p = Point3::new(-150.0 + 11.0 * f64::from(i), -25.0 + 11.5 * f64::from(j), -34.0 + 17.0 * f64::from(k));
+                    let claimed = field.distance(p);
+                    if claimed <= 0.0 {
+                        continue;
+                    }
+                    let nearest = surface.iter().map(|q| (q - p).norm()).fold(f64::INFINITY, f64::min);
+                    worst = worst.max(claimed - nearest);
+                }
+            }
+        }
+        assert!(worst < 1.0, "a claim stood {worst} mm further than the surface sampled a millimetre apart");
+    }
+
     /// **Two sections in parallel planes, set apart sideways, loft straight from one to the
     /// other with each held in its own plane** -- a wing's root and its swept tip, which is what
     /// the owner drew and was refused (2026-11-28): the centerline derived for them set off
@@ -6160,9 +6282,11 @@
         );
     }
 
-    /// **Sections in line, or not parallel, are lofted as they always were.** Two rings one
-    /// above the other have no lean to hold; a ring tilted from the other's plane sets the
-    /// derived centerline off along its own normal, the S the loft's design note rules.
+    /// **Sections in line are lofted as they always were, and so are sections turned so far
+    /// their planes cross beside them.** Two rings one above the other have no lean to hold; a
+    /// ring tilted a little from the other's plane is held in planes turning between theirs; one
+    /// tilted so far that the planes cross within reach sets the derived centerline off along
+    /// its own normal, the S the loft's design note rules.
     #[test]
     fn a_loft_leans_only_between_parallel_sections_that_are_out_of_line() {
         let mut doc = Document::new();
@@ -6186,6 +6310,7 @@
         let above = add(ring(Point3::new(0.0, 0.0, 60.0), 0.0));
         let aside = add(ring(Point3::new(25.0, 0.0, 60.0), 0.0));
         let tilted = add(ring(Point3::new(25.0, 0.0, 60.0), 0.2));
+        let steep = add(ring(Point3::new(25.0, 0.0, 60.0), 1.2));
         let parts = |a, b| {
             loft_parts(
                 &doc,
@@ -6198,8 +6323,10 @@
         };
         assert!(parts(low, above).lean.is_none(), "in line: nothing leans");
         assert!(parts(low, aside).lean.is_some(), "out of line and parallel: held as drawn");
-        let s = parts(low, tilted);
-        assert!(s.lean.is_none(), "not parallel: read square to the path, as ever");
+        let turned = parts(low, tilted).lean.expect("turned a little: held in turning planes");
+        assert!(turned.turn.is_some(), "and turned, not slid");
+        let s = parts(low, steep);
+        assert!(s.lean.is_none(), "turned too far: read square to the path, as ever");
         // And its path is the S: it leaves the low ring straight up, not toward the other.
         let leaves = (s.spine[1] - s.spine[0]).normalize();
         assert!(leaves.dot(&Vector3::z()) > 0.999, "setting off along the section's normal: {leaves:?}");

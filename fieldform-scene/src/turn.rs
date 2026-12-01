@@ -124,6 +124,17 @@ pub enum Turn {
         /// The curve whose start it reads.
         curve: CurveId,
     },
+    /// Taken from partway along a curve: `+Z` is the way the curve runs there, and the roll is
+    /// carried from the start without twisting, so planes along one curve are square to each
+    /// other (backlog item 85, the plane placement spec §3). Read through
+    /// [`crate::Frame::OnCurve`], as [`Turn::Tangent`] reads through `Frame::Tangent`, so a block
+    /// aimed at a curve at 0.3 and a plane standing on it at 0.3 face the same way.
+    OnCurve {
+        /// The curve it reads.
+        curve: CurveId,
+        /// How far along, 0 to 1 by arc length.
+        at: ParamRef,
+    },
 }
 
 impl Default for Turn {
@@ -175,7 +186,7 @@ impl Turn {
             Turn::Between { from, to } => {
                 Turn::Absorbed { nodes: [Some(*from), Some(*to)], curve: None }
             }
-            Turn::Along { curve } | Turn::Tangent { curve } => {
+            Turn::Along { curve } | Turn::Tangent { curve } | Turn::OnCurve { curve, .. } => {
                 Turn::Absorbed { nodes: [None, None], curve: Some(*curve) }
             }
             Turn::Absorbed { .. } => *self,
@@ -213,7 +224,7 @@ impl Turn {
     /// The curve this facing is taken from, if it is taken from one.
     pub(crate) fn curve(&self) -> Option<CurveId> {
         match self {
-            Turn::Along { curve } | Turn::Tangent { curve } => Some(*curve),
+            Turn::Along { curve } | Turn::Tangent { curve } | Turn::OnCurve { curve, .. } => Some(*curve),
             Turn::Absorbed { curve, .. } => *curve,
             _ => None,
         }
@@ -222,18 +233,20 @@ impl Turn {
     /// The same, to be redirected when curves are renumbered.
     pub(crate) fn curve_mut(&mut self) -> Option<&mut CurveId> {
         match self {
-            Turn::Along { curve } | Turn::Tangent { curve } => Some(curve),
+            Turn::Along { curve } | Turn::Tangent { curve } | Turn::OnCurve { curve, .. } => Some(curve),
             Turn::Absorbed { curve, .. } => curve.as_mut(),
             _ => None,
         }
     }
 
-    /// The numbers a typed turn is made of, so each can still be named and driven.
+    /// The numbers a typed turn is made of, so each can still be named and driven -- and how far
+    /// along a curve one taken from partway along it reads.
     ///
-    /// Empty for a taken one: there is no number to name, because the answer is elsewhere.
+    /// Empty for any other taken one: there is no number to name, because the answer is elsewhere.
     pub(crate) fn params(&self) -> impl Iterator<Item = &ParamRef> {
         let typed: &[ParamRef] = match self {
             Turn::By(xyz) => xyz,
+            Turn::OnCurve { at, .. } => std::slice::from_ref(at),
             _ => &[],
         };
         typed.iter()
@@ -243,6 +256,7 @@ impl Turn {
     pub(crate) fn params_mut(&mut self) -> Vec<&mut ParamRef> {
         match self {
             Turn::By(xyz) => xyz.iter_mut().collect(),
+            Turn::OnCurve { at, .. } => vec![at],
             _ => Vec::new(),
         }
     }
@@ -273,6 +287,12 @@ impl Serialize for Turn {
             Turn::Tangent { curve } => {
                 let mut map = serializer.serialize_map(Some(1))?;
                 map.serialize_entry("tangent", curve)?;
+                map.end()
+            }
+            Turn::OnCurve { curve, at } => {
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("on_curve", curve)?;
+                map.serialize_entry("at", at)?;
                 map.end()
             }
             // **Refused rather than guessed at**, which is the same rule the reader below
@@ -309,6 +329,13 @@ impl<'de> Deserialize<'de> for Turn {
         if let Some(curve) = object.get("tangent") {
             return Ok(Turn::Tangent {
                 curve: serde_json::from_value(curve.clone()).map_err(D::Error::custom)?,
+            });
+        }
+        if let Some(curve) = object.get("on_curve") {
+            let at = object.get("at").ok_or_else(|| D::Error::custom("a turn taken partway along a curve needs an \"at\""))?;
+            return Ok(Turn::OnCurve {
+                curve: serde_json::from_value(curve.clone()).map_err(D::Error::custom)?,
+                at: serde_json::from_value(at.clone()).map_err(D::Error::custom)?,
             });
         }
         match (object.get("from"), object.get("to"), object.get("along")) {

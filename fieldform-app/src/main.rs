@@ -24,6 +24,7 @@ mod menu_hover;
 mod preview;
 mod split_axis;
 mod sketch;
+mod plane_on_curve;
 mod surface_point;
 mod hole_tool;
 mod console_keys;
@@ -60,6 +61,7 @@ mod display_quality;
 mod app;
 mod graph_view;
 mod theme;
+mod formula_editor;
 mod app_state;
 mod console_log;
 mod stack_guard;
@@ -230,6 +232,8 @@ mod app_tests;
 mod image_tests;
 #[cfg(test)]
 mod written_tests;
+#[cfg(test)]
+mod plane_on_curve_tests;
 #[cfg(test)]
 mod family_tests;
 
@@ -960,6 +964,7 @@ impl eframe::App for App {
         self.help_windows(ui.ctx());
         self.keys_panel(ui.ctx());
         self.check_model_panel(ui.ctx());
+        self.formula_windows(ui.ctx());
         self.poll_surface_checks();
         self.import_options_window(ui.ctx());
         self.handle_keys(ui);

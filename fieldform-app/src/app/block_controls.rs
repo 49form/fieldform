@@ -1826,6 +1826,13 @@ impl App {
             }
         });
         ui.separator();
+        // **Standing partway along a curve** (backlog item 85): what it stands on, Along, and Fix
+        // here, above the rows its place and facing are made of.
+        let mut on_curve = None;
+        if let Some((curve, at)) = crate::plane_on_curve::on_curve_of(&Node::Plane { origin, flipped, turn }) {
+            on_curve = self.plane_on_curve_controls(ui, id, curve, at);
+            ui.separator();
+        }
         let new_origin = self.place_fields(ui, id, "At:", origin);
         // Where it is, then which way it faces, then what it is -- the order every
         // block follows. Typed as well as dragged: the manipulator still turns it and
@@ -1854,6 +1861,8 @@ impl App {
                 new_flipped = !new_flipped;
             }
         });
+        // Along or Fix here, from the lines above the rows, wins over what the rows said.
+        let (new_origin, new_turn) = on_curve.unwrap_or((new_origin, new_turn));
 
         if new_origin != origin || new_flipped != flipped || new_turn != turn {
             self.replace_node(

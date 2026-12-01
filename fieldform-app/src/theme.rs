@@ -72,6 +72,38 @@ pub(crate) const DIMMED: f32 = 0.5;
 /// is never mistaken for the line it measures.
 pub(crate) const ANALYSIS_COMB: egui::Color32 = egui::Color32::from_rgb(128, 168, 208);
 
+/// The formula editor's colours for the pieces of a formula that are not names of blocks
+/// (backlog item 170): numbers, the coordinates and the functions. Not family colours and not
+/// held to the checker, like [`ANALYSIS_COMB`], but kept clear of red, orange, amber and yellow
+/// by the test below, so a coloured formula never reads as a warning or an error -- those keep
+/// their own colours in the editor, where an unknown name and the piece a parse stopped at are
+/// drawn in them. A parameter is drawn on its family's tint, as a chip is.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CodeTokens {
+    pub(crate) number: Color32,
+    pub(crate) coord: Color32,
+    pub(crate) function: Color32,
+}
+
+/// On the dark theme's text field: light, so the text stays readable.
+static CODE_DARK: CodeTokens = CodeTokens {
+    number: Color32::from_rgb(0x8f, 0xd1, 0xa6),
+    coord: Color32::from_rgb(0x7c, 0xc4, 0xf8),
+    function: Color32::from_rgb(0xc9, 0xa2, 0xf0),
+};
+
+/// On the light theme's text field: the same hues, darker.
+static CODE_LIGHT: CodeTokens = CodeTokens {
+    number: Color32::from_rgb(0x1d, 0x7a, 0x4a),
+    coord: Color32::from_rgb(0x15, 0x65, 0xa8),
+    function: Color32::from_rgb(0x7a, 0x3f, 0xb8),
+};
+
+/// The formula editor's colours for the theme in use.
+pub(crate) fn code_tokens(dark: bool) -> &'static CodeTokens {
+    if dark { &CODE_DARK } else { &CODE_LIGHT }
+}
+
 /// A frame's corner radius, in points: the row's and the bar's outer corners.
 pub(crate) const FRAME_RADIUS: f32 = 3.0;
 
@@ -338,6 +370,25 @@ mod tests {
                 let hue = hsva.h * 360.0;
                 assert!(hsva.s < 0.05 || (70.0..=345.0).contains(&hue), "{family:?} at {hue:.0}°");
             }
+        }
+    }
+
+    /// The formula editor's colours keep the same distance from the warning and the error, so
+    /// the one red in a formula is the mistake; and they differ from each other, so a number
+    /// never reads as a coordinate.
+    #[test]
+    fn no_formula_colour_is_the_warning_or_the_error_colour() {
+        for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+            let t = code_tokens(visuals.dark_mode);
+            let all = [("number", t.number), ("coord", t.coord), ("function", t.function)];
+            for (name, c) in all {
+                assert_ne!(c, visuals.warn_fg_color);
+                assert_ne!(c, visuals.error_fg_color);
+                let hsva = egui::ecolor::Hsva::from(c);
+                let hue = hsva.h * 360.0;
+                assert!((70.0..=345.0).contains(&hue), "{name} at {hue:.0}°");
+            }
+            assert!(all[0].1 != all[1].1 && all[1].1 != all[2].1 && all[0].1 != all[2].1);
         }
     }
 }

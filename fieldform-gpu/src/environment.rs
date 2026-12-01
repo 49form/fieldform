@@ -895,16 +895,23 @@ pub enum EnvironmentChoice {
     /// to look. What it costs is `environment()` and `settings()` answering for something that is
     /// never sampled; see those.
     Normals,
+    /// One light from where the view is looking, and nothing else: no lamps round the room, no
+    /// shadow, no occlusion and no reflection -- what most CAD calls "no shadows" (backlog item
+    /// 116's second entry). Every face turned toward you is lit and a face turns darker only as it
+    /// turns away, so nothing on the part is a shadow or a highlight from somewhere else. The
+    /// studio's room is kept, dim, so a face turned away still has a shape.
+    Headlight,
 }
 
 impl EnvironmentChoice {
     /// Every choice, in the order the menu lists them.
-    pub const ALL: [EnvironmentChoice; 5] = [
+    pub const ALL: [EnvironmentChoice; 6] = [
         EnvironmentChoice::Studio,
         EnvironmentChoice::Showroom,
         EnvironmentChoice::Horizon,
         EnvironmentChoice::Zebra,
         EnvironmentChoice::Normals,
+        EnvironmentChoice::Headlight,
     ];
 
     /// The name the menu shows.
@@ -915,7 +922,14 @@ impl EnvironmentChoice {
             EnvironmentChoice::Horizon => "Horizon",
             EnvironmentChoice::Zebra => "Zebra stripes",
             EnvironmentChoice::Normals => "Normals",
+            EnvironmentChoice::Headlight => "Headlight",
         }
+    }
+
+    /// Whether the one light is the camera's own, and the room's lamps, shadow and occlusion are
+    /// off.
+    pub fn is_headlight(self) -> bool {
+        matches!(self, EnvironmentChoice::Headlight)
     }
 
     /// Whether this choice paints normals instead of lighting the surface.
@@ -943,6 +957,10 @@ impl EnvironmentChoice {
             EnvironmentChoice::Normals => {
                 "Each pixel's normal as a colour, lit by nothing: a mark that survives is in the \
                  geometry, one that vanishes was in the lighting."
+            }
+            EnvironmentChoice::Headlight => {
+                "One light from where you are looking, no shadows: every face toward you is lit, \
+                 and one turns darker only as it turns away."
             }
         }
     }
@@ -972,15 +990,16 @@ impl EnvironmentChoice {
     /// read as a ripple in the reflection being inspected.
     /// Not under normals either, where there is no lighting for it to darken — which is where
     /// this view's being *cheaper* than a lit one comes from, together with the lighting it skips.
+    /// Not under the headlight either, which is the view without shadows by definition.
     pub fn wants_occlusion(self) -> bool {
-        !matches!(self, EnvironmentChoice::Zebra | EnvironmentChoice::Normals)
+        !matches!(self, EnvironmentChoice::Zebra | EnvironmentChoice::Normals | EnvironmentChoice::Headlight)
     }
 
     /// Whether a reflection of the part in itself means anything here (item 54). Not under
     /// zebra, which would lay the part's own image over the very stripes being inspected; not
     /// under normals, which are not lit at all.
     pub fn wants_reflections(self) -> bool {
-        !matches!(self, EnvironmentChoice::Zebra | EnvironmentChoice::Normals)
+        !matches!(self, EnvironmentChoice::Zebra | EnvironmentChoice::Normals | EnvironmentChoice::Headlight)
     }
 
     pub(crate) fn environment(self) -> Box<dyn Environment> {
@@ -995,6 +1014,9 @@ impl EnvironmentChoice {
             // threading an `Option` through the renderer for a view that wants no room at all.
             // The studio's, so the maps are the ones the cache most likely already holds.
             EnvironmentChoice::Normals => Box::new(Studio::default()),
+            // The studio's room, dimmed by the look (`Look::for_environment`), so a face turned
+            // away from the one light still has a shape.
+            EnvironmentChoice::Headlight => Box::new(Studio::default()),
         }
     }
 
@@ -1009,6 +1031,7 @@ impl EnvironmentChoice {
             }
             // As the studio's, matching the maps above: nothing samples them.
             EnvironmentChoice::Normals => BakeSettings::default(),
+            EnvironmentChoice::Headlight => BakeSettings::default(),
         }
     }
 

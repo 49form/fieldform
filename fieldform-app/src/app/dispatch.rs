@@ -320,6 +320,10 @@ impl App {
             "curve.degree_menu" => self.open_degree_menu(),
             "part.set_material" => self.set_material_from_console(args),
             "part.critical" => self.critical_from_console(args),
+            // `verify target=<Expression block>` runs that block's Verify (backlog item 40), so it
+            // is reachable from the console as every other block is; bare, the part's promise and
+            // its critical surfaces, as before.
+            "part.verify" if args.get("target").is_some() => self.verify_written_from_console(args),
             "part.verify" => self.verify_from_console(),
             "cage.check" => self.check_from_console(),
             "select.loop" | "select.ring" | "select.grow" | "select.shrink" => self.select_along(op),

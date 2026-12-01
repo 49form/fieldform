@@ -454,6 +454,29 @@
         );
     }
 
+    /// **A twisted body's normal is turned back out of the frame it was read in.** The body is
+    /// read at the point unwound, so its normal is the unwound one; handed on as it was, a twisted
+    /// body was lit as though it were straight -- `gpu_matches_cpu`'s twisted bar 6.6 degrees off
+    /// the field's own gradient on average and 38 at the 99th percentile, 0.006 and 0.024 after,
+    /// and a vase wound 0.2 degrees a millimetre 19 off at the median.
+    #[test]
+    fn a_twisted_bodys_normal_is_turned_back_out_of_the_frame_it_was_read_in() {
+        let lit = ParamRef::Literal;
+        let doc = fieldform_scene::Document::new();
+        let mut graph = Graph::empty();
+        let bar = graph.add(Node::Cuboid {
+            edge: Default::default(),
+            centre: fieldform_scene::Place::At([lit(0.0); 3]),
+            size: [lit(40.0), lit(10.0), lit(100.0)],
+            turn: fieldform_scene::no_turn(),
+        });
+        graph.add(Node::Twist { input: bar.into(), degrees_per_mm: lit(0.9), frame: fieldform_scene::Frame::default() });
+        let program = generate(&doc, &graph).expect("the shader compiles");
+        validate(&program.source).expect("and validates");
+        let normals = &program.source[program.source.find("fn body_normal_0").expect("a body's normal")..];
+        assert!(normals.contains("twist_normal("), "the twist turns its body's normal back out");
+    }
+
     /// **A driven amount's change enters the normal of what it drives.** A morph whose `t`
     /// follows a ramp leans where `t` changes, by `(B − A)·∇t`, and an offset that varies with
     /// height by `−∇d`; the shader's normal is analytic and used to leave both out, so a knob

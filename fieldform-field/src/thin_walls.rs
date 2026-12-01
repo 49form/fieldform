@@ -46,20 +46,25 @@
 //! does not step where the nearest node changes. A field that steps there draws a crease
 //! across every fillet that crosses it.
 //!
-//! **What the mixture does not do is change no faster than a distance does**, and nothing here
-//! says otherwise yet: [`crate::ScalarField::lipschitz`] still reads one for a drafted extrude.
-//! Where two neighbouring nodes name pairs that read differently at a point, the reading changes
-//! as fast as they differ over a cell. Measured (`thin_rate_probe` in `fieldform-gpu`): behind the
-//! drafted wing that asked for all this, 0.2 % of pairs of points a quarter of a millimetre apart
-//! change faster than 1.05, the worst 1.43; on a tail whose two walls both curve, where the nodes
-//! name 59 pairs, 23. A bound is a bound however steep, so a march and a mesher's search for the
-//! surface are unaffected; what leans on the rate is a box's interval and a tile's operand mask,
-//! which can rule a drafted extrude out of a box it reads low in. Two remedies were tried and are
-//! not built: the largest of the readings of the 25 nodes about the nearest, each falling off
-//! over a cell and a half, which took that tail to 6.5 at up to 25 pairs read a sample; and each
-//! node choosing again among its neighbours' pairs, which changed nothing. The one that would
-//! settle it is the largest over every pair, which changes no faster than one does (2.2 on that
-//! tail), read from a list per cell of the pairs that can be largest in it.
+//! **What the mixture does not do is change no faster than a distance does**: where two
+//! neighbouring nodes name pairs that read differently at a point, the reading changes as fast as
+//! they differ over a cell. Measured (`thin_rate_probe` in `fieldform-gpu`): behind the drafted
+//! wing that asked for all this, 0.2 % of pairs of points a quarter of a millimetre apart change
+//! faster than 1.05, the worst 1.43; on a tail whose two walls both curve, where the nodes name 59
+//! pairs, 23. A bound is a bound however steep, so a march and a mesher's search for the surface
+//! are unaffected; what leans on the rate is a box's interval and a tile's operand mask, which
+//! could rule a drafted extrude out of a box it reads low in.
+//!
+//! **So the grid measures its own rate and the extrude reports it** ([`ThinGrid::rate`], ruled by
+//! the owner 2026-11-29). Three answers were put to the owner -- the project notes keep a decision
+//! record with all three and every measurement -- and the one first chosen, the largest over every
+//! pair read from a list per cell, was built and measured: right (the wing 0.998, that tail 1.41)
+//! and too dear, since an aerofoil's trailing edge is many near-equal pairs that no list could
+//! leave out, and the wing's drafts went from 63 ms to between 228 and 342. Its code is kept
+//! beside the record as a patch against this one. Two remedies were tried before that and
+//! dropped: the largest of the 25 nodes' pairs about the nearest, each falling off over a cell
+//! and a half (6.5 on that tail), and each node choosing again among its neighbours' pairs, which
+//! changed nothing.
 
 use nalgebra::{Point2, Vector2, Vector3};
 use rayon::prelude::*;
@@ -303,6 +308,9 @@ pub struct ThinGrid {
     /// One entry a node, row by row: which of `pairs` closes on it, or [`NO_PAIR`].
     nodes: Vec<u32>,
     pairs: Vec<ThinPair>,
+    /// How fast the reading changes at most across the section's plane, as measured over the
+    /// grid ([`Self::rate`]).
+    rate: f64,
 }
 
 /// A side of the boundary, as the search reads it.
@@ -468,7 +476,79 @@ impl ThinGrid {
         if pairs.is_empty() {
             return None;
         }
-        Some(Self { lo, cell, wide, high, nodes, pairs })
+        let mut grid = Self { lo, cell, wide, high, nodes, pairs, rate: 1.0 };
+        grid.rate = grid.measure_rate(points, deepest, slope);
+        Some(grid)
+    }
+
+    /// How fast [`Self::lift`] changes across the section's plane, at most, as measured: over
+    /// every cell a node of which names a pair, at three by three points of the cell, at four
+    /// insets to the deepest and under the draft either way, the reading against one a twentieth
+    /// of a cell off along each axis -- and an eighth again, and never below one. The plain
+    /// reading is the section's own distance plus the inset, as a rounded draft reads it.
+    ///
+    /// **Measured, not proved, as the owner's ruling has it** (2026-11-29): the mixture changes
+    /// fastest where neighbouring nodes' pairs read most apart, which moves smoothly over a cell,
+    /// so nine points a cell find it to within what the eighth covers -- held against a rate
+    /// read along lines a hundredth of a cell apart by `the_rate_said_covers_the_rate_read`.
+    fn measure_rate(&self, points: &[Point2<f64>], deepest: f64, slope: f64) -> f64 {
+        let n = points.len();
+        let section = |q: Point2<f64>| -> f64 {
+            let mut inside = false;
+            let mut nearest = f64::INFINITY;
+            for i in 0..n {
+                let (a, b) = (points[i], points[(i + 1) % n]);
+                if (a.y > q.y) != (b.y > q.y) && q.x < a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+                    inside = !inside;
+                }
+                let ab = b - a;
+                let along = ab.norm_squared();
+                let t = if along > 0.0 { ((q - a).dot(&ab) / along).clamp(0.0, 1.0) } else { 0.0 };
+                nearest = nearest.min((a + ab * t - q).norm());
+            }
+            if inside { -nearest } else { nearest }
+        };
+        let (across, up) = (self.wide - 1, self.high - 1);
+        let h = self.cell / 20.0;
+        let sweeps = [Carried { slope, ..Carried::FLAT }, Carried { slope: -slope, ..Carried::FLAT }];
+        let steepest = (0..across * up)
+            .into_par_iter()
+            .map(|at| {
+                let (i, j) = (at % across, at / across);
+                let named = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .iter()
+                    .any(|(di, dj)| self.nodes[(j + dj) * self.wide + i + di] != NO_PAIR);
+                if !named {
+                    return 0.0;
+                }
+                let mut steepest: f64 = 0.0;
+                for (fx, fy) in [(1.0, 1.0), (3.0, 1.0), (5.0, 1.0), (1.0, 3.0), (3.0, 3.0), (5.0, 3.0), (1.0, 5.0), (3.0, 5.0), (5.0, 5.0)] {
+                    let q = self.lo + Vector2::new(i as f64 + fx / 6.0, j as f64 + fy / 6.0) * self.cell;
+                    let (qx, qy) = (q + Vector2::new(h, 0.0), q + Vector2::new(0.0, h));
+                    let (d, dx, dy) = (section(q), section(qx), section(qy));
+                    for k in 1..=4 {
+                        let inset = deepest * k as f64 / 4.0;
+                        for sweep in sweeps {
+                            let here = self.lift(q, inset, sweep, d + inset);
+                            let along_x = self.lift(qx, inset, sweep, dx + inset) - here;
+                            let along_y = self.lift(qy, inset, sweep, dy + inset) - here;
+                            steepest = steepest.max(along_x.hypot(along_y) / h);
+                        }
+                    }
+                }
+                steepest
+            })
+            .reduce(|| 0.0, f64::max);
+        (steepest * 1.125).max(1.0)
+    }
+
+    /// How fast the reading can change across the section's plane, in millimetres a millimetre:
+    /// measured over the grid when it was built ([`Self::measure_rate`]), never below one. What a
+    /// drafted extrude whose section carries this grid reports as its rate
+    /// ([`crate::ScalarField::lipschitz`]), so that a box's interval and a tile's operand mask
+    /// allow for it.
+    pub fn rate(&self) -> f64 {
+        self.rate
     }
 
     /// The pair of `sides` that closes on `q`, as their places in the list, lesser first.
@@ -788,5 +868,76 @@ mod tests {
         };
         let (coarse, fine) = (steepest(grid.cell() * 0.08), steepest(grid.cell() * 0.01));
         assert!(fine <= 1.25 * coarse + 0.1, "{coarse} mm a millimetre seen coarsely and {fine} finely");
+    }
+
+    /// **The rate a grid says covers the rate its reading is read at**, along lines across each
+    /// section a hundredth of a cell at a time: on the kite, a tail whose upper wall is hollow, and
+    /// a tail whose walls both curve -- where the mixture reads 23 mm a millimetre, and says so.
+    #[test]
+    fn the_rate_said_covers_the_rate_read() {
+        let hollow_wall = vec![
+            Point2::new(-100.0, 0.0),
+            Point2::new(0.0, -4.0),
+            Point2::new(20.0, 0.0),
+            Point2::new(0.0, 12.0),
+            Point2::new(-50.0, 2.5),
+        ];
+        let n = 60;
+        let curved: Vec<Point2<f64>> = (0..=n)
+            .map(|k| {
+                let t = k as f64 / n as f64;
+                Point2::new(-100.0 + 200.0 * t, 60.0 * t * t * (1.0 - t))
+            })
+            .chain((1..n).rev().map(|k| {
+                let t = k as f64 / n as f64;
+                Point2::new(-100.0 + 200.0 * t, -30.0 * t * t * (1.0 - t))
+            }))
+            .collect();
+        for (name, points, deepest, slope) in
+            [("the kite", kite(), 3.0, 0.05), ("the hollow-walled tail", hollow_wall, 2.0, 0.05), ("the curved tail", curved, 3.0, 0.03)]
+        {
+            let grid = ThinGrid::build(&points, deepest, slope).expect("a tail");
+            let distance = |q: Point2<f64>| -> f64 {
+                let m = points.len();
+                let mut inside = false;
+                let mut nearest = f64::INFINITY;
+                for i in 0..m {
+                    let (a, b) = (points[i], points[(i + 1) % m]);
+                    if (a.y > q.y) != (b.y > q.y) && q.x < a.x + (q.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+                        inside = !inside;
+                    }
+                    let ab = b - a;
+                    let t = ((q - a).dot(&ab) / ab.norm_squared()).clamp(0.0, 1.0);
+                    nearest = nearest.min((a + ab * t - q).norm());
+                }
+                if inside { -nearest } else { nearest }
+            };
+            let step = grid.cell() * 0.01;
+            let mut read: f64 = 0.0;
+            for (from, way) in [
+                (Point2::new(-125.0, -6.0), Vector2::new(1.0, 0.08)),
+                (Point2::new(-110.0, 9.0), Vector2::new(0.5, -0.85)),
+                (Point2::new(-80.0, -10.0), Vector2::new(-0.15, 1.0)),
+                (Point2::new(-130.0, 0.5), Vector2::new(1.0, 0.0)),
+            ] {
+                let way = way.normalize();
+                for inset in [deepest * 0.3, deepest * 0.8] {
+                    let sweep = Carried { slope, ..Carried::FLAT };
+                    let mut last: Option<f64> = None;
+                    let mut along = 0.0;
+                    while along < 130.0 {
+                        let q = from + way * along;
+                        let reading = grid.lift(q, inset, sweep, distance(q) + inset);
+                        if let Some(last) = last {
+                            read = read.max((reading - last).abs() / step);
+                        }
+                        last = Some(reading);
+                        along += step;
+                    }
+                }
+            }
+            eprintln!("{name}: says {:.3}, read {read:.3}", grid.rate());
+            assert!(grid.rate() >= read, "{name}: the grid says {} and is read changing at {read}", grid.rate());
+        }
     }
 }

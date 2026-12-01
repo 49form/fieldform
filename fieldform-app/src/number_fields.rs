@@ -143,6 +143,10 @@ pub(crate) const TWIST_DEGREES: std::ops::RangeInclusive<f64> = -3600.0..=3600.0
 /// Where a block starts and ends along its path, as a percentage of the path's length.
 pub(crate) const PATH_PERCENT: std::ops::RangeInclusive<f64> = 0.0..=100.0;
 
+/// How far along a curve a plane or a frame stands, by the curve's length: 0 at its start, 1 at
+/// its end (backlog item 85).
+pub(crate) const ALONG_FRACTION: std::ops::RangeInclusive<f64> = 0.0..=1.0;
+
 /// What a new attractor pulls at: half, which is a visible effect well clear of folding in
 /// either direction. The block's panel is where it is changed afterwards.
 pub(crate) const DEFAULT_ATTRACT_STRENGTH: f64 = 0.5;

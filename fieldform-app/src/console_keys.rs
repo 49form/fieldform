@@ -245,6 +245,8 @@ pub const VERBS: &[Verb] = &[
                 key("on", &[]),
                 key("at", &[]),
                 key("facing", &[]),
+                // Several planes spread along a curve named by `on=` (backlog item 85).
+                key("count", &[]),
             ],
             not_read: &[],
         },
@@ -1136,7 +1138,8 @@ pub const VERBS: &[Verb] = &[
     Verb { op: "help.shortcuts", keys: Keys::Declared { reads: &[], not_read: &[] } },
     Verb { op: "image.save_again", keys: Keys::Declared { reads: &[], not_read: &[] } },
     Verb { op: "palette.open", keys: Keys::Declared { reads: &[], not_read: &[] } },
-    Verb { op: "part.verify", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    // `target=` an Expression block runs that block's Verify (backlog item 40).
+    Verb { op: "part.verify", keys: Keys::Declared { reads: &[switch("target")], not_read: &[] } },
     Verb { op: "profile.join", keys: Keys::Declared { reads: &[], not_read: &[] } },
     Verb { op: "profile.ungroup", keys: Keys::Declared { reads: &[], not_read: &[] } },
     Verb { op: "view.control_points", keys: Keys::Declared { reads: &[], not_read: &[] } },

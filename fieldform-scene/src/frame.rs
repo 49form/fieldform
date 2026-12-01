@@ -130,6 +130,15 @@ pub enum Frame {
         /// The curve whose start it sits at.
         curve: CurveId,
     },
+    /// Partway along a curve, facing the way it runs there, with the roll carried from the start
+    /// by the rotation-minimising frame so frames along one curve do not twist against each other
+    /// (backlog item 85, the plane placement spec §2–§3). `at` is 0 to 1 **by arc length**.
+    OnCurve {
+        /// The curve it sits on.
+        curve: CurveId,
+        /// How far along, 0 to 1 by arc length: clamped on an open curve, wrapped on a closed one.
+        at: ParamRef,
+    },
 }
 
 impl Default for Frame {
@@ -223,7 +232,7 @@ impl Frame {
     /// else a frame brings.
     pub fn curve_source(&self) -> Option<CurveId> {
         match self {
-            Frame::Along { curve } | Frame::Tangent { curve } => Some(*curve),
+            Frame::Along { curve } | Frame::Tangent { curve } | Frame::OnCurve { curve, .. } => Some(*curve),
             _ => None,
         }
     }
@@ -231,16 +240,18 @@ impl Frame {
     /// The same, to be redirected when curves are renumbered.
     pub(crate) fn curve_source_mut(&mut self) -> Option<&mut CurveId> {
         match self {
-            Frame::Along { curve } | Frame::Tangent { curve } => Some(curve),
+            Frame::Along { curve } | Frame::Tangent { curve } | Frame::OnCurve { curve, .. } => Some(curve),
             _ => None,
         }
     }
 
     /// The numbers this frame carries, so they take part in parameter resolution like any
-    /// other. A frame taken from a node carries none of its own.
+    /// other. A frame taken from a node carries none of its own; one partway along a curve carries
+    /// how far along.
     pub(crate) fn params(&self) -> impl Iterator<Item = &ParamRef> {
         let (origin, axis): (&[ParamRef], &[ParamRef]) = match self {
             Frame::At { origin, axis } => (origin, axis),
+            Frame::OnCurve { at, .. } => (std::slice::from_ref(at), &[]),
             _ => (&[], &[]),
         };
         origin.iter().chain(axis)
@@ -250,6 +261,7 @@ impl Frame {
     pub(crate) fn params_mut(&mut self) -> Vec<&mut ParamRef> {
         match self {
             Frame::At { origin, axis } => origin.iter_mut().chain(axis.iter_mut()).collect(),
+            Frame::OnCurve { at, .. } => vec![at],
             _ => Vec::new(),
         }
     }

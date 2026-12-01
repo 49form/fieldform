@@ -356,6 +356,7 @@ fn main() {
         Scene::LoftedG0,
         Scene::LoftedDerived,
         Scene::LoftedLeaning,
+        Scene::LoftedTurned,
         Scene::ThinLofted,
         Scene::ThinLoftedOpen,
         Scene::ThinSweptScaled,
@@ -1347,16 +1348,20 @@ enum Scene {
     /// **Two offset rings and no centerline** -- the spec's S-spine case (§9), and two things
     /// the scene above never reaches: a centerline that exists nowhere but in the loft's own
     /// build, uploaded as `CurveUse::LoftSpine`, and a loft of exactly two sections, where the
-    /// span loop runs no times and both end slopes are one-sided. The upper ring is tilted a
-    /// little toward the lower, since two rings in parallel planes are no longer joined by an S
-    /// (the scene below).
+    /// span loop runs no times and both end slopes are one-sided. The upper ring is tilted far
+    /// toward the lower, since two rings in parallel planes are no longer joined by an S, and
+    /// nor are two turned only a little apart (the scenes below).
     LoftedDerived,
     /// **The same two rings level, so they lie in parallel planes out of line**: lofted straight
     /// from one to the other with each held in its own plane, which is the upright loft read at
     /// a point slid back (`fieldform_field::Lean`) -- `loft_upright` going in, `loft_leant`
     /// bringing the normal out, and nine slots neither of the other lofts here pushes.
     LoftedLeaning,
-    /// The same two rings as walls, one-sided and thickening from one to the other, so the
+    /// **The upper ring turned a little about Y**: lofted straight with each in-between section
+    /// in a plane turned evenly between theirs (`fieldform_field::Turn`) -- `loft_turned_upright`
+    /// going in, `loft_turned_gap` and `loft_turned_leant` coming out, and eighteen slots.
+    LoftedTurned,
+    /// The same two rings as walls, turned so, one-sided and thickening from one to the other, so the
     /// band's fold and its two slots a section are measured.
     ThinLofted,
     /// Two open half-rings as a centred sheet with round ends: `loft_open_distance`.
@@ -1932,6 +1937,7 @@ impl Scene {
             Scene::LoftedG0 => "the same loft, straight from each section to the next",
             Scene::LoftedDerived => "two offset rings lofted along a centerline of the loft's own",
             Scene::LoftedLeaning => "two level rings out of line, lofted straight with each in its own plane",
+            Scene::LoftedTurned => "the upper ring turned a little, lofted straight in planes turning between theirs",
             Scene::ThinLofted => "the same rings as a one-sided wall thickening from one to the other",
             Scene::ThinLoftedOpen => "two offset half-rings lofted as a sheet with round ends",
             Scene::SweptTwistedWindow => {
@@ -3161,15 +3167,22 @@ impl Scene {
             return (doc, graph, vec![flat]);
         }
 
-        if matches!(self, Scene::LoftedDerived | Scene::LoftedLeaning | Scene::ThinLofted | Scene::ThinLoftedOpen) {
+        if matches!(
+            self,
+            Scene::LoftedDerived | Scene::LoftedLeaning | Scene::LoftedTurned | Scene::ThinLofted | Scene::ThinLoftedOpen
+        ) {
             let open = matches!(self, Scene::ThinLoftedOpen);
             // Two rings of one radius, a quarter of the cube apart in height and offset
-            // sideways by nearly as much, so the centerline the loft derives is an S setting
-            // off square to each -- and the section is read in the S's own frame. The upper one
-            // is turned a little about Y, toward the lower: level, the two lie in parallel
-            // planes, and those are joined by a straight line with each held in its own plane,
-            // which is the one scene here that leaves them level.
-            let turn: f64 = if matches!(self, Scene::LoftedLeaning) { 0.0 } else { 0.15 };
+            // sideways by nearly as much. Level, the two lie in parallel planes, joined by a
+            // straight line with each held in its own plane; turned a little about Y, toward
+            // the lower, the same line with each in-between section in a plane turning between
+            // theirs; turned far, too far for that, the centerline the loft derives is an
+            // S setting off square to each -- and the section is read in the S's own frame.
+            let turn: f64 = match self {
+                Scene::LoftedLeaning => 0.0,
+                Scene::LoftedDerived => 1.1,
+                _ => 0.15,
+            };
             let ring = |centre: Point3<f64>, r: f64, turn: f64| -> Vec<Point3<f64>> {
                 let across = |u: f64, v: f64| nalgebra::Vector3::new(u * turn.cos(), v, -u * turn.sin());
                 if open {
@@ -3212,7 +3225,7 @@ impl Scene {
                 ends: WallEnds::Round,
             };
             let sections = match self {
-                Scene::LoftedDerived | Scene::LoftedLeaning => vec![
+                Scene::LoftedDerived | Scene::LoftedLeaning | Scene::LoftedTurned => vec![
                     fieldform_scene::Outline::closed(low),
                     fieldform_scene::Outline::closed(high),
                 ],
@@ -3225,11 +3238,17 @@ impl Scene {
                 smooth: fieldform_scene::LoftSmooth::G1,
             });
             let built = loft_of(&doc, &graph, node);
-            assert_eq!(
-                built.lean().is_some(),
-                matches!(self, Scene::LoftedLeaning),
-                "the level rings lean and the turned ones are joined by an S"
-            );
+            let held = match built.lean() {
+                None => "square to an S",
+                Some(lean) if lean.turn.is_some() => "turned",
+                Some(_) => "slid",
+            };
+            let meant = match self {
+                Scene::LoftedLeaning => "slid",
+                Scene::LoftedDerived => "square to an S",
+                _ => "turned",
+            };
+            assert_eq!(held, meant, "the level rings slide, a little turned turn, and far turned are an S");
             assert!(
                 built.bend_share() < 0.5,
                 "the S bends to {:.2} of its fold, which is not the gentle case this scene is for",
@@ -5300,6 +5319,7 @@ impl Scene {
             | Scene::LoftedG0
             | Scene::LoftedDerived
             | Scene::LoftedLeaning
+            | Scene::LoftedTurned
             | Scene::ThinLofted
             | Scene::ThinLoftedOpen
             | Scene::Hollow

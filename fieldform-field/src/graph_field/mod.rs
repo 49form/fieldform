@@ -67,13 +67,13 @@ pub use pattern::{
 };
 pub use resolve::{
     AXIS_FLOOR, body_frame, ends_at, mirror_one_side, mirror_reaches_its_plane, placement_above,
-    reach_across_axis, resolve_frame,
+    reach_across_axis, resolve_frame, on_curve, fraction_along,
     resolve_pivot, resolve_place, resolve_place_for, rotation_from_z, sweep_direction,
     turn_rotation, with_turns_flattened,
 };
 pub use sections::{
     ExtrudeSection, block_wall, extrude_section, outline_miters, outline_wall, outline_wall_baked,
-    extrude_thin_inset, extrude_thinned, revolve_is_whole, revolve_wedge, sweep_lean_degrees, sweep_outline_section,
+    extrude_thin_inset, extrude_thin_rate, extrude_thinned, revolve_is_whole, revolve_wedge, sweep_lean_degrees, sweep_outline_section,
 };
 pub(crate) use resolve::resolve_point;
 use blend::{blend, blend_divisor, pattern_join_divisor, smooth_min_interval, tapered};
@@ -609,6 +609,9 @@ mod boolean_list_tests;
 
 #[cfg(test)]
 mod point_as_a_frame;
+
+#[cfg(test)]
+mod on_curve_tests;
 
 #[cfg(test)]
 mod body_frame_tests;

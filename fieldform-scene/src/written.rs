@@ -103,13 +103,21 @@ impl Written {
         self.parsed.as_ref().map(Expression::references).unwrap_or_default()
     }
 
-    /// Re-renders the text from the tree with the names `names` gives -- what a rename does to
-    /// every expression that read the renamed parameter. An unresolved text is left as it is.
+    /// Writes the names `names` gives into the text -- what a rename does to every expression
+    /// that read the renamed parameter. **Only the names change**: a formula laid out over
+    /// several lines keeps its lines and indentation (backlog item 170), where a parameter's
+    /// one-line expression is rendered afresh. An unresolved text is left as it is.
     pub fn rerender(&mut self, names: &dyn Fn(ParamId) -> String) {
         if let Some(parsed) = &mut self.parsed {
-            parsed.rerender(names);
+            parsed.rerender_keeping_layout(names);
             self.source = parsed.source().to_string();
         }
+    }
+
+    /// The text laid out by [`Expression::tidied`] with the names `names` gives, or `None` for a
+    /// text not yet resolved.
+    pub fn tidied(&self, names: &dyn Fn(ParamId) -> String, width: usize) -> Option<String> {
+        self.parsed.as_ref().map(|p| p.tidied(names, width))
     }
 }
 
@@ -141,5 +149,31 @@ mod tests {
         assert_eq!(WrittenClaim::from_word("exact"), Some(WrittenClaim::Distance));
         assert_eq!(WrittenClaim::from_word("bound"), Some(WrittenClaim::LowerBound));
         assert_eq!(WrittenClaim::from_word("maybe"), None);
+    }
+
+    /// A rename changes the names and nothing else, so a formula laid out over lines stays laid
+    /// out (backlog item 170) -- and a name inside another (`r` in `r2`) is not touched.
+    #[test]
+    fn a_rename_keeps_the_lines_and_spacing_the_formula_was_written_with() {
+        let (r, r2) = (ParamId::new(), ParamId::new());
+        let names = |n: &str| match n {
+            "r" => Some(r),
+            "r2" => Some(r2),
+            _ => None,
+        };
+        let typed = "sqrt(x*x + y*y)\n    - r   // keep\n    + 0.5e1 * r2";
+        // `//` is not a comment: this text does not parse, and a rename leaves it alone.
+        assert!(Written::parse(typed, &names).is_err());
+        let typed = "sqrt(x*x + y*y)\n    - r\n    + 0.5e1 * r2";
+        let mut w = Written::parse(typed, &names).unwrap();
+        w.rerender(&|id| if id == r { "radius".into() } else { "cap-2".into() });
+        assert_eq!(w.source(), "sqrt(x*x + y*y)\n    - radius\n    + 0.5e1 * [cap-2]");
+        let again = Written::parse(w.source(), &|n| match n {
+            "radius" => Some(r),
+            "cap-2" => Some(r2),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(again.expression().unwrap().tree(), w.expression().unwrap().tree());
     }
 }

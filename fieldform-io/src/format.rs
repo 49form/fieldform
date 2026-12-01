@@ -445,7 +445,13 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// changes no shape, so a 3.39 build draws every body as saved, lit by the view's own lights, and
 /// carries the entry through. Left out while there is no block. (Written as 3.39 on its branch;
 /// the notebook took that minor when it reached master.)
-pub(crate) const FORMAT_MINOR: u32 = 40;
+///
+/// 3.41 lets a place, a turn and a frame stand partway along a curve (2026-11-29, backlog item 85):
+/// a place or a turn `{ "on_curve": <curve>, "at": <number> }`, a frame `{ "on_curve": { "curve":
+/// <curve>, "at": <number> } }`, `at` 0 to 1 by arc length. Every other place, turn and frame is
+/// written exactly as before. A 3.40 build refuses a document holding one by its unknown shape,
+/// which is the intended refusal: it cannot say where the plane stands.
+pub(crate) const FORMAT_MINOR: u32 = 41;
 
 /// Why a `.fform` container or the document in it could not be read or written.
 #[derive(thiserror::Error, Debug)]

@@ -261,7 +261,14 @@ pub fn loft_parts(
         .and_then(|first| crate::plane_of(first))
         .map(|(_, normal)| rotation_from_z(normal) * Vector3::x())
         .unwrap_or_else(Vector3::x);
-    let lean = crate::Lean::of(&walked, &path);
+    // Held in their own planes along a straight path: parallel sections slid, and two whose
+    // planes turn, on the straight path derived for them, turned ([`crate::Lean::turned`]).
+    //
+    // A thin loft's band puts material past its curves, so a turned lean's region grows by it;
+    // if the planes then cross inside it, the sections are read square to the straight path.
+    let band = wall.as_ref().map_or(0.0, |wall| wall.outer());
+    let lean = crate::Lean::of(&walked, &path)
+        .or_else(|| if derived { crate::Lean::turned(&walked).and_then(|turned| turned.grown(band)) } else { None });
     let parts = LoftParts { sections: walked, spine: path, spine_corners, seed, derived, wall, lean };
     if let Ok(mut kept) = WALKED.lock() {
         kept.insert(0, (key, parts.clone()));
@@ -409,8 +416,10 @@ pub(crate) fn build_loft(
     // own plane, to where the path stands square to them ([`crate::Lean`]), and the loft that
     // makes told to read every point slid back the same way. The seed lies in the sections'
     // plane, which the slide leaves alone.
+    //
+    // A turned lean's region holds every section and the path, by construction.
     let slid = |points: &Vec<Point3<f64>>| -> Vec<Point3<f64>> {
-        match parts.lean {
+        match &parts.lean {
             Some(lean) => points.iter().map(|p| lean.upright(*p)).collect(),
             None => points.clone(),
         }

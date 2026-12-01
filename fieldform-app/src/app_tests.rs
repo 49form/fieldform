@@ -1033,6 +1033,63 @@ fn t5_another_command_keeps_the_pending_one_first() {
     );
 }
 
+/// **A second revolve from the menu turns about its own profile, not about the last one's.** A
+/// session remembers what its block was kept with and starts the next from it (§3.2), and a
+/// revolve's axis was among what it kept -- but the axis is laid beside the profile it is made
+/// from (`axis_beside`), as much a part of what the block is made from as the profile. So the
+/// second profile drawn in a document was revolved about the first's axis: through itself, and
+/// refused, or into a ring about a line it was nowhere near. Reported by the owner as "I can't
+/// have more than one revolve in a document", since deleting the first revolve and drawing a new
+/// profile where the first had been made it work.
+#[test]
+fn a_second_revolve_from_the_menu_turns_about_its_own_profile() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    for line in [
+        // A lens against the Z axis, and a square 100 mm along X.
+        "line p0=0,0,0 p1=0,0,40 'axis1'",
+        "curve2 p=0,0,40;30,0,20;0,0,0 'arc1'",
+        "line p0=100,0,0 p1=100,0,40 'b1'",
+        "line p0=100,0,40 p1=130,0,40 'b2'",
+        "line p0=130,0,40 p1=130,0,0 'b3'",
+        "line p0=130,0,0 p1=100,0,0 'b4'",
+    ] {
+        app.run_command(line);
+    }
+    frame(&mut app, Vec::new());
+    let mut revolve = |curve: &str| -> NodeId {
+        let id = app.curve_named(curve).expect("drawn");
+        app.select_curve(id);
+        app.invoke_command(by("create.revolve"));
+        frame(&mut app, Vec::new());
+        let block = app.tools.session.as_ref().unwrap_or_else(|| panic!("the revolve of {curve} is pending")).block;
+        frame(&mut app, vec![key(egui::Key::Enter)]);
+        assert!(app.tools.session.is_none(), "kept");
+        block
+    };
+    let (first, second) = (revolve("arc1"), revolve("b1"));
+    let beside = |curve: &str| {
+        let id = app.curve_named(curve).expect("drawn");
+        let found = fieldform_field::profile_loop(&app.doc, id, None).expect("a loop");
+        fieldform_field::axis_beside(&found.points).expect("an axis beside it")
+    };
+    for (block, curve) in [(first, "arc1"), (second, "b1")] {
+        let Some(Node::Revolve { frame: fieldform_scene::Frame::At { origin, axis }, .. }) = app.part_graph().node(block) else {
+            panic!("{curve}'s revolve is placed by a frame of its own");
+        };
+        let number = |p: &ParamRef| app.doc.resolve(p).expect("a number");
+        let (at, along) = beside(curve);
+        let origin = Point3::new(number(&origin[0]), number(&origin[1]), number(&origin[2]));
+        let axis = Vector3::new(number(&axis[0]), number(&axis[1]), number(&axis[2]));
+        assert!((origin - at).cross(&along).norm() < 1e-6, "{curve} turns about a line through {origin:?}, not beside it at {at:?}");
+        assert!(axis.normalize().cross(&along).norm() < 1e-6, "{curve} turns about {axis:?}, not {along:?}");
+    }
+    assert!(
+        GraphField::compile_graph(&app.doc, app.part_graph(), 1e-3).is_ok(),
+        "both revolves build"
+    );
+}
+
 // ------------------------------------------------------------------------------------- T6
 
 /// One character typed, as egui hears it: the key, where it has one, and the text.
@@ -2508,6 +2565,76 @@ fn a_zip_weld_closes_a_tube_in_one_step() {
     assert_eq!(app.cage().euler_characteristic(), 0, "a torus");
     app.run_command("undo");
     assert!(app.cage().is_open(), "one undo step puts the tube back");
+}
+
+/// **A reorder of the block list is a step on the history** (backlog item 60): a drag that puts a
+/// body first is undone and redone like any edit, and "back to the order they were made" is a
+/// step too, undone to the order it cleared.
+#[test]
+fn a_reorder_of_the_block_list_is_undone_and_redone() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    for line in ["sphere radius=5 'a'", "cube size=10 'b'", "sphere radius=3 centre=20,0,0 'c'"] {
+        app.run_command(line);
+    }
+    frame(&mut app, Vec::new());
+    let (a, b, c) = (app.node_named("a").unwrap(), app.node_named("b").unwrap(), app.node_named("c").unwrap());
+    let listed = |app: &App| app.doc.listed_bodies(app.part_graph());
+    assert_eq!(listed(&app), vec![a, b, c], "the order they were made");
+    app.arrange_block(c, a);
+    frame(&mut app, Vec::new());
+    assert_eq!(listed(&app), vec![c, a, b], "dragged to the top");
+    app.run_command("undo");
+    frame(&mut app, Vec::new());
+    assert_eq!(listed(&app), vec![a, b, c], "undone");
+    assert!(app.doc.arrangement.is_empty(), "with nothing left written down");
+    app.run_command("redo");
+    frame(&mut app, Vec::new());
+    assert_eq!(listed(&app), vec![c, a, b], "redone");
+    app.clear_arrangement();
+    frame(&mut app, Vec::new());
+    assert_eq!(listed(&app), vec![a, b, c], "back to the order they were made");
+    app.run_command("undo");
+    frame(&mut app, Vec::new());
+    assert_eq!(listed(&app), vec![c, a, b], "and that undoes too");
+}
+
+/// **A section's rename field lets go** (backlog item 169): it opens with the whole name selected,
+/// what is typed replaces it, Enter keeps it and closes the field -- which then leaves the keys
+/// alone -- and Escape leaves the name as it was. Before, the field asked for the focus every frame
+/// and took it straight back from Enter, so it never closed.
+#[test]
+fn a_sections_rename_field_keeps_the_name_on_enter_and_lets_go() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("sphere radius=5 'ball'");
+    app.run_command("notebook add=\"Wheels\"");
+    frame(&mut app, Vec::new());
+    let wheels = app.doc.notebook.named("Wheels").expect("added");
+    let section_of = |app: &App, id| app.doc.notebook.shown().into_iter().find(|s| s.id == id).expect("the section");
+    let draft = |app: &App| app.egui_ctx.data(|d| d.get_temp::<String>(egui::Id::new(("section rename", wheels))));
+    let field = egui::Id::new(("section rename field", wheels));
+
+    crate::app::notebook_sections::open_rename(&app.egui_ctx, &section_of(&app, wheels));
+    frame(&mut app, Vec::new());
+    assert!(app.egui_ctx.memory(|m| m.has_focus(field)), "the field opens with the focus");
+    frame(&mut app, vec![egui::Event::Text("Rims".to_string())]);
+    assert_eq!(draft(&app).as_deref(), Some("Rims"), "typing replaced the whole name");
+    frame(&mut app, vec![key(egui::Key::Enter)]);
+    frame(&mut app, Vec::new());
+    assert_eq!(section_of(&app, wheels).name, "Rims", "Enter kept the name");
+    assert_eq!(draft(&app), None, "and closed the field");
+    assert!(!app.egui_ctx.memory(|m| m.has_focus(field)), "which no longer has the keys");
+    frame(&mut app, Vec::new());
+    assert_eq!(draft(&app), None, "and stays closed");
+
+    crate::app::notebook_sections::open_rename(&app.egui_ctx, &section_of(&app, wheels));
+    frame(&mut app, Vec::new());
+    frame(&mut app, vec![egui::Event::Text("Spokes".to_string())]);
+    frame(&mut app, vec![key(egui::Key::Escape)]);
+    frame(&mut app, Vec::new());
+    assert_eq!(section_of(&app, wheels).name, "Rims", "Escape left the name as it was");
+    assert_eq!(draft(&app), None);
 }
 
 /// **The notebook's sections, from the console** (backlog item 112, phase B): a section added,

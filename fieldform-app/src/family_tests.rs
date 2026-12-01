@@ -360,7 +360,7 @@ fn the_deepest_reference_model_draws_every_frame_inside_its_holders() {
 
 /// One frame of the whole interface, `size` points at one pixel a point, its textures handed to
 /// the app's renderer, and its shapes tessellated for drawing.
-fn run_frame(app: &mut App, size: (u32, u32)) -> (Vec<egui::ClippedPrimitive>, f32) {
+pub(crate) fn run_frame(app: &mut App, size: (u32, u32)) -> (Vec<egui::ClippedPrimitive>, f32) {
     let ctx = app.egui_ctx.clone();
     let mut input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0 as f32, size.1 as f32))),
@@ -384,7 +384,7 @@ fn run_frame(app: &mut App, size: (u32, u32)) -> (Vec<egui::ClippedPrimitive>, f
 
 /// One frame of the whole interface, drawn by egui's own wgpu renderer — the app's, so the
 /// viewport's paint callbacks find their resources — into a texture and read back as RGBA.
-fn interface_image(app: &mut App, size: (u32, u32)) -> image::RgbaImage {
+pub(crate) fn interface_image(app: &mut App, size: (u32, u32)) -> image::RgbaImage {
     use eframe::egui_wgpu::{wgpu, ScreenDescriptor};
     let (jobs, ppp) = run_frame(app, size);
     let state = app.wgpu_render_state.clone();

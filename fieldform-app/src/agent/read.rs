@@ -269,6 +269,28 @@ impl App {
         for id in fieldform_field::approximate_blends(&self.doc, graph) {
             add("approximate_blend", Some(id), self, "a blend against a field that is only a lower bound on distance: the radius is not the radius asked for (the fillet is up to about 1.7x larger)".into());
         }
+        // **A written field that claims more room than it has.** An Expression block's divisor
+        // and claim are its author's, and the panel's Verify measures them only when pressed; a
+        // vase built from three of them with their divisors left at one changed up to five
+        // millimetres a millimetre, so its rays stepped through a 5 mm wall -- whole from near,
+        // gone from two metres -- and nothing here said why. The same measurement Verify takes.
+        for id in &ids {
+            if matches!(graph.node(*id), Some(Node::Expression { .. }))
+                && let Ok(Some(verdict)) = crate::app::written_panel::measure_written(&self.doc, graph, *id)
+                && verdict.overstatement > 1e-9
+            {
+                let keeps = verdict.suggested.map(|k| format!(" A divisor of {k:.2} keeps the claim.")).unwrap_or_default();
+                add(
+                    "expression_overstates",
+                    Some(*id),
+                    self,
+                    format!(
+                        "claims never to overstate the distance and overstates it by {:.1} mm: rays step through its surface, so it is drawn with pieces missing, more of them the further off the view.{keeps}",
+                        verdict.overstatement,
+                    ),
+                );
+            }
+        }
         // An empty part has nothing to evaluate, which is a blank page and not a fault.
         if graph.nodes().next().is_some()
             && let Some(why) = self.compile_error()

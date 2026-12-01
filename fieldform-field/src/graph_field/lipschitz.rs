@@ -133,10 +133,12 @@ fn lipschitz_of_node(document: &Document, graph: &Graph, node: NodeId, depth: us
         | Node::Loft { .. }
         // Both are built from a true 2D distance and placed by a rigid motion, so neither
         // changes the rate at which the value moves.
-        | Node::Extrude { .. }
         | Node::Revolve { .. }
         | Node::Lattice { .. }
         | Node::Unknown(_) => 1.0,
+        // The same, but behind a tail its draft has eaten: there the reading mixes the pairs of
+        // walls its section's grid names, and changes as fast as the grid measured.
+        Node::Extrude { .. } => super::extrude_thin_rate(document, node),
     }
 }
 

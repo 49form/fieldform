@@ -340,6 +340,23 @@ impl Expression {
     pub(crate) fn rerender(&mut self, names: &dyn Fn(ParamId) -> String) {
         self.source = self.rendered(names);
     }
+
+    /// A rename that keeps the text as it was typed, with only the names changed: what a field
+    /// expression laid out over several lines needs, where a fresh rendering would put it back on
+    /// one (backlog item 170). Falls back to the fresh rendering if the text and the tree do not
+    /// line up, which they always do for a text parsed into this tree.
+    pub(crate) fn rerender_keeping_layout(&mut self, names: &dyn Fn(ParamId) -> String) {
+        self.source = renamed_in_place(&self.source, &self.expr, names).unwrap_or_else(|| self.rendered(names));
+    }
+
+    /// The tree written out with line breaks, for an editor's Tidy (backlog item 170): on one
+    /// line when it fits in `width` characters, and otherwise broken at its loosest operators --
+    /// each further operand of a sum on its own line, an operator first and indented under the
+    /// first -- and inside a call too long for its line, one argument a line. Parenthesised as
+    /// [`Self::rendered`] is, so parsing it gives the same tree back.
+    pub fn tidied(&self, names: &dyn Fn(ParamId) -> String, width: usize) -> String {
+        self.expr.pretty(names, 0, width.max(8))
+    }
 }
 
 impl Expr {
@@ -434,6 +451,63 @@ impl Expr {
                 let inner: Vec<String> = args.iter().map(|a| a.render(names)).collect();
                 format!("{}({})", function.name(), inner.join(", "))
             }
+        }
+    }
+}
+
+impl Expr {
+    /// [`Self::render`] laid out over lines for [`Expression::tidied`]: `indent` is the column
+    /// this starts at, so the lines after the first are written from there.
+    fn pretty(&self, names: &dyn Fn(ParamId) -> String, indent: usize, width: usize) -> String {
+        let flat = self.render(names);
+        if indent + flat.chars().count() <= width {
+            return flat;
+        }
+        let pad = |n: usize| " ".repeat(n);
+        match self {
+            // A run of operators of one precedence, read as the parser built it: the left child
+            // of each is the run so far. The power is not broken -- it is never long on its own.
+            Expr::Binary(op, ..) if *op != BinOp::Pow => {
+                let p = op.precedence();
+                let mut rest: Vec<(BinOp, &Expr)> = Vec::new();
+                let mut first = self;
+                while let Expr::Binary(o, l, r) = first
+                    && *o != BinOp::Pow
+                    && o.precedence() == p
+                {
+                    rest.push((*o, r));
+                    first = l;
+                }
+                rest.reverse();
+                // As `render` decides: a looser child needs parentheses on either side, and an
+                // equal one on the right, since these operators associate left.
+                let operand = |e: &Expr, needs: bool, at: usize| {
+                    if needs { format!("({})", e.pretty(names, at + 1, width.saturating_sub(1))) } else { e.pretty(names, at, width) }
+                };
+                let mut out = operand(first, first.precedence() < p, indent);
+                for (o, r) in rest {
+                    let at = indent + 2;
+                    out.push('\n');
+                    out.push_str(&pad(at));
+                    out.push_str(o.symbol());
+                    out.push(' ');
+                    out.push_str(&operand(r, r.precedence() <= p, at + o.symbol().len() + 1));
+                }
+                out
+            }
+            Expr::Call(function, args) => {
+                let inner = indent + 4;
+                // Each argument but the last is followed by its comma, so it has one less to fit.
+                let last = args.len().saturating_sub(1);
+                let lines: Vec<String> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| format!("{}{}", pad(inner), a.pretty(names, inner, if i < last { width.saturating_sub(1) } else { width })))
+                    .collect();
+                format!("{}(\n{}\n{})", function.name(), lines.join(",\n"), pad(indent))
+            }
+            Expr::Neg(x) if x.precedence() < 5 => format!("-({})", x.pretty(names, indent + 2, width.saturating_sub(1))),
+            _ => flat,
         }
     }
 }
@@ -604,8 +678,35 @@ impl Token {
     }
 }
 
-/// Splits the text into tokens, each with the character offset it starts at.
+/// Splits the text into tokens, each with the character offset it starts at: the scan, stopped
+/// at the first piece of text that is not part of an expression.
 fn lex(text: &str) -> Result<Vec<(Token, usize)>, ParseError> {
+    let scanned = scan(text);
+    let mut out = Vec::with_capacity(scanned.len() + 1);
+    for piece in scanned {
+        match piece.token {
+            Ok(token) => out.push((token, piece.start)),
+            Err(message) => return Err(ParseError { offset: piece.start, message }),
+        }
+    }
+    out.push((Token::End, text.chars().count()));
+    Ok(out)
+}
+
+/// One piece of a text as the scanner read it: a token, or why the characters it covers are not
+/// part of an expression. Offsets are characters from nought, `end` exclusive.
+struct Scanned {
+    token: Result<Token, String>,
+    start: usize,
+    end: usize,
+}
+
+/// **The one reading of a text into tokens**, for the parser and for an editor that colours it
+/// (backlog item 170): every piece of the text in order, whitespace skipped -- line breaks
+/// included, so a formula may be laid out over several lines -- and a piece that is not part of
+/// an expression recorded where it stands and stepped over, so the colouring of a text with a
+/// mistake in it goes on past the mistake. The parser stops at the first such piece.
+fn scan(text: &str) -> Vec<Scanned> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut at = 0;
@@ -628,8 +729,8 @@ fn lex(text: &str) -> Result<Vec<(Token, usize)>, ParseError> {
             _ => None,
         };
         if let Some(token) = single {
-            out.push((token, start));
             at += 1;
+            out.push(Scanned { token: Ok(token), start, end: at });
             continue;
         }
         let starts_number =
@@ -653,23 +754,21 @@ fn lex(text: &str) -> Result<Vec<(Token, usize)>, ParseError> {
                 }
             }
             let text: String = chars[start..at].iter().collect();
-            let value: f64 = text.parse().map_err(|_| ParseError {
-                offset: start,
-                message: format!("`{text}` is not a number"),
-            })?;
-            // `1e999` parses as infinity, which is refused here rather than allowed to fail at
-            // evaluation as "inf is not a number" — the mistake is in the text.
-            if !value.is_finite() {
-                return Err(ParseError { offset: start, message: format!("`{text}` is too large") });
-            }
-            out.push((Token::Number(value), start));
+            let token = match text.parse::<f64>() {
+                Err(_) => Err(format!("`{text}` is not a number")),
+                // `1e999` parses as infinity, which is refused here rather than allowed to fail
+                // at evaluation as "inf is not a number" — the mistake is in the text.
+                Ok(value) if !value.is_finite() => Err(format!("`{text}` is too large")),
+                Ok(value) => Ok(Token::Number(value)),
+            };
+            out.push(Scanned { token, start, end: at });
             continue;
         }
         if c == '_' || c.is_ascii_alphabetic() {
             while at < chars.len() && (chars[at] == '_' || chars[at].is_ascii_alphanumeric()) {
                 at += 1;
             }
-            out.push((Token::Ident(chars[start..at].iter().collect()), start));
+            out.push(Scanned { token: Ok(Token::Ident(chars[start..at].iter().collect())), start, end: at });
             continue;
         }
         // A name an expression could not otherwise say -- `[cap-1]`, `[wall 2]` -- in square
@@ -678,26 +777,163 @@ fn lex(text: &str) -> Result<Vec<(Token, usize)>, ParseError> {
         if c == '[' {
             let Some(close) = chars[at + 1..].iter().position(|&d| d == ']').map(|p| at + 1 + p)
             else {
-                return Err(ParseError {
-                    offset: start,
-                    message: "`[` without a closing `]`".into(),
-                });
+                // The rest of the text is the unclosed name: nothing after it can be read.
+                out.push(Scanned { token: Err("`[` without a closing `]`".into()), start, end: chars.len() });
+                break;
             };
             let name: String = chars[at + 1..close].iter().collect();
-            if name.trim().is_empty() {
-                return Err(ParseError { offset: start, message: "`[]` names nothing".into() });
-            }
-            out.push((Token::Ident(name), start));
             at = close + 1;
+            let token = if name.trim().is_empty() { Err("`[]` names nothing".into()) } else { Ok(Token::Ident(name)) };
+            out.push(Scanned { token, start, end: at });
             continue;
         }
-        return Err(ParseError {
-            offset: start,
-            message: format!("`{c}` is not part of an expression"),
-        });
+        at += 1;
+        out.push(Scanned { token: Err(format!("`{c}` is not part of an expression")), start, end: at });
     }
-    out.push((Token::End, chars.len()));
-    Ok(out)
+    out
+}
+
+/// What a piece of a formula is, for an editor to colour it (backlog item 170). Read off the
+/// scanner and the names the parser would look up, so the colouring and the parse never
+/// disagree about what a piece of text is.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Piece {
+    /// A number as typed.
+    Number,
+    /// `x`, `y` or `z` in a field expression.
+    Coord,
+    /// A name followed by `(` that is one of [`Function::ALL`].
+    Function,
+    /// A name that is one of the document's parameters.
+    Param,
+    /// A name that is none of those -- `foo`, `pi`, a function that does not exist -- which the
+    /// parser refuses where it stands.
+    Unknown,
+    /// `+`, `-`, `*`, `/` or `^`.
+    Operator,
+    /// `(`.
+    Open,
+    /// `)`.
+    Close,
+    /// `,` between a function's arguments.
+    Comma,
+    /// Characters that are not part of an expression at all: `$`, `1.2.3`, an unclosed `[`.
+    Invalid,
+}
+
+/// One coloured stretch of a formula: characters `start..end` from nought, and what they are.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Highlight {
+    /// The first character, from nought.
+    pub start: usize,
+    /// One past the last character.
+    pub end: usize,
+    /// What the stretch is.
+    pub piece: Piece,
+}
+
+/// Every piece of `text` in order with what it is, `names` saying what each name resolves to as
+/// it does for [`Expression::parse_in`]. Whitespace is not a piece. Never fails: a text with a
+/// mistake in it is coloured up to and past the mistake, which is marked [`Piece::Unknown`] or
+/// [`Piece::Invalid`].
+pub fn highlight_in(text: &str, names: &dyn Fn(&str) -> Option<Name>) -> Vec<Highlight> {
+    let scanned = scan(text);
+    let mut out = Vec::with_capacity(scanned.len());
+    for (i, piece) in scanned.iter().enumerate() {
+        let next_opens = matches!(scanned.get(i + 1).map(|n| &n.token), Some(Ok(Token::Open)));
+        let kind = match &piece.token {
+            Err(_) => Piece::Invalid,
+            Ok(Token::Number(_)) => Piece::Number,
+            Ok(Token::Ident(name)) if next_opens => {
+                if Function::named(name).is_some() { Piece::Function } else { Piece::Unknown }
+            }
+            // `pi` is refused before any lookup, as the parser refuses it.
+            Ok(Token::Ident(name)) if name == "pi" => Piece::Unknown,
+            Ok(Token::Ident(name)) => match names(name) {
+                Some(Name::Param(_)) => Piece::Param,
+                Some(Name::Coord(_)) => Piece::Coord,
+                None => Piece::Unknown,
+            },
+            Ok(Token::Plus | Token::Minus | Token::Star | Token::Slash | Token::Caret) => Piece::Operator,
+            Ok(Token::Open) => Piece::Open,
+            Ok(Token::Close) => Piece::Close,
+            Ok(Token::Comma) => Piece::Comma,
+            Ok(Token::End) => continue,
+        };
+        out.push(Highlight { start: piece.start, end: piece.end, piece: kind });
+    }
+    out
+}
+
+/// [`highlight_in`] in the field scope: `x`, `y` and `z` the coordinates, every other name a
+/// parameter through `names` -- the scope [`Expression::parse_field`] reads.
+pub fn highlight_field(text: &str, names: &dyn Fn(&str) -> Option<ParamId>) -> Vec<Highlight> {
+    highlight_in(text, &|name| match Axis::named(name) {
+        Some(axis) => Some(Name::Coord(axis)),
+        None => names(name).map(Name::Param),
+    })
+}
+
+/// The character where the piece the parser stopped at ends, for underlining the whole of it
+/// rather than its first character: the scanned piece starting at `offset`, or one character
+/// on (or nothing, at the end of the text).
+pub fn parse_error_end(text: &str, offset: usize) -> usize {
+    let len = text.chars().count();
+    scan(text).iter().find(|p| p.start == offset).map_or((offset + 1).min(len), |p| p.end)
+}
+
+/// The text with each parameter's name replaced by the one `names` gives, **every other
+/// character kept as typed** -- line breaks, indentation, spacing, the way numbers were
+/// written -- so a rename leaves a laid-out formula laid out. `None` when the text's names and
+/// numbers do not line up one for one with the tree's leaves, which a text parsed into this
+/// tree always does; the caller then renders afresh.
+///
+/// The tree's leaves, read left to right, are the text's numbers and names in the order they
+/// were written: no rule of the grammar reorders an operand, folds a constant or drops one.
+fn renamed_in_place(source: &str, tree: &Expr, names: &dyn Fn(ParamId) -> String) -> Option<String> {
+    fn leaves<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+        match e {
+            Expr::Number(_) | Expr::Param(_) | Expr::Coord(_) => out.push(e),
+            Expr::Neg(x) => leaves(x, out),
+            Expr::Binary(_, l, r) => {
+                leaves(l, out);
+                leaves(r, out);
+            }
+            Expr::Call(_, args) => args.iter().for_each(|a| leaves(a, out)),
+        }
+    }
+    let mut tree_leaves = Vec::new();
+    leaves(tree, &mut tree_leaves);
+    let scanned = scan(source);
+    let text_leaves: Vec<&Scanned> = scanned
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| match &p.token {
+            Ok(Token::Number(_)) => true,
+            Ok(Token::Ident(_)) => !matches!(scanned.get(i + 1).map(|n| &n.token), Some(Ok(Token::Open))),
+            _ => false,
+        })
+        .map(|(_, p)| p)
+        .collect();
+    if text_leaves.len() != tree_leaves.len() {
+        return None;
+    }
+    let chars: Vec<char> = source.chars().collect();
+    let mut out = String::with_capacity(source.len());
+    let mut at = 0;
+    for (piece, leaf) in text_leaves.iter().zip(&tree_leaves) {
+        match (&piece.token, leaf) {
+            (Ok(Token::Number(_)), Expr::Number(_)) | (Ok(Token::Ident(_)), Expr::Coord(_)) => {}
+            (Ok(Token::Ident(_)), Expr::Param(id)) => {
+                out.extend(&chars[at..piece.start]);
+                out.push_str(&name_in_expression(&names(*id)));
+                at = piece.end;
+            }
+            _ => return None,
+        }
+    }
+    out.extend(&chars[at..]);
+    Some(out)
 }
 
 struct Parser<'a> {
@@ -1077,5 +1313,89 @@ mod tests {
         expr.rerender(&|id| if id == wall { "wall_thickness".into() } else if id == inner { "inner".into() } else { unreachable!() });
         assert_eq!(expr.source(), "inner + 2 * wall_thickness");
         assert_eq!(parse("(a)", &self::table(&["a"])).unwrap().rendered(&|_| "a".into()), "a");
+    }
+
+    /// The colouring reads the scanner the parser reads: every piece in order, whitespace and
+    /// line breaks skipped, a name told apart by what it resolves to and by a `(` after it, and
+    /// a mistake marked where it stands with the colouring going on past it (backlog item 170).
+    #[test]
+    fn the_colouring_names_every_piece_as_the_parser_reads_it() {
+        let r = ParamId::new();
+        let names = |n: &str| (n == "r").then_some(r);
+        let text = "sqrt(x*x)\n  - r + foo(2) ^ pi $ [cap";
+        let pieces: Vec<(String, Piece)> = highlight_field(text, &names)
+            .into_iter()
+            .map(|h| (text.chars().skip(h.start).take(h.end - h.start).collect(), h.piece))
+            .collect();
+        let expected: Vec<(&str, Piece)> = vec![
+            ("sqrt", Piece::Function),
+            ("(", Piece::Open),
+            ("x", Piece::Coord),
+            ("*", Piece::Operator),
+            ("x", Piece::Coord),
+            (")", Piece::Close),
+            ("-", Piece::Operator),
+            ("r", Piece::Param),
+            ("+", Piece::Operator),
+            ("foo", Piece::Unknown),
+            ("(", Piece::Open),
+            ("2", Piece::Number),
+            (")", Piece::Close),
+            ("^", Piece::Operator),
+            ("pi", Piece::Unknown),
+            ("$", Piece::Invalid),
+            ("[cap", Piece::Invalid),
+        ];
+        let expected: Vec<(String, Piece)> = expected.into_iter().map(|(s, p)| (s.to_string(), p)).collect();
+        assert_eq!(pieces, expected);
+        // A parameter scope has no coordinates: `x` there is a name nobody has.
+        assert_eq!(highlight_in("x", &|_| None)[0].piece, Piece::Unknown);
+        // A bracketed name is one piece, brackets and all.
+        let p = highlight_field("[r] , 1.5e-2", &names);
+        assert_eq!((p[0].start, p[0].end, p[0].piece), (0, 3, Piece::Param));
+        assert_eq!(p[1].piece, Piece::Comma);
+        assert_eq!((p[2].start, p[2].end, p[2].piece), (6, 12, Piece::Number));
+    }
+
+    /// A text over several lines is the same expression as on one: line breaks and indentation
+    /// are whitespace. And the underline for an error covers the piece the parser stopped at.
+    #[test]
+    fn a_formula_may_be_written_over_lines_and_an_error_marks_its_whole_piece() {
+        let table = table(&["radius", "wall"]);
+        let one = parse("sqrt(radius * radius) - wall", &table).unwrap();
+        let laid = parse("sqrt(\n    radius * radius\n)\n  - wall\n", &table).unwrap();
+        assert_eq!(one.tree(), laid.tree());
+        let text = "radius +\n  walls";
+        let err = parse(text, &table).unwrap_err();
+        assert_eq!((err.offset, parse_error_end(text, err.offset)), (11, 16), "`walls` underlined whole");
+        assert_eq!(parse_error_end("2 +", 3), 3, "at the end there is nothing to underline");
+    }
+
+    /// Tidy lays a long formula out over lines and changes nothing it means: every sample parses
+    /// back to the tree it came from, a short one stays on one line, and no line is longer than
+    /// asked for where a break could help.
+    #[test]
+    fn tidy_breaks_a_long_formula_at_its_loosest_operators_and_means_the_same() {
+        let table = table(&["a", "b", "c", "wall_thickness"]);
+        let names = |id: ParamId| table.iter().find(|(_, i)| *i == id).map(|(n, _)| n.clone()).unwrap();
+        assert_eq!(parse("a+b", &table).unwrap().tidied(&names, 40), "a + b");
+        let long = parse(
+            "min(sqrt(a*a + b*b) - wall_thickness, max(abs(c) - wall_thickness, a - b - (c - a))) + 2 * (a + b) / -(c + 1) ^ 2",
+            &table,
+        )
+        .unwrap();
+        for width in [16, 24, 40, 80] {
+            let tidy = long.tidied(&names, width);
+            let back = parse(&tidy, &table).unwrap_or_else(|e| panic!("width {width}: {tidy}\n{e}"));
+            assert_eq!(back.tree(), long.tree(), "width {width}:\n{tidy}");
+            assert!(tidy.contains('\n'), "width {width} breaks it:\n{tidy}");
+            for line in tidy.lines() {
+                // A line still too long is a leaf or a power that cannot be broken.
+                assert!(line.chars().count() <= width.max(30), "width {width}: {line:?}\n{tidy}");
+            }
+        }
+        let tidy = long.tidied(&names, 40);
+        assert!(tidy.starts_with("min(\n    "), "a long call puts an argument a line:\n{tidy}");
+        assert!(tidy.lines().any(|l| l.trim_start().starts_with("+ 2 * ")), "the sum's second operand starts its line:\n{tidy}");
     }
 }

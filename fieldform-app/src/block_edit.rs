@@ -112,6 +112,27 @@ pub fn node_with_keys(node: Node, args: &Args, cx: &Context) -> Result<Node, Str
     }
     let lookup = cx.lookup;
     let (word, _) = verb_of(&node).expect("refusal answered for a kind no verb makes");
+    // **A plane standing on a curve takes the keys it is made with** (backlog item 85): `on=` the
+    // curve and `at=` how far along, which is what its echo says -- so `set p.at=0.5` slides it,
+    // where its place and facing have no console spelling of their own.
+    if let Some((curve, at)) = crate::plane_on_curve::on_curve_of(&node)
+        && args.iter().all(|(k, _)| matches!(k, "on" | "at" | "flipped"))
+    {
+        let curve = match args.get("on") {
+            Some(v) => (cx.curve)(&v.text()).ok_or_else(|| format!("`{word} on=` names no curve called {}", v.text()))?,
+            None => curve,
+        };
+        let at = match args.get("at") {
+            Some(v) => console_keys::param_one(word, "at", v, console_keys::Slot::Number, lookup)?,
+            None => at,
+        };
+        let flipped = match (&node, args.get("flipped")) {
+            (_, Some(_)) => console_keys::flag(args, "flipped"),
+            (Node::Plane { flipped, .. }, None) => *flipped,
+            _ => false,
+        };
+        return Ok(crate::plane_on_curve::plane_on(curve, at, flipped));
+    }
     match node {
         Node::Sphere { .. }
         | Node::Cuboid { .. }

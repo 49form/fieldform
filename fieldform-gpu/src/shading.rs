@@ -392,6 +392,33 @@ impl CurvatureColour {
     }
 }
 
+/// The headlight's strength (backlog item 116). Lower than the studio's key, 1.8, because it meets
+/// a face toward the viewer square on, where the key meets it at a slant.
+const HEADLIGHT_INTENSITY: f32 = 3.0;
+
+/// How much of the studio's room the headlight keeps, so a face turned away from it is dim and not
+/// black: enough to read its shape, too little to put a highlight anywhere.
+const HEADLIGHT_ROOM: f32 = 0.15;
+
+/// The material as the headlight draws it (backlog item 116): its colour on a matte, uncoated
+/// dielectric. **Measured, a metal under one light from the eye is black but for one dot**: a
+/// metal has no diffuse, so its flat faces reflect the headlight nowhere the eye is, and a view
+/// meant to show shape without shadows showed none on chrome. A metal's colour is its reflectance,
+/// near white, so it is dimmed to stand as an albedo.
+fn headlight_material(m: &Material) -> Material {
+    let metal = m.metallic > 0.5;
+    Material {
+        kind: fieldform_scene::Kind::Plastic,
+        base_color: if metal { m.base_color.map(|c| c * 0.6) } else { m.base_color },
+        metallic: 0.0,
+        roughness: m.roughness.max(0.6),
+        clearcoat: 0.0,
+        clearcoat_roughness: 0.0,
+        anisotropy: 0.0,
+        flake: 0.0,
+    }
+}
+
 /// How a frame is lit and shown: everything about the picture that is not the geometry.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
@@ -482,7 +509,22 @@ impl Look {
         // Set here rather than by the caller, so the one function that turns a choice into a look
         // answers for all of it and a new call site cannot forget this one.
         look.normals = choice.paints_normals();
+        if choice.is_headlight() {
+            look.lights = Self::headlight(forward);
+            look.environment_intensity = HEADLIGHT_ROOM;
+            look.material = headlight_material(&look.material);
+        }
         look
+    }
+
+    /// The headlight's one light (backlog item 116): from the eye, toward the part, so every face
+    /// turned to the viewer is lit and one darkens only as it turns away; the other two slots dark.
+    ///
+    /// **In the fill's slot, which is never shadowed.** The lighting pass multiplies the key by the
+    /// shadow the march measured for it, which a view without shadows has no use for.
+    fn headlight(forward: Vector3<f64>) -> [Light; 3] {
+        let dark = Light { direction: -forward, color: [0.0; 3], intensity: 0.0 };
+        [dark, Light { direction: -forward, color: [1.0, 1.0, 1.0], intensity: HEADLIGHT_INTENSITY }, dark]
     }
 
     /// The same look lit by the light-and-shadow block's lights in place of the studio rig.
@@ -500,6 +542,12 @@ impl Look {
         right: Vector3<f64>,
         up: Vector3<f64>,
     ) -> Self {
+        // **Under the headlight the block's studio lights are not lit**: that view is one light
+        // from the eye by definition. Its lights fixed in the world still are, as in every room.
+        if choice.is_headlight() {
+            self.points = rig.points.iter().take(PointLight::MAX).copied().collect();
+            return self;
+        }
         for (i, light) in self.lights.iter_mut().enumerate() {
             *light = match rig.studio.get(i) {
                 Some(lamp) => {

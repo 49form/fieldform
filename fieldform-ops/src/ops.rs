@@ -471,6 +471,54 @@ impl Command for SetName {
     }
 }
 
+/// A reorder of the block list: each named block's rank in `Document::arrangement` set, or taken
+/// away to put it back where it was made (backlog item 60). Presentation only -- the order the
+/// compilers fold bodies in never reads it -- and on the history so a drag in the list, and the
+/// menu's "back to the order they were made", undo like every other edit. What each block held is
+/// read when it runs, absence included, so undo writes back exactly that.
+pub struct SetArrangement {
+    after: Vec<(NodeId, Option<u32>)>,
+    before: Vec<(NodeId, Option<u32>)>,
+}
+
+impl SetArrangement {
+    /// Each block's rank as `after` gives it: `Some` to place it, `None` to let it go back to
+    /// where it was made.
+    pub fn new(after: Vec<(NodeId, Option<u32>)>) -> Self {
+        Self { after, before: Vec::new() }
+    }
+
+    fn write(doc: &mut Document, ranks: &[(NodeId, Option<u32>)]) {
+        for (id, rank) in ranks {
+            match rank {
+                Some(r) => {
+                    doc.arrangement.insert(*id, *r);
+                }
+                None => {
+                    doc.arrangement.remove(id);
+                }
+            }
+        }
+    }
+}
+
+impl Command for SetArrangement {
+    fn name(&self) -> &str {
+        "list.arrange"
+    }
+
+    fn execute(&mut self, doc: &mut Document) -> Result<(), OpError> {
+        self.before = self.after.iter().map(|(id, _)| (*id, doc.arrangement.get(id).copied())).collect();
+        Self::write(doc, &self.after);
+        Ok(())
+    }
+
+    fn undo(&mut self, doc: &mut Document) -> Result<(), OpError> {
+        Self::write(doc, &self.before);
+        Ok(())
+    }
+}
+
 /// Sets whether a block something consumes is drawn as well (`NodeMeta::shown`) -- **that flag
 /// and nothing else in the entry**.
 ///

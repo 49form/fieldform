@@ -62,6 +62,16 @@ pub enum Place {
         /// The curve whose start it is.
         curve: CurveId,
     },
+    /// Partway along a curve: `at` runs from 0 at its start to 1 at its end **by arc length**, so
+    /// 0.5 is halfway along the curve as it is drawn, wherever its control points crowd -- the
+    /// fraction a ramp reading the same curve means by "how far along" (backlog item 85, the
+    /// plane placement spec §2). An open curve holds `at` to 0..1; a closed one wraps.
+    OnCurve {
+        /// The curve it sits on.
+        curve: CurveId,
+        /// How far along, 0 to 1, a number like any other: typed, named or driven.
+        at: ParamRef,
+    },
 }
 
 impl Default for Place {
@@ -103,7 +113,7 @@ impl Place {
     /// curve alive and follows it when it is renumbered — the wiring the type carries itself.
     pub(crate) fn curve(&self) -> Option<CurveId> {
         match self {
-            Place::StartOf { curve } => Some(*curve),
+            Place::StartOf { curve } | Place::OnCurve { curve, .. } => Some(*curve),
             _ => None,
         }
     }
@@ -111,7 +121,7 @@ impl Place {
     /// The same, to be redirected when curves are renumbered — as a paste does.
     pub(crate) fn curve_mut(&mut self) -> Option<&mut CurveId> {
         match self {
-            Place::StartOf { curve } => Some(curve),
+            Place::StartOf { curve } | Place::OnCurve { curve, .. } => Some(curve),
             _ => None,
         }
     }
@@ -134,6 +144,8 @@ impl Place {
     pub(crate) fn refs(&self) -> impl Iterator<Item = &ParamRef> {
         let typed: &[ParamRef] = match self {
             Place::At(xyz) => xyz,
+            // How far along a curve is a number like any other, so it can be named and driven.
+            Place::OnCurve { at, .. } => std::slice::from_ref(at),
             _ => &[],
         };
         typed.iter()
@@ -143,6 +155,7 @@ impl Place {
     pub(crate) fn refs_mut(&mut self) -> Vec<&mut ParamRef> {
         match self {
             Place::At(xyz) => xyz.iter_mut().collect(),
+            Place::OnCurve { at, .. } => vec![at],
             _ => Vec::new(),
         }
     }
@@ -177,6 +190,13 @@ impl Serialize for Place {
                 map.serialize_entry("start_of", curve)?;
                 map.end()
             }
+            Place::OnCurve { curve, at } => {
+                use serde::ser::SerializeMap;
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("on_curve", curve)?;
+                map.serialize_entry("at", at)?;
+                map.end()
+            }
         }
     }
 }
@@ -204,8 +224,15 @@ impl<'de> Deserialize<'de> for Place {
                 curve: serde_json::from_value(curve.clone()).map_err(D::Error::custom)?,
             });
         }
+        if let Some(curve) = object.get("on_curve") {
+            let at = object.get("at").ok_or_else(|| D::Error::custom("a place on a curve needs an \"at\""))?;
+            return Ok(Place::OnCurve {
+                curve: serde_json::from_value(curve.clone()).map_err(D::Error::custom)?,
+                at: serde_json::from_value(at.clone()).map_err(D::Error::custom)?,
+            });
+        }
         let node = object.get("from").ok_or_else(|| {
-            D::Error::custom("a place taken from a block needs a \"from\" or a \"start_of\"")
+            D::Error::custom("a place taken from a block needs a \"from\", a \"start_of\" or an \"on_curve\"")
         })?;
         Ok(Place::From {
             node: serde_json::from_value(node.clone()).map_err(D::Error::custom)?,
@@ -251,6 +278,33 @@ mod tests {
         assert_eq!(serde_json::from_str::<Place>(&text).expect("reads back"), place);
         assert_eq!(place.source(), Some(node));
         assert_eq!(Place::at(0.0, 0.0, 0.0).source(), None);
+    }
+
+    /// A place partway along a curve, a turn and a frame there, round-trip in the shapes format
+    /// 3.41 gives them, carry their curve and their number, and refuse a missing `at` (backlog
+    /// item 85). Every older shape still reads as it did.
+    #[test]
+    fn a_place_turn_and_frame_on_a_curve_round_trip_and_carry_their_curve_and_number() {
+        let curve = CurveId::new();
+        let at = ParamRef::Literal(0.3);
+        let place = Place::OnCurve { curve, at };
+        let text = serde_json::to_string(&place).expect("serialises");
+        assert!(text.contains("\"on_curve\"") && text.contains("\"at\""), "{text}");
+        assert_eq!(serde_json::from_str::<Place>(&text).expect("reads back"), place);
+        assert_eq!(place.curve(), Some(curve));
+        assert_eq!(place.refs().collect::<Vec<_>>(), vec![&at], "how far along is a number like any other");
+        let missing = format!("{{\"on_curve\":{}}}", serde_json::to_string(&curve).unwrap());
+        assert!(serde_json::from_str::<Place>(&missing).is_err(), "{missing} names no fraction");
+
+        let turn = crate::Turn::OnCurve { curve, at };
+        let text = serde_json::to_string(&turn).expect("serialises");
+        assert_eq!(serde_json::from_str::<crate::Turn>(&text).expect("reads back"), turn);
+        let frame = crate::Frame::OnCurve { curve, at };
+        let text = serde_json::to_string(&frame).expect("serialises");
+        assert_eq!(serde_json::from_str::<crate::Frame>(&text).expect("reads back"), frame);
+        assert_eq!(frame.curve_source(), Some(curve));
+        // The shapes before it are unchanged.
+        assert_eq!(serde_json::to_string(&Place::StartOf { curve }).unwrap(), format!("{{\"start_of\":{}}}", serde_json::to_string(&curve).unwrap()));
     }
 
     /// Neither shape is mistaken for the other, and nonsense is refused rather than guessed at.

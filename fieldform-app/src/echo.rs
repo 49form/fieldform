@@ -222,6 +222,17 @@ pub fn keys_of(node: &Node, n: &Names) -> Result<Written, String> {
     let verb = crate::block_edit::verb_of(node).map(|(w, _)| w).ok_or("no line makes a block of this kind")?;
     match node {
         Node::Point { at } => keys.push(("at", triple(at, n)?)),
+        // A plane standing partway along a curve is said the way it is typed: the curve and how far
+        // along (backlog item 85).
+        Node::Plane {
+            origin: Place::OnCurve { curve, at },
+            flipped,
+            turn: Turn::OnCurve { curve: facing, at: facing_at },
+        } if curve == facing && at == facing_at => {
+            keys.push(("on", n.curve(*curve)?));
+            keys.push(("at", value(at, n)?));
+            keys.push(("flipped", flipped.to_string()));
+        }
         Node::Plane { origin, flipped, turn: t } => {
             keys.push(("origin", place(origin, n)?));
             keys.push(("turn", turn(t, n)?));
@@ -235,7 +246,9 @@ pub fn keys_of(node: &Node, n: &Names) -> Result<Written, String> {
         // what bounds and divides it, and the frame it is read in.
         Node::Expression { text, frame: f, size, divisor, claim } => {
             let (origin, axis) = frame(f, n)?;
-            keys.push(("text", text.source().to_string()));
+            // On one line: a console line ends at a line break, and a formula laid out over
+            // several (backlog item 170) means the same with its breaks as spaces.
+            keys.push(("text", text.source().lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")));
             keys.push(("size", triple(size, n)?));
             keys.push(("divisor", value(divisor, n)?));
             keys.push(("claim", claim.word().to_string()));

@@ -11,6 +11,20 @@ use fieldform_ops::Command;
 use fieldform_scene::{Notebook, NotebookSectionId, SectionRow};
 
 /// The row of a section a block is, or `None` for one drawn under what it reads (a comb, a read).
+/// The flag that says a section's rename field opened this frame, so it takes the focus once.
+fn rename_opening(section: NotebookSectionId) -> egui::Id {
+    egui::Id::new(("section rename opening", section))
+}
+
+/// Opens `section`'s heading for renaming: a draft of its name, and the flag that has the field
+/// take the focus with the whole name selected on the frame it first draws (backlog item 169).
+pub(crate) fn open_rename(ctx: &egui::Context, section: &fieldform_scene::NotebookSection) {
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::new(("section rename", section.id)), section.name.clone());
+        d.insert_temp(rename_opening(section.id), true);
+    });
+}
+
 pub(crate) fn section_row(block: &Block) -> Option<SectionRow> {
     Some(match *block {
         Block::Node(id) => SectionRow::Node(id),
@@ -359,8 +373,25 @@ impl App {
                 }
                 match draft.as_mut() {
                     Some(text) => {
-                        let edit = ui.text_edit_singleline(text);
-                        edit.request_focus();
+                        // **The focus is asked for once, on the frame the field opens**, with the
+                        // whole name selected so typing replaces it (backlog item 169). Asked for
+                        // every frame, it was taken straight back on the frame Enter gave it up,
+                        // so `lost_focus` never fired and the field kept the keys.
+                        let edit_id = egui::Id::new(("section rename field", section.id));
+                        let opening = ui.data_mut(|d| d.remove_temp::<bool>(rename_opening(section.id))).is_some();
+                        let width = (ui.available_width() - 8.0).max(80.0);
+                        let edit = ui.add(egui::TextEdit::singleline(text).id(edit_id).desired_width(width));
+                        if opening {
+                            edit.request_focus();
+                            let mut state = egui::TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
+                            let all = egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(text.chars().count()),
+                            );
+                            state.cursor.set_char_range(Some(all));
+                            state.store(ui.ctx(), edit_id);
+                        }
+                        // Enter or a click away keeps the name; Escape leaves it as it was.
                         if edit.lost_focus() {
                             let to = text.trim().to_string();
                             ui.data_mut(|d| d.remove::<String>(draft_id));
@@ -378,7 +409,7 @@ impl App {
                                 .sense(egui::Sense::click()),
                         );
                         if label.double_clicked() {
-                            ui.data_mut(|d| d.insert_temp(draft_id, section.name.clone()));
+                            open_rename(ui.ctx(), section);
                         }
                         if section.collapsed && count > 0 {
                             ui.label(egui::RichText::new(format!("({count})")).weak());
@@ -401,7 +432,7 @@ impl App {
         let shown = self.doc.notebook.shown();
         let at = shown.iter().position(|s| s.id == section.id).unwrap_or(0);
         if ui.button("Rename").clicked() {
-            ui.data_mut(|d| d.insert_temp(egui::Id::new(("section rename", section.id)), section.name.clone()));
+            open_rename(ui.ctx(), section);
             ui.close();
         }
         if ui.button("Add section below").clicked() {

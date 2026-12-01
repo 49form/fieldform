@@ -2165,8 +2165,10 @@ impl ScalarField for SkewExtrusion {
         Normalization::LowerBound
     }
 
+    /// One, or what the section's thin grid measured where a draft has eaten a tail
+    /// ([`crate::ThinGrid::rate`]): the mixture of its nodes' pairs changes faster than a distance.
     fn lipschitz(&self) -> f64 {
-        1.0
+        self.footprint.thin().map_or(1.0, |grid| grid.rate())
     }
 }
 
@@ -2433,8 +2435,10 @@ impl ScalarField for Extrusion {
     fn lipschitz(&self) -> f64 {
         // Unchanged by a bake: the stored value is a distance less a constant, and subtracting a
         // constant does not change how fast a function moves. Unchanged by a draft either, since
-        // the correction is exactly what puts the rate back to one.
-        1.0
+        // the correction is exactly what puts the rate back to one -- **except behind a tail the
+        // draft has eaten**, where the reading mixes the pairs of walls its grid's nodes name and
+        // changes as fast as the grid measured ([`crate::ThinGrid::rate`]).
+        self.footprint.thin().map_or(1.0, |grid| grid.rate())
     }
 
     /// The tightest round detail of the section where the box reaches it (backlog item 151):
