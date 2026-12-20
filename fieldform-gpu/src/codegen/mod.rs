@@ -846,6 +846,7 @@ pub fn generate_with(
         prune,
         masks_wanted(),
         run_floor_wanted(),
+        body_floor_wanted(),
     )
 }
 
@@ -867,6 +868,7 @@ pub fn generate_with_options(
         prune_patterns,
         masks_wanted(),
         run_floor_wanted(),
+        body_floor_wanted(),
     )
 }
 
@@ -925,6 +927,19 @@ fn run_floor_wanted() -> usize {
     }
 }
 
+/// Whether the part's own bodies may be walked as a loop: [`BODY_RUN_FLOOR`] unless switched off.
+///
+/// `FIELDFORM_NO_BODY_LOOP` is a measurement's off switch of its own, apart from the union
+/// loop's, for the reason the tile cull's is apart from the guard's: the two walk different
+/// lists, and a measurement that moved both at once could not say which paid.
+fn body_floor_wanted() -> usize {
+    if std::env::var_os("FIELDFORM_NO_BODY_LOOP").is_some() {
+        usize::MAX
+    } else {
+        BODY_RUN_FLOOR
+    }
+}
+
 /// [`generate`] with the operand masks forced on or off, so a test can hold the two compositions
 /// against each other without an environment variable that the next thread in the process would
 /// see too. Not for drawing.
@@ -934,7 +949,17 @@ pub fn generate_with_masks(
     graph: &Graph,
     mask_operands: bool,
 ) -> Result<ShaderProgram, CodegenError> {
-    generate_inner(document, graph, &[], true, cull_wanted(), true, mask_operands, run_floor_wanted())
+    generate_inner(
+        document,
+        graph,
+        &[],
+        true,
+        cull_wanted(),
+        true,
+        mask_operands,
+        run_floor_wanted(),
+        body_floor_wanted(),
+    )
 }
 
 /// [`generate`] with the union loop's floor set by hand, so an example can hold a union walked as
@@ -948,7 +973,41 @@ pub fn generate_with_run_floor(
     graph: &Graph,
     run_floor: usize,
 ) -> Result<ShaderProgram, CodegenError> {
-    generate_inner(document, graph, &[], true, cull_wanted(), true, masks_wanted(), run_floor)
+    generate_inner(
+        document,
+        graph,
+        &[],
+        true,
+        cull_wanted(),
+        true,
+        masks_wanted(),
+        run_floor,
+        body_floor_wanted(),
+    )
+}
+
+/// [`generate`] with the body loop's floor set by hand, so a test or an example can hold a part
+/// whose bodies are walked as a loop against the same part with a function a body.
+///
+/// `usize::MAX` never loops, which is the arm this crate shipped before the loop existed. Not for
+/// drawing: `BODY_RUN_FLOOR` is the measured number and the only one the application compiles.
+#[doc(hidden)]
+pub fn generate_with_body_floor(
+    document: &fieldform_scene::Document,
+    graph: &Graph,
+    body_floor: usize,
+) -> Result<ShaderProgram, CodegenError> {
+    generate_inner(
+        document,
+        graph,
+        &[],
+        true,
+        cull_wanted(),
+        true,
+        masks_wanted(),
+        run_floor_wanted(),
+        body_floor,
+    )
 }
 
 /// [`generate`] with the per-body box guard left out, so an example can measure what the guard
@@ -970,6 +1029,7 @@ pub fn generate_for_measurement(
         true,
         masks_wanted(),
         run_floor_wanted(),
+        body_floor_wanted(),
     )
 }
 
@@ -1118,15 +1178,18 @@ fn body_weight(graph: &Graph, root: NodeId) -> usize {
 /// it leaves `min` unchanged. A lower-bound body — a lattice, a divided sweep, a driven morph —
 /// may read *less* than the distance to its box, and then the guard would change the value the
 /// fold returns: still a valid bound, but not the same number, and the loop spec holds the
-/// shader to the same number. So those bodies are not guarded, decided by the same walk the
-/// panel uses to say whether a blend is exact. An unbounded body has no box to guard with.
+/// shader to the same number. So those bodies are not guarded, decided by the walk the panel
+/// uses to say whether a blend is exact, asked only of the value outside the solid
+/// (`carries_true_distance_outside`): a union of blocks that meet buries a face *inside* itself
+/// and is a bound there, but outside it reads its distance, so it keeps its guard. An unbounded
+/// body has no box to guard with.
 fn body_box_slots(
     document: &fieldform_scene::Document,
     graph: &Graph,
     root: NodeId,
     params: &mut Vec<ParamRef>,
 ) -> Option<usize> {
-    if !fieldform_field::carries_true_distance(document, graph, root) {
+    if !fieldform_field::carries_true_distance_outside(document, graph, root) {
         return None;
     }
     // Nor a body cheaper than the test -- see `GUARD_WEIGHT`.
@@ -1172,6 +1235,9 @@ fn generate_inner(
     // How many pipes a union needs before it is walked rather than written out: `RUN_FLOOR`,
     // which is what every caller but a measurement passes.
     run_floor: usize,
+    // How many bodies of one shape the part needs side by side before they are walked rather
+    // than given a function each: `BODY_RUN_FLOOR`, by the same rule.
+    body_floor: usize,
 ) -> Result<ShaderProgram, CodegenError> {
     // **The rewrite the field reads first, read first here too** (backlog item 113), so a joined
     // mirror of a section touching its plane is one extrude in both and they cannot disagree
@@ -1189,6 +1255,7 @@ fn generate_inner(
             prune_patterns,
             mask_operands,
             run_floor,
+            body_floor,
         );
     }
     // **An infill is the blocks it is made of**, from the function the field reads, so the two
@@ -1205,6 +1272,7 @@ fn generate_inner(
             prune_patterns,
             mask_operands,
             run_floor,
+            body_floor,
         );
     }
     // **A pattern is no longer lowered away.** It used to be rewritten into one placement per
@@ -1370,7 +1438,65 @@ fn generate_inner(
     // And up to thirty-two operands of its joins: see `OperandMasks`.
     let mut operand_masks = OperandMasks { on: mask_operands, used: 0, of: Vec::new() };
     let mut run_tables: Vec<(usize, Vec<ParamRef>)> = Vec::new();
-    let run_members = primitive_run_members(document, graph, &order, run_floor);
+    let mut run_members = primitive_run_members(document, graph, &order, run_floor);
+    // The part's bodies in the order they fold (the note at `roots` below says which that is),
+    // and the runs among them: bodies side by side that are one plain shape, which one loop
+    // walks (`body_runs`). A run's members are skipped by both passes as a union's run's are.
+    let bodies = document.folded_bodies(graph);
+    let body_runs = body_runs(document, graph, &bodies, body_floor);
+    let in_body_run: HashSet<NodeId> =
+        body_runs.iter().flat_map(|run| run.members.iter().copied()).collect();
+    run_members.extend(in_body_run.iter().copied());
+    // **A run that reads bindings has them made here, in the run's own order**, before any node
+    // is emitted, for the reason a union's run has (above): its walk reads binding `first + k`.
+    // A member is skipped by the emission, so nothing else would make its binding at all; and
+    // `body_runs` takes no leaf twice, so each is new here and the stretch is consecutive.
+    let body_run_firsts: Vec<usize> = body_runs
+        .iter()
+        .map(|run| match run.kind {
+            BodyRunKind::Primitive(_) => 0,
+            BodyRunKind::Baked => {
+                let first = cages.len();
+                for (k, member) in run.members.iter().enumerate() {
+                    let leaf = baked_leaf_of(graph, *member).expect("`body_runs` admits only baked leaves here");
+                    let at = intern(&mut cages, leaf);
+                    debug_assert_eq!(at, first + k, "a baked run's bindings are one consecutive stretch");
+                }
+                first
+            }
+            // A spine a member; each is walked by this pipe and nothing else (`body_runs`), so
+            // none was made by a union's run above.
+            BodyRunKind::Pipes => {
+                let first = curves.len();
+                for (k, member) in run.members.iter().enumerate() {
+                    let spine = plain_pipe_of(graph, *member).expect("`body_runs` admits only plain pipes here").0;
+                    let at = intern(&mut curves, CurveUse::Spine(spine));
+                    debug_assert_eq!(at, first + k, "a run of pipes' spines are one consecutive stretch");
+                }
+                first
+            }
+            // A profile a member, keyed by its extrude's node, so no other block can have made it.
+            BodyRunKind::Extrudes => {
+                let first = curves.len();
+                for (k, member) in run.members.iter().enumerate() {
+                    let at = intern(&mut curves, CurveUse::Profile(*member));
+                    debug_assert_eq!(at, first + k, "a run of extrudes' profiles are one consecutive stretch");
+                }
+                first
+            }
+            // A wall's three polylines a member, in the order its single arm binds them.
+            BodyRunKind::Walls => {
+                let first = curves.len();
+                for (k, member) in run.members.iter().enumerate() {
+                    for (j, part) in WALL_PARTS.iter().enumerate() {
+                        let at = intern(&mut curves, CurveUse::Wall(*member, *part));
+                        debug_assert_eq!(at, first + k * WALL_PARTS.len() + j, "a run of walls' polylines are one consecutive stretch");
+                    }
+                }
+                first
+            }
+        })
+        .collect();
     for (index, (parent, node_id, offset)) in plan.contexts.iter().enumerate() {
         let point = PointEmitter {
             document,
@@ -1521,11 +1647,67 @@ fn generate_inner(
     // (`fieldform-gpu/examples/body_order_probe.rs`). Asking the document instead means a body
     // already in the part keeps its function, so a graph that has not changed *and* a graph that
     // has only gained a body both leave the old bodies byte-identical.
-    let bodies = document.folded_bodies(graph);
-    let roots: Vec<String> = bodies
+    //
+    // A member of a body run has no line of its own, so it has no root: the run's walk reads
+    // it, and its place in the numbering is kept (`split_into_bodies`).
+    let roots: Vec<Option<String>> = bodies
         .iter()
-        .map(|id| operand(&slot, (*id, 0)))
-        .collect::<Result<_, _>>()?;
+        .map(|id| {
+            if in_body_run.contains(id) {
+                Ok(None)
+            } else {
+                operand(&slot, (*id, 0)).map(Some)
+            }
+        })
+        .collect::<Result<_, CodegenError>>()?;
+
+    // **Each body run's header, before the boxes and the extents**: where its table starts,
+    // then how many members it has. After every node's own slots for the boxes' reason -- the
+    // normal pass counts slots by walking the nodes, and is handed these rather than counting
+    // them -- and ahead of the extents, which are six a body, so that a header's slot does not
+    // move with the number of bodies. The table itself is laid with the other runs' at the
+    // buffer's end. So a body more in a run changes the buffer, and of the text only the
+    // cull's own count of bodies, where the part is small enough to be culled.
+    // A run of baked leaves has no numbers of its own, so its header is its count alone.
+    let body_run_headers: Vec<usize> = body_runs
+        .iter()
+        .map(|run| {
+            let header = params.len();
+            let mut table = Vec::new();
+            for member in &run.members {
+                match run.kind {
+                    BodyRunKind::Primitive(shape) => shape.push(&mut table, document, graph, *member),
+                    BodyRunKind::Baked => {}
+                    // Its radius, the one slot its single arm pushes.
+                    BodyRunKind::Pipes => table.push(
+                        plain_pipe_of(graph, *member).expect("`body_runs` admits only plain pipes here").1,
+                    ),
+                    // The fifteen its single arm pushes, through the functions that arm pushes
+                    // them with: the plane is worked out from the profile's own points, and two
+                    // functions working it out is a surface in two places.
+                    // A thin extrude is those fifteen and then its wall's four, through the
+                    // function its single arm pushes them with.
+                    BodyRunKind::Extrudes | BodyRunKind::Walls => {
+                        let Some(Node::Extrude { outline, sweep, start, height, sides, draft, .. }) = graph.node(*member)
+                        else {
+                            unreachable!("`body_runs` admits only extrudes here")
+                        };
+                        extrude_placement(&mut table, document, outline, sweep);
+                        depth_slots(&mut table, document, start, height, draft, sides, false);
+                        if run.kind == BodyRunKind::Walls {
+                            wall_slots(&mut table, document, graph, *member, outline);
+                        }
+                    }
+                }
+            }
+            if run.kind.stride() > 0 {
+                params.push(ParamRef::Literal(0.0));
+                run_tables.push((header, table));
+            }
+            params.push(ParamRef::Literal(run.members.len() as f64));
+            header
+        })
+        .collect();
 
     // **Bodies that cannot be nearest are not evaluated** (the performance plan step
     // 4). Every ray used to evaluate every body at every step, and on an assembly — or any
@@ -1542,9 +1724,15 @@ fn generate_inner(
     // Read from `bodies` above rather than asked again: this list is indexed *alongside* the
     // fold, so the two being one list is the invariant, not a coincidence.
     let guard_bodies = guard_bodies && bodies.len() > 1;
+    // Nor for a member of a body run, which is a lone primitive and so under the guard's weight
+    // already; said here as well, so the run's walk never depends on that number staying put.
     let boxes: Vec<Option<usize>> = bodies
         .iter()
-        .map(|id| guard_bodies.then(|| body_box_slots(document, graph, *id, &mut params)).flatten())
+        .map(|id| {
+            (guard_bodies && !in_body_run.contains(id))
+                .then(|| body_box_slots(document, graph, *id, &mut params))
+                .flatten()
+        })
         .collect();
 
     // **The cull's extents, after the guard boxes and contiguous** (§1.5). They ride the parameter
@@ -1607,12 +1795,24 @@ fn generate_inner(
 
     // **One function per body.** See `split_into_bodies` for why, and for what it costs.
     let (bodies_source, calls) = split_into_bodies(&body, &node_lines, &roots, "body", "f32");
-    // Subtree functions first: WGSL wants a function declared before it is called.
-    let functions = format!("{}{gap_function}{bodies_source}", subtrees.concat());
+    let walked: Vec<WalkedRun> = body_runs
+        .iter()
+        .zip(body_run_firsts.iter().zip(&body_run_headers))
+        .map(|(run, (first, header))| WalkedRun { run, first: *first, header: *header })
+        .collect();
+    // Subtree functions first: WGSL wants a function declared before it is called. The body
+    // runs' walks last of them, called by the two folds and by nothing else.
+    let functions = format!(
+        "{}{gap_function}{bodies_source}{}",
+        subtrees.concat(),
+        body_run_walks(&body_runs, culling),
+    );
     let mut body = String::from(set_gap);
-    let out = fold_union(&mut body, &calls, &boxes, cull_base).ok_or(CodegenError::Empty)?;
+    let out =
+        fold_union(&mut body, &calls, &boxes, cull_base, &walked).ok_or(CodegenError::Empty)?;
     let normal_body = normal_function(
-        document, graph, &order, &cages, &curves, &boxes, cull_base, prune_patterns, run_floor,
+        document, graph, &order, &cages, &curves, &boxes, cull_base, &walked, prune_patterns,
+        run_floor,
     )?;
     // Only when something follows a surface. A program without one is built without a line of
     // the walk, which is the difference between a pipeline in hundreds of milliseconds and one in
@@ -1679,6 +1879,7 @@ fn generate_inner(
     ]
     .join("\n");
     let prelude = prelude();
+    let reads_short = body_reads_short(graph, &bodies);
     let source = format!(
         "{prelude}\n\
          // ---- generated from the composition graph ----\n\
@@ -1690,6 +1891,7 @@ fn generate_inner(
          // emitting the whole composition twice: the answer is a by-product of the fold that\n\
          // has already run, and the marcher reads it right after the call that set it.\n\
          var<private> owner: u32;\n\
+         {reads_short}\
          {cull_decls}\
          {stat_counter}\
          \n\
@@ -2179,7 +2381,17 @@ impl NodeEmitter<'_> {
                 };
                 let s = push_point(&mut params, size);
                 let k = params.len();
-                params.push(*divisor);
+                // A typed divisor is its own slot. A measured one is a number worked out from the
+                // text, the numbers it reads and the region at generation, as a body's cull
+                // extents are: the slot stands, so a number dragged moves the value and not
+                // the source. One for a measurement that cannot be made, which the field's
+                // compile has refused by name before any of this is drawn.
+                params.push(match divisor {
+                    fieldform_scene::WrittenDivisor::Typed(r) => *r,
+                    fieldform_scene::WrittenDivisor::Measured => ParamRef::Literal(
+                        fieldform_field::written_divisor_of(document, text, size, divisor).unwrap_or(1.0),
+                    ),
+                });
                 let mut slots = std::collections::HashMap::new();
                 for id in expression.references() {
                     slots.insert(id, params.len());
@@ -4176,12 +4388,18 @@ fn normal_function(
     boxes: &[Option<usize>],
     // Where the value pass found the per-tile extents, so this pass reads the same six slots.
     cull: Option<usize>,
+    // The runs among the bodies, with the bindings and the header the value pass gave each, so
+    // this pass skips the same members and walks the same tables.
+    body_runs: &[WalkedRun],
     prune_patterns: bool,
     // The same floor the value pass used, so both passes take the same runs -- which is what
     // keeps their parameter counting in step. See `looped_run`.
     run_floor: usize,
 ) -> Result<String, CodegenError> {
-    let run_members = primitive_run_members(document, graph, order, run_floor);
+    let mut run_members = primitive_run_members(document, graph, order, run_floor);
+    let in_body_run: HashSet<NodeId> =
+        body_runs.iter().flat_map(|walked| walked.run.members.iter().copied()).collect();
+    run_members.extend(in_body_run.iter().copied());
     let mut slot: HashMap<(NodeId, usize), usize> = HashMap::new();
     let mut params = 0usize;
 
@@ -5736,14 +5954,18 @@ fn normal_function(
     if roots.is_empty() {
         return Err(CodegenError::Empty);
     }
-    let returned: Vec<String> = roots
+    let returned: Vec<Option<String>> = roots
         .iter()
         .map(|id| {
-            Ok(format!(
+            // A body run's member, which the run's walk reads: no function, as in the value pass.
+            if in_body_run.contains(id) {
+                return Ok(None);
+            }
+            Ok(Some(format!(
                 "vec4<f32>({}, {})",
                 normal_of(&slot, (*id, 0))?,
                 value_of(&slot, (*id, 0))?
-            ))
+            )))
         })
         .collect::<Result<_, CodegenError>>()?;
     let (bodies_source, calls) =
@@ -5781,6 +6003,20 @@ fn normal_function(
     // `seam_scale` in the prelude.
     body.push_str("    var hit_scale = 1.0;\n");
     for (i, call) in calls.iter().enumerate() {
+        // **A run of bodies, where its first member stood**: the same walk the value fold makes,
+        // carrying the normal of whichever member is nearer than everything before it. No kind
+        // a run takes has a seam, so a member that wins leaves the scale at one. The walk asks
+        // the tile's mask of each member itself.
+        if let Some(walked) = body_runs.iter().find(|walked| walked.run.at == i) {
+            body.push_str(&format!(
+                "    let w{i} = {}({}, {i}u, p, nearest); \
+                 if (w{i}.w < nearest.w) {{ nearest = w{i}; hit_scale = 1.0; }}\n",
+                walked.run.kind.walkers().1,
+                walked.members(),
+            ));
+        }
+        // A run's member, read by the walk above.
+        let Some(call) = call else { continue };
         let take = format!(
             "seam_scale = 1.0; let r{i} = {call}; if (r{i}.w < nearest.w) {{ nearest = r{i}; \
              hit_scale = seam_scale; }}"
@@ -7628,21 +7864,29 @@ fn triple(v: nalgebra::Vector3<f64>) -> [ParamRef; 3] {
 /// counted the lines), so the copies the text saved were copies it compiled anyway. What does
 /// grow is the number of bodies: those blocks compile in 1.1, 1.9, 10 and 51 s at 2, 3, 8 and 16,
 /// shared or not.
+///
+/// **A root that is `None` is a body some run walks** (`body_runs`), which has no function. Its
+/// place in the numbering is kept, so every other body's function is named by its own index in
+/// the fold whether or not a run stands before it.
 fn split_into_bodies(
     points: &str,
     lines: &[String],
-    roots: &[String],
+    roots: &[Option<String>],
     called: &str,
     returns: &str,
-) -> (String, Vec<String>) {
+) -> (String, Vec<Option<String>>) {
     let mut functions = String::new();
     let mut calls = Vec::new();
     for (i, root) in roots.iter().enumerate() {
+        let Some(root) = root else {
+            calls.push(None);
+            continue;
+        };
         let inner = closure_of(points, lines, root, "");
         functions.push_str(&format!(
             "fn {called}_{i}(p: vec3<f32>) -> {returns} {{\n{inner}    return {root};\n}}\n\n"
         ));
-        calls.push(format!("{called}_{i}(p)"));
+        calls.push(Some(format!("{called}_{i}(p)")));
     }
     (functions, calls)
 }
@@ -8027,6 +8271,30 @@ impl PatternLoop {
     }
 }
 
+/// `body_reads_short`: whether a body of the part holds a written field, whose readings the
+/// still's occlusion and shadow measure beside each hit rather than take as distances.
+///
+/// A written field's text is the person's, and how far short of the distance it reads is
+/// whatever the text makes it: a third, where a sum of three coordinates is divided by five
+/// to keep its bound. The shading takes a short reading for material nearby, so such a body
+/// was occluded to black on every open face. The block's divisor is one number for the whole
+/// text and says nothing of a division written into it; what the field reads beside a hit is
+/// the rate there, so `open_and_lit` measures it, at the pixels these bodies own and at no
+/// others. A body is counted by what it is made of, so a written field under a boolean, a
+/// blend or an offset is measured as one that is a body itself.
+fn body_reads_short(graph: &Graph, bodies: &[NodeId]) -> String {
+    let short: Vec<String> = bodies
+        .iter()
+        .enumerate()
+        .filter(|(_, root)| {
+            graph.subtree_of(**root).iter().any(|id| matches!(graph.node(*id), Some(Node::Expression { .. })))
+        })
+        .map(|(i, _)| format!("body == {i}u"))
+        .collect();
+    let test = if short.is_empty() { "false".to_string() } else { short.join(" || ") };
+    format!("fn body_reads_short(body: u32) -> bool {{\n    return {test};\n}}\n")
+}
+
 /// The identifier-shaped tokens in a line, so `params[3]` yields `params` and never `p`.
 fn identifiers(line: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -8052,19 +8320,23 @@ fn identifiers(line: &str) -> Vec<String> {
 /// parse tree as deep as the part is wide. Sequential `let`s are flat, and the shader compiler
 /// sees a straight line no matter how many bodies there are.
 ///
-/// `calls` are the body functions' call expressions; `boxes[i]` is the first of body `i`'s six
-/// guard slots, or `None` for a body evaluated at every reading. `cull` is where the per-tile
-/// extents start, or `None` where this program does not cull.
+/// `calls` are the body functions' call expressions, `None` for a body a run walks; `boxes[i]`
+/// is the first of body `i`'s six guard slots, or `None` for a body evaluated at every reading.
+/// `cull` is where the per-tile extents start, or `None` where this program does not cull.
+/// `runs` are the runs among the bodies, each with the slot of its header.
 fn fold_union(
     body: &mut String,
-    calls: &[String],
+    calls: &[Option<String>],
     boxes: &[Option<usize>],
     cull: Option<usize>,
+    runs: &[WalkedRun],
 ) -> Option<String> {
-    let first = calls.first()?.clone();
-    if calls.len() == 1 {
+    if calls.is_empty() {
+        return None;
+    }
+    if let [Some(only)] = calls {
         body.push_str("    owner = 0u;\n");
-        return Some(first);
+        return Some(only.clone());
     }
     // A running minimum with the body that produced it, rather than nested `min` calls. The
     // fold stays flat and linear — which is what a 10 000-body STEP assembly needed — and it
@@ -8084,6 +8356,19 @@ fn fold_union(
     }
     body.push_str("    var best = 3.4e38;\n    owner = 0u;\n");
     for (i, call) in calls.iter().enumerate() {
+        // **A run of bodies is one statement, where its first member stood.** The walk takes
+        // the running minimum and hands back the lower of it and its members, naming the owner
+        // itself and asking the tile's mask of each member (`body_run_walks`), so the fold's
+        // order -- and with it which body keeps a tie -- is the order written out.
+        if let Some(walked) = runs.iter().find(|walked| walked.run.at == i) {
+            body.push_str(&format!(
+                "    best = {}({}, {i}u, p, best);\n",
+                walked.run.kind.walkers().0,
+                walked.members(),
+            ));
+        }
+        // A run's member, read by the walk above.
+        let Some(call) = call else { continue };
         let take = format!("let b{i} = {call}; if (b{i} < best) {{ best = b{i}; owner = {i}u; }}");
         // A body outside whose box the running minimum already lies cannot be nearer
         // than it -- see `body_box_slots` for why that holds, and for whom.
@@ -8406,6 +8691,602 @@ const RUN_FLOOR: usize = 4;
 /// at eight, with the frame at eight going from 60.2 ms to 42.8.
 const WALL_RUN_FLOOR: usize = 2;
 
+/// How many bodies of one plain shape, side by side in the part's fold, are walked by one loop
+/// rather than given a function each.
+///
+/// **`RUN_FLOOR`'s number, kept because the table could not argue for another.**
+/// `crowded_scene_cost`, spheres apart and each a body, RTX A500 Laptop GPU on Vulkan,
+/// 2026-12-05: a function a body, then a walk from four, then a walk from two, the three
+/// binaries turn about, three rounds, the least.
+///
+/// | bodies | compile ms | 720 px | a 1080 still |
+/// |---|---|---|---|
+/// | 2 | 143 / 144 / 153 | 0.6 / 0.6 / 0.7 | 8 / 8 / 9 |
+/// | 3 | 147 / 145 / 152 | 0.5 / 0.5 / 0.6 | 8 / 8 / 9 |
+/// | 4 | 149 / 153 / 155 | 0.6 / 0.7 / 0.7 | 9 / 10 / 10 |
+/// | 5 | 236 / 217 / 239 | 0.7 / 0.9 / 0.9 | 11 / 12 / 11 |
+/// | 16 | 312 / 243 / 244 | 4.2 / 3.7 / 3.3 | 37 / 36 / 32 |
+/// | 32 | 415 / 243 / 244 | 6.0 / 3.1 / 3.7 | 57 / 40 / 45 |
+///
+/// Below sixteen no arm is apart from another by more than one arm's own rounds are: a tenth of
+/// a millisecond a frame, and a compile that read 149 and 236 for four bodies and five with
+/// nothing in the generator between them. So nothing here says two rather than four, and one
+/// number for every run stays worth more than a number each. From sixteen the walk is ahead on
+/// every column, and `BodyRun` has what it is worth past a hundred.
+const BODY_RUN_FLOOR: usize = 4;
+
+/// How many baked leaves side by side, a cage or an imported mesh each a body, are walked.
+///
+/// **A number of its own, as a wall's is among a union's runs** (`WALL_RUN_FLOOR`), and for the
+/// reason given there: four was chosen on the frame because below it the compile was not worth
+/// arguing over, and two meshes written out are 1.9 s of the driver's time against the walk's
+/// 1.0, with the still's entry 0.56 against 0.36. And no frame argues against it: at two and at
+/// three every column of `BodyRunKind::Baked`'s table is ahead walked.
+const BAKED_BODY_RUN_FLOOR: usize = 2;
+
+/// A stretch of the part's own bodies that are all one plain primitive, which one loop walks.
+///
+/// **The union loop, carried to the fold of the bodies** (backlog item 160's second question).
+/// A part's bodies each had a function, so that the fold could say which body a pixel belongs
+/// to, and the driver's compile grew with their number: five hundred separate spheres were
+/// fifteen seconds where one pattern of five hundred was a third of one. A walk that names the
+/// owner as it goes (`body_run_walks`) keeps what the functions were for and is one loop
+/// whatever the count.
+///
+/// **What it is worth** -- `crowded_scene_cost`, RTX A500 Laptop GPU on Vulkan, 2026-12-05, a
+/// function a body against the walk, the two binaries turn about, three rounds, the least; every
+/// compile salted. `spread` is spheres apart, `lattice` the same with three gyroid-filled bodies
+/// among them, which break the spheres into runs.
+///
+/// | scene | bodies | compile ms | the still's entry ms | 720 px | 240 px | a 1080 still |
+/// |---|---|---|---|---|---|---|
+/// | spread | 100 | 720 → **160** | 205 → 82 | 5.8 → 1.7 | 2.3 → 1.2 | 60 → 40 |
+/// | spread | 250 | 3 017 → **155** | 752 → 81 | 15.0 → 2.6 | 7.2 → 1.5 | 124 → 76 |
+/// | spread | 500 | 4 503 → **158** | 1 194 → 84 | 40.8 → 39.6 | 11.6 → 7.0 | 364 → 350 |
+/// | lattice | 100 | 1 560 → **481** | 375 → 187 | 16.2 → 1.7 | 8.6 → 1.1 | 66 → 37 |
+/// | lattice | 250 | 4 051 → **529** | 805 → 195 | 15.3 → 2.7 | 8.9 → 1.5 | 129 → 80 |
+/// | lattice | 500 | 6 782 → **568** | 1 260 → 210 | 41.5 → 39.5 | 11.6 → 7.2 | 372 → 351 |
+///
+/// The compile no longer grows with the bodies, and the two-second budget that 250 of them
+/// passed holds at any count. The frames to 250 are the tile's mask read a word at a time
+/// (`body_run_walks`); past the cull's cap of 256 nothing is ruled out and a frame costs what
+/// it did. The lattice row at 100 read 6.1 to 21 ms written out from one run to the next, so
+/// its frame is the one figure here not to lean on.
+struct BodyRun {
+    /// The first member's place in the fold, which is the body number the walk counts from.
+    at: usize,
+    kind: BodyRunKind,
+    /// In fold order, which is the order the walk reads its table in.
+    members: Vec<NodeId>,
+}
+
+/// What the bodies of a run are, and so which walk reads them and from where.
+///
+/// **A kind is a block every one of which is the same call**, differing only in what is in the
+/// buffer or behind a binding, so that a loop's one body is every member's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BodyRunKind {
+    /// Plain primitives of one shape: no binding, and the slots their single arm pushes, in a
+    /// table at the buffer's end.
+    Primitive(Primitive),
+    /// Baked leaves, a cage or an imported mesh each: a binding in the atlas and no slot at all.
+    ///
+    /// **The kind an assembly read from a file is made of**, a mesh a solid, and the dearest
+    /// body there is to write out: `sample_baked` carries the read of a cell beside a crease,
+    /// and the driver was handed a copy of it for every body at every place the field is read.
+    /// `crowded_scene_cost`, an octahedron a body, RTX A500 Laptop GPU on Vulkan, 2026-12-06, a
+    /// function a body against the walk, one binary's two arms turn about, three rounds, the
+    /// least:
+    ///
+    /// | meshes | compile ms | the still's entry ms | 720 px | 240 px | a 1080 still |
+    /// |---|---|---|---|---|---|
+    /// | 1 (the control) | 601 / 597 | 208 / 208 | 5.3 / 5.3 | 3.3 / 3.3 | 33 / 33 |
+    /// | 2 | 1 898 → **975** | 560 → 360 | 5.4 → 2.4 | 2.4 → 1.8 | 33 → 25 |
+    /// | 3 | 3 376 → **977** | 801 → 360 | 7.6 → 5.7 | 5.3 → 4.0 | 38 → 29 |
+    /// | 4 | 5 379 → **977** | 1 032 → 361 | 12.7 → 5.8 | 7.0 → 4.2 | 39 → 33 |
+    /// | 8 | 17 414 → **981** | 2 448 → 357 | 10.5 → 5.6 | 4.3 → 2.5 | 58 → 35 |
+    ///
+    /// Sixteen written out were 65 s and their still's entry 15 s, on one run; walked, sixteen
+    /// and sixty are 1.3 and 1.4 s. **Two meshes were already over the budget with the still's
+    /// entry**, which is why this kind's floor is two.
+    ///
+    /// **The first walk of these drew a still slower than the bodies written out** -- 39 to
+    /// 52 ms at four, 51 to 82 at eight -- with every other column ahead: a still's occlusion and
+    /// shadow read with the tile's mask put down, so every member was fetched at every reading,
+    /// one behind another where written out their fetches overlap. What took it back is a member
+    /// passed over where its bake's box is no nearer than what the walk holds
+    /// (`sample_baked_within`), which the bodies written out never had.
+    Baked,
+    /// Pipes of a plain radius: a spine binding each, and its radius in the table.
+    ///
+    /// A pipe drawn and left a body of its own, which is how a frame of them starts before
+    /// anyone joins it. `crowded_scene_cost`, a bent pipe a body, the same card, day and way of
+    /// measuring as the meshes above:
+    ///
+    /// | pipes | compile ms | the still's entry ms | 720 px | a 1080 still |
+    /// |---|---|---|---|---|
+    /// | 3 (under the floor: the control) | 1 168 / 1 151 | 412 / 410 | 1.7 / 1.7 | 13 / 13 |
+    /// | 4 | 1 532 → **560** | 503 → 233 | 2.2 → 1.8 | 16 → 15 |
+    /// | 8 | 3 409 → **559** | 956 → 233 | 2.7 → 2.0 | 28 → 22 |
+    /// | 16 | 16 386 → **560** | 2 193 → 233 | 4.2 → 2.2 | 30 → 20 |
+    ///
+    /// The floor is four, the union's own for pipes: three written out are 1.2 s, inside the
+    /// budget with their still's entry, and at one, two and three the arms are the same text.
+    Pipes,
+    /// Extrudes of a closed profile, each the plain call: a profile binding, and its placement
+    /// and depth in the table, fifteen slots.
+    ///
+    /// `crowded_scene_cost`, a rectangle extruded a body, the same card, day and way of
+    /// measuring as the meshes above:
+    ///
+    /// | extrudes | compile ms | the still's entry ms | 720 px | a 1080 still |
+    /// |---|---|---|---|---|
+    /// | 3 (under the floor: the control) | 913 / 890 | 302 / 303 | 0.5 / 0.5 | 11 / 11 |
+    /// | 4 | 1 098 → **528** | 359 → 209 | 0.6 → 0.6 | 12 → 13 |
+    /// | 8 | 2 225 → **636** | 614 → 218 | 1.0 → 0.7 | 20 → 18 |
+    /// | 16 | 5 448 → **525** | 1 169 → 207 | 1.3 → 0.7 | 20 → 19 |
+    ///
+    /// The row of eight is its first round: the other two came back from the driver's cache in
+    /// 77 and 86 ms, which is a reading of the cache.
+    ///
+    /// **The normal's walk reads the profile through its bake's copy, as a body's own normal
+    /// does** (`body_run_walks`), and that is a choice with a number on it. Read from the
+    /// outline's own functions instead, as a union's run of extrudes reads it, the gate's nine
+    /// blades stand a mean 0.046 degrees from the field's gradient where they stand 0.142 from
+    /// the bake's copy -- and 0.143 written out, a function a body, which is what a run has to
+    /// agree with: three blades and four must not be shaded by two readings.
+    Extrudes,
+    /// Thin extrudes, a line given a thickness and a height: a wall's three polylines each, and
+    /// a thick extrude's fifteen slots and the wall's four in the table.
+    ///
+    /// A kind of its own for the reason it is one among a union's runs (`RunKind::Walls`): a
+    /// loop has one body and these are two calls.
+    ///
+    /// `document_cost` on documents `crowd_documents` writes, a bent line given a thickness and
+    /// a height a body; RTX A500 Laptop GPU on Vulkan, 2026-12-06, a function a body against the
+    /// walk, one run each, every entry point salted. Milliseconds for the march's pipeline, the
+    /// normals' and the still's occlusion, which are made side by side:
+    ///
+    /// | thin extrudes | a function a body | walked |
+    /// |---|---|---|
+    /// | 1 (the control) | 233 / 174 / 140 | 252 / 199 / 165 |
+    /// | 2 | 417 / 365 / 275 | 296 / 403 / 184 |
+    /// | 4 | 827 / 783 / 779 | 295 / 390 / 169 |
+    /// | 8 | 4 148 / 3 830 / 4 064 | 331 / 408 / 172 |
+    /// | 16 | 12 102 / 8 070 / 8 910 | 304 / 430 / 165 |
+    ///
+    /// The floor is a union's for walls, two (`WALL_RUN_FLOOR`): at two the longest of the three
+    /// is level, 417 against 403, and from there the walk is flat where the bodies written out
+    /// are not. A 720 px draft of sixteen 16.8 to 11.5 ms; of four and eight, within a tenth.
+    Walls,
+}
+
+impl BodyRunKind {
+    /// The walks of a run of this kind, the value's and the one carrying the normal, which
+    /// `body_run_walks` writes.
+    fn walkers(self) -> (&'static str, &'static str) {
+        match self {
+            BodyRunKind::Primitive(shape) => shape.body_walkers(),
+            BodyRunKind::Baked => ("baked_body_run", "baked_body_run_nearest"),
+            BodyRunKind::Pipes => ("pipe_body_run", "pipe_body_run_nearest"),
+            BodyRunKind::Extrudes => ("extrude_body_run", "extrude_body_run_nearest"),
+            BodyRunKind::Walls => ("wall_body_run", "wall_body_run_nearest"),
+        }
+    }
+
+    /// How many slots of the table one member takes, which the walk steps by: none for a
+    /// baked leaf, which has no table.
+    fn stride(self) -> usize {
+        match self {
+            BodyRunKind::Primitive(shape) => shape.slots(),
+            BodyRunKind::Baked => 0,
+            BodyRunKind::Pipes => 1,
+            BodyRunKind::Extrudes => 9 + DEPTH_SLOTS,
+            BodyRunKind::Walls => 9 + DEPTH_SLOTS + 4,
+        }
+    }
+
+    /// One member of a walk: the lines that read what its two calls share, then its value and
+    /// its normal. `s` is its first slot and `b` its binding, each declared by the walk where
+    /// the kind has one.
+    fn member(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            BodyRunKind::Primitive(shape) => shape.member(),
+            // The two calls a baked leaf's single arm writes, of the member's own binding --
+            // the value's through `sample_baked_within`, which is that call unless the leaf's
+            // box is no nearer than what the walk holds. `LIMIT` is what the walk holds: its
+            // running minimum, by whichever name the walk keeps it.
+            BodyRunKind::Baked => ("", "sample_baked_within(b, p, LIMIT)", "sample_baked_normal(b, p)"),
+            // A union's run of pipes to the letter (`pipe_run_nearest`): the member's own call
+            // where its spine is within reach of what the walk holds, and passed over where it
+            // is not, a far spine costing one box of its tree.
+            BodyRunKind::Pipes => (
+                "",
+                "pipe_member_within(b, p, params[s], 0.0, false, LIMIT)",
+                "pipe_normal(b, p)",
+            ),
+            // A union's run of extrudes to the letter (`extrude_run_nearest`), which is the
+            // single arm's call with its slots read from where the member has them.
+            BodyRunKind::Extrudes => (
+                "        let origin = slot_vec3(s);\n\
+                 \x20       let euler = slot_vec3(s + 3u);\n\
+                 \x20       let dir = slot_vec3(s + 6u);\n\
+                 \x20       let local = to_local(p, origin, euler, 1.0);\n\
+                 \x20       let depth = extrude_depth_at(s);\n",
+                "extrude_distance(b, local, dir, depth)",
+                "extrude_normal(b, local, dir, depth, euler)",
+            ),
+            // And a union's run of thin extrudes (`wall_extrude_run_nearest`): the thickness,
+            // which way the band lies, whether the ends are round and whether the chain closes,
+            // after the fifteen.
+            BodyRunKind::Walls => (
+                "        let origin = slot_vec3(s);\n\
+                 \x20       let euler = slot_vec3(s + 3u);\n\
+                 \x20       let dir = slot_vec3(s + 6u);\n\
+                 \x20       let local = to_local(p, origin, euler, 1.0);\n\
+                 \x20       let depth = extrude_depth_at(s);\n",
+                "wall_extrude_distance(b, b + 1u, b + 2u, local, dir, depth, params[s + 15u], \
+                 params[s + 16u], params[s + 17u], params[s + 18u])",
+                "wall_extrude_normal(b, b + 1u, b + 2u, local, dir, depth, params[s + 15u], \
+                 params[s + 16u], params[s + 17u], params[s + 18u], euler)",
+            ),
+        }
+    }
+
+    /// How many bindings a member reads, the first of them `first + k` times this many: none
+    /// for a primitive, a wall's three polylines, and one for the rest.
+    fn bindings(self) -> usize {
+        match self {
+            BodyRunKind::Primitive(_) => 0,
+            BodyRunKind::Baked | BodyRunKind::Pipes | BodyRunKind::Extrudes => 1,
+            BodyRunKind::Walls => WALL_PARTS.len(),
+        }
+    }
+
+    /// How many bodies make a run of this kind worth walking, given the floor asked for.
+    ///
+    /// **Two for baked leaves where it is four for the rest**, as a union walks two thin
+    /// extrudes (`RunKind::least`) and for that reason: the floor of four was set on the frame
+    /// because below it the compile was not worth arguing over, and a baked leaf's is. A floor
+    /// above the usual one is a measurement asking for a function a body, and is given them.
+    fn least(self, floor: usize) -> usize {
+        match self {
+            BodyRunKind::Baked if floor <= BODY_RUN_FLOOR => floor.min(BAKED_BODY_RUN_FLOOR),
+            BodyRunKind::Walls if floor <= BODY_RUN_FLOOR => floor.min(WALL_RUN_FLOOR),
+            _ => floor,
+        }
+    }
+
+    /// Whether the walk of a program that does not cull takes four members a turn.
+    ///
+    /// **Only where a member is a few operations**, since what the four buy is the loop's own
+    /// counting and that is a quarter of a sphere's cost and nothing beside a baked leaf's
+    /// eight texels; and each of the four is a copy of the member for the driver, which is the
+    /// cost the run exists to take away.
+    fn unrolls(self) -> bool {
+        matches!(self, BodyRunKind::Primitive(_))
+    }
+}
+
+/// Whether a body is an extrude every one of which is the same call: with a hard rim, corners
+/// left as they come, and a section not read against the edges its walls make -- and of a
+/// closed profile, or `thin`, of a wall whose thickness is a number. Each of the others is a
+/// call of its own -- the `_rim_`, the `_sharp_` with its mitres bound beside the profile, and
+/// the one whose reading is written into it (`reads_thin`) -- and a loop has one body; a
+/// profile and a wall are two as well, and so two kinds of run.
+fn plain_extrude_of(document: &fieldform_scene::Document, graph: &Graph, id: NodeId, thin: bool) -> bool {
+    let Some(node @ Node::Extrude { outline, rims, corners, .. }) = graph.node(id) else { return false };
+    let shaped = match outline {
+        fieldform_scene::Outline::Closed { .. } => !thin,
+        fieldform_scene::Outline::Wall { thickness, .. } => thin && thickness.driver().is_none(),
+    };
+    shaped
+        && outline.curve().is_some()
+        && rims.is_plainly_hard()
+        && corners.is_default()
+        && !reads_thin(document, node)
+}
+
+/// The spine and the radius of a pipe whose radius is a number, a filled slot and no ramp.
+fn plain_pipe_of(graph: &Graph, id: NodeId) -> Option<(CurveId, ParamRef)> {
+    let Node::Pipe { curve, radius } = graph.node(id)? else { return None };
+    let spine = curve.source()?;
+    radius.driver().is_none().then_some((spine, *radius))
+}
+
+/// The baked leaf a body is, if it is nothing else.
+fn baked_leaf_of(graph: &Graph, id: NodeId) -> Option<BakedLeaf> {
+    match graph.node(id)? {
+        Node::Cage(cage) => Some(BakedLeaf::Cage(*cage)),
+        Node::Mesh(mesh) => Some(BakedLeaf::Mesh(*mesh)),
+        _ => None,
+    }
+}
+
+/// A run among the bodies with what its walk is handed: where its bindings start, and the slot
+/// of its header -- where its table starts and then its count, or its count alone for a kind
+/// with no table.
+struct WalkedRun<'a> {
+    run: &'a BodyRun,
+    first: usize,
+    header: usize,
+}
+
+impl WalkedRun<'_> {
+    /// The walk's first three arguments: its first binding, where its table starts, its count.
+    fn members(&self) -> String {
+        let (first, header) = (self.first, self.header);
+        if self.run.kind.stride() == 0 {
+            format!("{first}u, 0u, u32(params[{header}])")
+        } else {
+            format!("{first}u, u32(params[{header}]), u32(params[{}])", header + 1)
+        }
+    }
+}
+
+/// The runs among `bodies`, in fold order: every stretch of `floor` or more that is one kind.
+///
+/// What a member has to be is what a union's run asks (`run_among`), less the one condition a
+/// root meets by being a root -- nothing consumes it:
+///
+/// - **A plain primitive** (`Primitive::of`), hard-edged, which reads nothing but its own slots.
+///   A turned one is a placement over a primitive by the time it is a root, and ends a run.
+/// - **Or a baked leaf**, a cage or an imported mesh, that no run has taken already: the walk
+///   reads binding `first + k`, and a leaf two bodies share has one binding, not two. The second
+///   body of the two keeps its function.
+/// - **Or a pipe of a plain radius on a spine nothing else walks**, which is the condition a
+///   union's run of pipes rests on and for its reason: a spine walked twice has one binding.
+///   A radius a ramp drives is another call, and keeps its function.
+/// - **Or an extrude that is the plain call** (`plain_extrude_of`), whose profile is bound by
+///   its own node and so by nothing else -- of a closed profile, or of a wall, which are two
+///   kinds and end each other's stretch.
+/// - **Not a critical surface**, whose value the gap function reads by name.
+///
+/// **Side by side, never gathered.** The fold's order decides which body keeps a tie and what
+/// number each body is, so a stretch ends where the kind changes and a body between two
+/// stretches leaves them two runs. It reads the graph alone and no number, as `looped_run` does,
+/// so both passes reach the same runs and no value can change the text.
+fn body_runs(
+    document: &fieldform_scene::Document,
+    graph: &Graph,
+    bodies: &[NodeId],
+    floor: usize,
+) -> Vec<BodyRun> {
+    // Every use of a curve as a spine, counted once for the graph, as `run_among` counts them.
+    let mut spine_uses: HashMap<CurveId, usize> = HashMap::new();
+    for (_, node) in graph.nodes() {
+        match node {
+            Node::Pipe { curve: slot, .. } | Node::Sweep { spine: slot, .. } => {
+                if let Some(curve) = slot.source() {
+                    *spine_uses.entry(curve).or_insert(0) += 1;
+                }
+            }
+            Node::Attract { toward: fieldform_scene::Attractor::Curve(id), .. } => {
+                *spine_uses.entry(*id).or_insert(0) += 1
+            }
+            _ => {}
+        }
+    }
+    let kind_of = |id: &NodeId| -> Option<BodyRunKind> {
+        let node = graph.node(*id)?;
+        if graph.critical().iter().any(|mark| mark.node == *id) {
+            return None;
+        }
+        if let Some(shape) = Primitive::of(node) {
+            return Some(BodyRunKind::Primitive(shape));
+        }
+        if let Some((spine, _)) = plain_pipe_of(graph, *id) {
+            return (spine_uses.get(&spine).copied().unwrap_or(0) == 1).then_some(BodyRunKind::Pipes);
+        }
+        if plain_extrude_of(document, graph, *id, false) {
+            return Some(BodyRunKind::Extrudes);
+        }
+        if plain_extrude_of(document, graph, *id, true) {
+            return Some(BodyRunKind::Walls);
+        }
+        baked_leaf_of(graph, *id).map(|_| BodyRunKind::Baked)
+    };
+    // Every baked leaf some stretch has reached, whether or not the stretch came to a run: a
+    // leaf met again is a second body of the same bake.
+    let mut reached: HashSet<BakedLeaf> = HashSet::new();
+    let mut runs = Vec::new();
+    let mut at = 0;
+    while at < bodies.len() {
+        let Some(kind) = kind_of(&bodies[at]) else {
+            at += 1;
+            continue;
+        };
+        let mut len = 0;
+        while let Some(id) = bodies.get(at + len) {
+            if kind_of(id) != Some(kind) {
+                break;
+            }
+            if baked_leaf_of(graph, *id).is_some_and(|leaf| !reached.insert(leaf)) {
+                break;
+            }
+            len += 1;
+        }
+        if len >= kind.least(floor) {
+            runs.push(BodyRun { at, kind, members: bodies[at..at + len].to_vec() });
+        }
+        // A leaf met again stops a stretch where it stands, at no length: step past it.
+        at += len.max(1);
+    }
+    runs
+}
+
+/// The walks the body runs of a program call: for each shape among them, the value's and the
+/// one that carries a normal.
+///
+/// **Generated, where a union's walks are in the prelude**, because these name things only a
+/// generated program has: `owner`, which the walk sets as the fold's own statements do, and the
+/// tile's mask, which it asks of each member where the fold asks it of each body.
+///
+/// **Two walks of the value, and which is written depends on whether the program culls**
+/// (`crowded_scene_cost`, the binaries turn about, three rounds, the least; RTX A500 on Vulkan,
+/// 2026-12-05). A plain loop that asked `tile_ruled_out` of every member was the first form. It
+/// compiled as it should and **drew slower than a function a body**, which the compile column
+/// alone would never have said: a 720 px frame of spheres apart, written out, then as that
+/// loop, then as the walks below --
+///
+/// | bodies | written out | a plain loop | these walks |
+/// |---|---|---|---|
+/// | 100 | 5.8 ms | 9.3 | **1.7** |
+/// | 250 | 15.0 | 16.2 | **2.6** |
+/// | 500 | 40.8 | 52.7 | **39.6** |
+///
+/// - **Culling, it walks the tile's mask a word at a time and visits only the members kept**
+///   (`body_run_kept`): the bodies a tile rules out are most of them, and written out each cost
+///   one test of a bit the driver had folded to a constant, where the loop paid an index, a load
+///   and a branch for the same answer. A word of thirty-two ruled out is now one comparison,
+///   which is why the first two rows are ahead of the bodies written out and not level with them.
+/// - **Not culling -- past the cull's cap, where every member is read at every reading -- it is
+///   unrolled by four**, so the loop's own counting is paid once for four members. That is the
+///   third row: the plain loop's quarter again, taken back.
+///
+/// **The owner is written once, after the walk.** Which member won is a local of the walk's and
+/// is handed on when the walk is over, since `owner` is a variable of the module. Measured to
+/// make no difference to a frame (52.0 against 51.2 ms at five hundred), and kept for saying
+/// what the walk carries.
+///
+/// **Strictly less, from the minimum handed in, members in the order of the fold**, so a tie
+/// goes to the earlier body -- within the run and against what came before it -- exactly as the
+/// fold written out gives it, and the normal's walk takes the member the value's walk took. A
+/// mask's bits are walked from the lowest, which is that order. Each member's reading is the call
+/// its single arm in `leaf` writes, over the same slots in the same order (`Primitive::push`).
+///
+/// The normal's walk is the plain loop in both: it runs once a pixel that was hit, not once a
+/// reading.
+fn body_run_walks(runs: &[BodyRun], culling: bool) -> String {
+    let mut kinds: Vec<BodyRunKind> = Vec::new();
+    for run in runs {
+        if !kinds.contains(&run.kind) {
+            kinds.push(run.kind);
+        }
+    }
+    let mut text = String::new();
+    if culling && !kinds.is_empty() {
+        // The bodies `first..end` that fall in the mask's word `word` and that the tile has not
+        // ruled out, a bit each. Both shifts are by one to thirty-one: the first only in the
+        // word `first` is in and when it is not that word's first bit, the second only in the
+        // word `end` is in and when it stops short of that word's last.
+        text.push_str(
+            "fn body_run_kept(word: u32, first: u32, end: u32) -> u32 {\n\
+             \x20   let lo = word * 32u;\n\
+             \x20   var bits = 0xffffffffu;\n\
+             \x20   if (first > lo) { bits = bits << (first - lo); }\n\
+             \x20   if (end < lo + 32u) { bits = bits & (0xffffffffu >> (lo + 32u - end)); }\n\
+             \x20   if (tile_live) { bits = bits & ~tile_mask[word]; }\n\
+             \x20   return bits;\n\
+             }\n\n",
+        );
+    }
+    let ruled = if culling { "        if (tile_ruled_out(body + k)) { continue; }\n" } else { "" };
+    for kind in kinds {
+        let (value_walk, normal_walk) = kind.walkers();
+        let (reads, value, normal) = kind.member();
+        let stride = kind.stride();
+        // A member's first binding, where its kind reads any.
+        let binding = |which: &str| -> String {
+            match kind.bindings() {
+                0 => String::new(),
+                1 => format!("        let b = first + {which};\n"),
+                each => format!("        let b = first + ({which}) * {each}u;\n"),
+            }
+        };
+        // One member of the value's walk, in a block of its own so that four of them can stand
+        // in one loop body: `at` its first slot and `which` its number in the run.
+        let member = |at: &str, which: &str| -> String {
+            format!(
+                "        {{\n\
+                 \x20       let s = {at};\n\
+                 {}\
+                 {reads}\
+                 \x20       let v = {};\n\
+                 \x20       if (v < best) {{ best = v; taken = {which}; }}\n\
+                 \x20       }}\n",
+                binding(which),
+                value.replace("LIMIT", "best"),
+            )
+        };
+        let walk = if culling {
+            format!(
+                "    let end = body + count;\n\
+                 \x20   for (var word = body / 32u; word * 32u < end; word = word + 1u) {{\n\
+                 \x20       var kept = body_run_kept(word, body, end);\n\
+                 \x20       while (kept != 0u) {{\n\
+                 \x20       let k = word * 32u + countTrailingZeros(kept) - body;\n\
+                 \x20       kept = kept & (kept - 1u);\n\
+                 {}\
+                 \x20       }}\n\
+                 \x20   }}\n",
+                member(&format!("slot + k * {stride}u"), "k"),
+            )
+        } else if !kind.unrolls() {
+            format!(
+                "    for (var k = 0u; k < count; k = k + 1u) {{\n\
+                 {}\
+                 \x20   }}\n",
+                member(&format!("slot + k * {stride}u"), "k"),
+            )
+        } else {
+            format!(
+                "    var k = 0u;\n\
+                 \x20   var at = slot;\n\
+                 \x20   for (; k + 4u <= count; k = k + 4u) {{\n\
+                 {}{}{}{}\
+                 \x20       at = at + {}u;\n\
+                 \x20   }}\n\
+                 \x20   for (; k < count; k = k + 1u) {{\n\
+                 {}\
+                 \x20       at = at + {stride}u;\n\
+                 \x20   }}\n",
+                member("at", "k"),
+                member(&format!("at + {}u", stride), "k + 1u"),
+                member(&format!("at + {}u", 2 * stride), "k + 2u"),
+                member(&format!("at + {}u", 3 * stride), "k + 3u"),
+                4 * stride,
+                member("at", "k"),
+            )
+        };
+        text.push_str(&format!(
+            "fn {value_walk}(first: u32, slot: u32, count: u32, body: u32, p: vec3<f32>, least: f32) \
+             -> f32 {{\n\
+             \x20   var best = least;\n\
+             \x20   var taken = count;\n\
+             {walk}\
+             \x20   if (taken < count) {{ owner = body + taken; }}\n\
+             \x20   return best;\n\
+             }}\n\n"
+        ));
+        // **Through the `_bake` copies, as a body's own normal function is** (`to_bake_names`):
+        // the normal pass reads every profile solid from its bake, the value it hands up beside
+        // the normal as much as the normal, and a walk that read the outline instead would pick
+        // its winner by a different number from the bodies written out.
+        text.push_str(&to_bake_names(
+            &format!(
+            "fn {normal_walk}(first: u32, slot: u32, count: u32, body: u32, p: vec3<f32>, \
+             nearest: vec4<f32>) -> vec4<f32> {{\n\
+             \x20   var best = nearest;\n\
+             \x20   for (var k = 0u; k < count; k = k + 1u) {{\n\
+             {ruled}\
+             \x20       let s = slot + k * {stride}u;\n\
+             {}\
+             {reads}\
+             \x20       let v = {};\n\
+             \x20       if (v < best.w) {{ best = vec4<f32>({normal}, v); }}\n\
+             \x20   }}\n\
+             \x20   return best;\n\
+             }}\n\n",
+            binding("k"),
+            value.replace("LIMIT", "best.w"),
+            ),
+            bake_copy_names(),
+        ));
+    }
+    text
+}
+
 /// Where a run's bindings start in the curve list, if they are one consecutive stretch.
 ///
 /// **The condition both run loops rest on**, checked rather than assumed: they read binding
@@ -8529,6 +9410,58 @@ impl Primitive {
             Primitive::Sphere => ("sphere_blend_run", "sphere_blend_run_nearest"),
             Primitive::Cuboid => ("cuboid_blend_run", "cuboid_blend_run_nearest"),
             Primitive::Torus => ("torus_blend_run", "torus_blend_run_nearest"),
+        }
+    }
+
+    /// The walks of a run of the part's own bodies of this shape, the value's and the one
+    /// carrying the normal, which `body_run_walks` writes.
+    fn body_walkers(self) -> (&'static str, &'static str) {
+        match self {
+            Primitive::Cylinder => ("cylinder_body_run", "cylinder_body_run_nearest"),
+            Primitive::Cone => ("cone_body_run", "cone_body_run_nearest"),
+            Primitive::Capsule => ("capsule_body_run", "capsule_body_run_nearest"),
+            Primitive::Sphere => ("sphere_body_run", "sphere_body_run_nearest"),
+            Primitive::Cuboid => ("cuboid_body_run", "cuboid_body_run_nearest"),
+            Primitive::Torus => ("torus_body_run", "torus_body_run_nearest"),
+        }
+    }
+
+    /// One member of a walk, `s` its first slot: the lines that read what the two calls share,
+    /// then its value and its normal -- the calls the prelude's `_run_distance` and
+    /// `_run_nearest` make of the same slots, so a body in a run reads as a union's member does.
+    fn member(self) -> (&'static str, &'static str, &'static str) {
+        const ENDS: &str =
+            "        let a = slot_vec3(s);\n        let b = slot_vec3(s + 3u);\n";
+        const CENTRE: &str = "        let c = slot_vec3(s);\n";
+        match self {
+            Primitive::Cylinder => (
+                ENDS,
+                "cylinder_distance(p, a, b, params[s + 6u])",
+                "cylinder_normal(p, a, b, params[s + 6u])",
+            ),
+            Primitive::Cone => (
+                ENDS,
+                "cone_distance(p, a, b, params[s + 6u], params[s + 7u])",
+                "cone_normal(p, a, b, params[s + 6u], params[s + 7u])",
+            ),
+            Primitive::Capsule => (
+                ENDS,
+                "capsule_distance(p, a, b, params[s + 6u], params[s + 7u])",
+                "capsule_normal(p, a, b, params[s + 6u], params[s + 7u])",
+            ),
+            Primitive::Sphere => {
+                (CENTRE, "sphere_distance(p, c, params[s + 3u])", "sphere_normal(p, c)")
+            }
+            Primitive::Cuboid => (
+                "        let c = slot_vec3(s);\n        let size = slot_vec3(s + 3u);\n",
+                "cuboid_distance(p, c, size)",
+                "cuboid_normal(p, c, size)",
+            ),
+            Primitive::Torus => (
+                CENTRE,
+                "torus_distance(p, c, params[s + 3u], params[s + 4u])",
+                "torus_normal(p, c, params[s + 3u], params[s + 4u])",
+            ),
         }
     }
 
@@ -9146,11 +10079,22 @@ fn red_cage_behind(
     })
 }
 
+mod units;
+pub use units::{body_estimate_s, generate_units, unit_graph, units_of, Unit, UnitProgram, PROGRAM_S};
+
+#[cfg(test)]
+mod unit_tests;
+
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod boolean_list_tests;
+
+/// What the generator writes for bodies of one shape side by side: one walk, and a function for
+/// every body that is not in it.
+#[cfg(test)]
+mod body_run_tests;
 
 /// What the generator writes for a thin extrude, and what it keeps out of the text.
 ///

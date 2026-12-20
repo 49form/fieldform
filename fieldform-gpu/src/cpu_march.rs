@@ -752,7 +752,9 @@ mod tests {
                 "reflections[index] = vec4<f32>(marched.t_normal, marched.here, select(0.0, 1.0, exact_reads), marched.t);",
                 "what the reflected march leaves a hit's normal to be read by",
             ),
-            ("owners[index] = marched.owner;", "and a hit's owner is the march's"),
+            // Numbered among the part's bodies: the march's own number, and the first body's of
+            // the program that marched, which is nought for a part's one program.
+            ("owners[index] = marched.owner + camera.unit.x;", "and a hit's owner is the march's"),
         ] {
             assert!(MARCH.contains(line), "{what}: {line}");
         }

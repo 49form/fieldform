@@ -8355,6 +8355,33 @@ fn sample_baked(index: u32, p: vec3<f32>) -> f32 {
     return sample_baked_raw(index, p).w;
 }
 
+// A baked leaf's reading for a walk that already holds `limit`, or `1e30` where the leaf cannot
+// read less -- what a run of baked bodies rules its far members out by, as a run of pipes rules
+// out a far spine (`pipe_member_within`).
+//
+// **Outside its bake's box a leaf reads at least the distance to that box**: `sample_baked`
+// answers `sqrt(outside^2 + at_face^2)` there, which is `outside` or more. So a member whose box
+// is no nearer than what the walk holds cannot lower it, and its eight texels -- and the read of
+// a cell beside a crease behind them -- are not fetched to find that out. The walk takes a
+// member only where it reads strictly less, so passing one over leaves the same bits.
+//
+// **The bake's own box, not the body's extent**, which is the tighter of the two and is why a
+// baked body is given no guard (`body_box_slots`): outside the extent and inside the bake's box
+// the leaf may read less than the distance to its extent. And held a millionth short, because
+// the square root of a square can come back a unit in the last place under what was squared, and
+// a member exactly at the limit must still be read. Never inside the box, where `outside` is
+// nought or less and says nothing about what the bake reads.
+fn sample_baked_within(index: u32, p: vec3<f32>, limit: f32) -> f32 {
+    let slab = cage_slabs[index];
+    let dims = vec3<f32>(slab.dims.xyz);
+    let hi = slab.lo.xyz + (dims - vec3<f32>(1.0)) / slab.inv_cell.xyz;
+    let outside = box_distance(p, slab.lo.xyz, hi);
+    if (outside > 0.0 && outside * (1.0 - 1e-6) >= limit) {
+        return 1e30;
+    }
+    return sample_baked(index, p);
+}
+
 /// The cage's own normal, carried through the bake rather than recovered from it.
 ///
 /// This is the fix for a traced surface shading as though it were tessellated. Differencing the

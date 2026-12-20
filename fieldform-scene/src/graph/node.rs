@@ -169,7 +169,7 @@ pub enum Node {
     /// along its axes, that the field is cut to and the trace is bounded by, since an
     /// expression's support is not inspectable -- a **divisor** `k`, an upper bound on how fast
     /// the value changes per millimetre, which the value is divided by so that it never claims
-    /// more room than there is; and a **claim**, distance or lower bound, that the verify action
+    /// more room than there is, measured over the region unless somebody types one; and a **claim**, distance or lower bound, that the verify action
     /// checks. The text's references are parameters, slots as every number is; the text itself
     /// is structure and recompiles.
     Expression {
@@ -179,8 +179,8 @@ pub enum Node {
         frame: Frame,
         /// The region's full extents along the frame's axes.
         size: [ParamRef; 3],
-        /// The Lipschitz divisor: one for a field written as a distance.
-        divisor: ParamRef,
+        /// The Lipschitz divisor: measured, or typed. One for a field written as a distance.
+        divisor: crate::WrittenDivisor,
         /// What the value is said to be, a distance or a lower bound, which the verify action
         /// checks over the region.
         claim: crate::WrittenClaim,
@@ -1119,7 +1119,7 @@ impl Node {
             Node::Expression { frame, size, divisor, .. } => {
                 out.extend(frame.params());
                 out.extend(size.iter());
-                out.push(divisor);
+                out.extend(divisor.typed());
             }
             Node::Cuboid { centre, size, turn, edge } => {
                 out.extend(centre.refs());
@@ -1323,7 +1323,7 @@ impl Node {
             Node::Expression { frame, size, divisor, .. } => {
                 out.extend(frame.params_mut());
                 out.extend(size.iter_mut());
-                out.push(divisor);
+                out.extend(divisor.typed_mut());
             }
             Node::Cuboid { centre, size, turn, edge } => {
                 out.extend(centre.refs_mut());

@@ -1940,10 +1940,10 @@ pub fn coil_with_keys(mut node: Node, word: &str, args: &Args, lookup: &dyn Fn(&
 /// `expression text="…" size= divisor= claim= origin= axis=`: the written field's keys. The
 /// text is parsed here, under the document's names, so a line that does not parse is refused
 /// at its column and nothing is made; `k=` is `divisor=` for the people who write it that way.
+/// A divisor is a number, a parameter's name, or `measured` (`auto`) for the block's own
+/// measurement, which is what a block made with no divisor has -- a parameter called either word
+/// is still the parameter.
 pub fn expression_with_keys(mut node: Node, word: &str, args: &Args, lookup: &dyn Fn(&str) -> Lookup) -> Result<Node, String> {
-    let one = |k: &str| -> Result<Option<ParamRef>, String> {
-        args.get(k).map(|v| param_one(word, k, v, Slot::Number, lookup)).transpose()
-    };
     let Node::Expression { text, frame, size, divisor, claim } = &mut node else {
         return Err(format!("`{word}` makes a written field"));
     };
@@ -1959,8 +1959,14 @@ pub fn expression_with_keys(mut node: Node, word: &str, args: &Args, lookup: &dy
     if let Some(v) = args.get("size") {
         *size = param_triple(word, "size", v, Slot::Number, lookup)?;
     }
-    if let Some(d) = one("divisor")?.or(one("k")?) {
-        *divisor = d;
+    if let Some((key, v)) = ["divisor", "k"].into_iter().find_map(|k| args.get(k).map(|v| (k, v))) {
+        let typed = v.text();
+        let names_a_parameter = matches!(lookup(typed.trim()), Lookup::Parameter(_));
+        *divisor = if fieldform_scene::WrittenDivisor::is_measured_word(&typed) && !names_a_parameter {
+            fieldform_scene::WrittenDivisor::Measured
+        } else {
+            fieldform_scene::WrittenDivisor::Typed(param_one(word, key, v, Slot::Number, lookup)?)
+        };
     }
     if let Some(v) = args.get("claim") {
         *claim = fieldform_scene::WrittenClaim::from_word(&v.text())
@@ -3357,7 +3363,7 @@ pub(crate) mod tests {
                 text: fieldform_scene::Written::parse("sqrt(x*x + y*y + z*z) - 10", &|_| None).expect("no names in it"),
                 frame,
                 size: p(30.0, 30.0, 30.0),
-                divisor: lit(1.0),
+                divisor: fieldform_scene::WrittenDivisor::Typed(lit(1.0)),
                 claim: fieldform_scene::WrittenClaim::Distance,
             },
             Node::Cuboid { edge: fieldform_scene::Fillet { radius: lit(1.0), continuity: fieldform_scene::Continuity::Chamfer, second: None }, centre: Place::At(p(1.0, 2.0, 3.0)), size: p(4.0, 5.0, 6.0), turn: Turn::By(p(10.0, 20.0, 30.0)) },

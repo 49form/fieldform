@@ -192,6 +192,74 @@ pub struct Camera {
     /// is what makes the seams invisible, and it is why the offset lives here in the camera and
     /// not in a second copy of the ray arithmetic. `aspect` is the whole image's.
     pub tile: Option<ImageTile>,
+    /// Which of a part's programs this frame's is, where the part is drawn by several: the
+    /// whole part's, and the only one, by default. See [`UnitOf`].
+    pub unit: UnitOf,
+}
+
+/// Where one program's bodies sit among the bodies of the part it helps draw -- see
+/// [`Camera::unit`].
+///
+/// A part cut into units is drawn by a program a unit into one set of targets. Each numbers
+/// its bodies from nought, so the owner a pixel is written with is the program's own number
+/// and `first_body` added; each reads the normals of the pixels its own bodies own, which is
+/// `bodies` of them from there; and every program after the first keeps what is already at a
+/// pixel unless its own ray stops nearer, which is the union, taken a pixel at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnitOf {
+    /// The number, among the part's bodies in the order they fold, of this program's first.
+    pub first_body: u32,
+    /// How many bodies this program draws.
+    pub bodies: u32,
+    /// Whether another program has marched these pixels this frame already, so that a pixel
+    /// is written only where this one's hit is the nearer and a miss writes nothing.
+    pub after_another: bool,
+    /// The column of the frame this program's dispatch begins at, where it marches only the
+    /// stretch its bodies can be seen in ([`Camera::screen_rect`]); its rows are the band's.
+    pub column: u32,
+}
+
+impl Default for UnitOf {
+    /// The whole part's one program: every body, numbered as the program numbers them.
+    fn default() -> Self {
+        Self { first_body: 0, bodies: u32::MAX, after_another: false, column: 0 }
+    }
+}
+
+/// One of the programs a part cut into units is drawn by, for [`render_units`] and
+/// `present_units`: its renderer, how many of the part's bodies it draws, and the box they lie
+/// in, or `None` for one with no box, which marches the whole frame.
+#[derive(Clone, Copy)]
+pub struct DrawnUnit<'a> {
+    /// The unit's own program and what it reads.
+    pub renderer: &'a Renderer,
+    /// The number of its first body among the part's: the bodies of every unit before it in
+    /// the fold, drawn this frame or not, so a part drawn without some of its units keeps
+    /// every body's number.
+    pub first_body: u32,
+    /// How many bodies it draws, which is how many numbers it takes among the part's.
+    pub bodies: u32,
+    /// A box every surface of the unit lies inside, in millimetres.
+    pub bounds: Option<(Point3<f64>, Point3<f64>)>,
+}
+
+/// Where one unit's dispatch goes in a band of a frame: the column and the row it begins at,
+/// and how many pixels across and rows down it covers. `None` where no ray of the band can
+/// meet the unit's box, which is a unit that is not dispatched at all.
+pub(crate) fn unit_span(
+    camera: &Camera,
+    unit: &DrawnUnit<'_>,
+    width: u32,
+    height: u32,
+    rows: (u32, u32),
+) -> Option<(u32, u32, u32, u32)> {
+    let (x, y, across, down) = match unit.bounds {
+        Some(bounds) => camera.screen_rect(bounds, width, height),
+        None => (0, 0, width, height),
+    };
+    let first = rows.0.max(y);
+    let end = (rows.0 + rows.1).min(y + down).min(height);
+    (across > 0 && end > first).then_some((x, first, across, end - first))
 }
 
 /// Where a frame sits in the image it is a tile of -- see [`Camera::tile`].
@@ -268,6 +336,59 @@ impl Occlusion {
 }
 
 impl Camera {
+    /// The stretch of a `width` by `height` frame that every ray able to meet the box `bounds`
+    /// passes through: the column and row it begins at and how many pixels across and down, in
+    /// whole tiles of eight. Nought across where the box is off the frame altogether.
+    ///
+    /// **For a program that draws part of a frame**, which is each program of a part cut into
+    /// units: marched over the whole frame, sixteen programs of a sixteenth of the picture each
+    /// were five times one program's frame, every ray of every program crossing the scene to
+    /// find nothing. The box's corners are put through the projection the rays are cast by
+    /// (`ray_at` in the camera's shader, backwards), and a box is convex, so what its corners
+    /// span holds all of it. Two pixels are added all round for the frame's jitter and the
+    /// march's reach about a silhouette, and then out to tiles, which also keeps a band that
+    /// began on a tile row beginning on one. The whole frame for a box with a corner behind
+    /// the eye, where the corners span nothing useful.
+    pub fn screen_rect(&self, bounds: (Point3<f64>, Point3<f64>), width: u32, height: u32) -> (u32, u32, u32, u32) {
+        let whole = (0, 0, width, height);
+        let (image, offset) = match self.tile {
+            Some(t) => ((f64::from(t.width.max(1)), f64::from(t.height.max(1))), (f64::from(t.x), f64::from(t.y))),
+            None => ((f64::from(width), f64::from(height)), (0.0, 0.0)),
+        };
+        let (lo, hi) = bounds;
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for corner in 0..8 {
+            let pick = |bit: u32, a: f64, b: f64| if corner & bit == 0 { a } else { b };
+            let at = Point3::new(pick(1, lo.x, hi.x), pick(2, lo.y, hi.y), pick(4, lo.z, hi.z));
+            let from_eye = at - self.eye;
+            let (across, up) = if self.orthographic {
+                (from_eye.dot(&self.right), from_eye.dot(&self.up))
+            } else {
+                let ahead = from_eye.dot(&self.forward);
+                if ahead <= 1e-9 {
+                    return whole;
+                }
+                (from_eye.dot(&self.right) / ahead, from_eye.dot(&self.up) / ahead)
+            };
+            let (u, v) = (across / (self.half_height * self.aspect), up / self.half_height);
+            let (px, py) = ((u + 1.0) * 0.5 * image.0 - offset.0, (1.0 - v) * 0.5 * image.1 - offset.1);
+            if !(px.is_finite() && py.is_finite()) {
+                return whole;
+            }
+            (x0, y0, x1, y1) = (x0.min(px), y0.min(py), x1.max(px), y1.max(py));
+        }
+        const MARGIN: f64 = 2.0;
+        const TILE: u32 = 8;
+        let floor = |v: f64, limit: u32| (((v - MARGIN).floor().max(0.0) as u32).min(limit) / TILE) * TILE;
+        let ceil = |v: f64, limit: u32| ((v + MARGIN).ceil().max(0.0) as u32).div_ceil(TILE).saturating_mul(TILE).min(limit);
+        let (left, top) = (floor(x0, width), floor(y0, height));
+        let (right, bottom) = (ceil(x1, width), ceil(y1, height));
+        if x1 + MARGIN < 0.0 || y1 + MARGIN < 0.0 || right <= left || bottom <= top {
+            return (0, 0, 0, 0);
+        }
+        (left, top, right - left, bottom - top)
+    }
+
     /// A three-quarter view framing a bounding box, matching how the CPU examples frame theirs
     /// so images from the two paths can be compared directly.
     pub fn framing(bounds: (Point3<f64>, Point3<f64>), aspect: f64) -> Self {
@@ -393,6 +514,7 @@ impl Camera {
             reflections: None,
             shadows: None,
             tile: None,
+            unit: UnitOf::default(),
         }
     }
 }
@@ -523,6 +645,9 @@ pub(crate) struct CameraUniform {
     catcher_disc: [f32; 4],
     catcher_look: [f32; 4],
     catcher_lights: [[f32; 4]; 2 * ShadowCatcher::MAX_LIGHTS],
+    /// `Camera::unit`: the first body's number, how many bodies, and whether another program
+    /// marched before this one.
+    unit: [u32; 4],
 }
 
 /// The camera as the shaders read it. Shared by the readback path and the presented one, so
@@ -656,6 +781,7 @@ pub(crate) fn camera_uniform(
             }
             rows
         },
+        unit: [camera.unit.first_body, camera.unit.bodies, u32::from(camera.unit.after_another), camera.unit.column],
     }
 }
 
@@ -1345,6 +1471,105 @@ pub(crate) struct ReflectPipelines {
     normals: wgpu::ComputePipeline,
 }
 
+/// Which of a still's own pipelines a view will ask for: what [`Renderer::make_still_pipelines`]
+/// reads off a still's camera, said without one.
+///
+/// For a caller that knows a still is coming before there is a frame to ask with -- a document
+/// being opened, whose finished picture is what the person is waiting for -- so that these are
+/// begun with the draft's pipelines rather than after them ([`Renderer::with_shelf_wanting`]).
+/// A guess that turns out wrong costs a compile nobody reads, or one begun late as it always
+/// was; it cannot cost a picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StillWants {
+    /// The occlusion and the shadow: `occlude`.
+    pub occlusion: bool,
+    /// The shadow on a light-and-shadow block's plane, which only a still with occlusion draws.
+    pub catcher: bool,
+    /// The reflected march and its normals.
+    pub reflections: bool,
+}
+
+impl StillWants {
+    /// What a still drawn with `camera` asks for.
+    pub fn of(camera: &Camera) -> Self {
+        Self {
+            occlusion: camera.occlusion.is_some(),
+            catcher: camera.occlusion.is_some() && camera.shadows.is_some(),
+            reflections: camera.reflections.is_some(),
+        }
+    }
+}
+
+type StillCell<T> = std::sync::Arc<std::sync::OnceLock<Option<T>>>;
+
+/// Sends a worker to make whichever of a still's pipelines `wants` names and are not made, and
+/// answers its handle -- or `None` where there is nothing to make or a worker is on them
+/// (`flag`). The one way they are made off the interface's thread: on a still's first asking
+/// ([`Renderer::make_still_pipelines`]) and ahead of it, beside the draft's
+/// ([`Renderer::with_shelf_wanting`]).
+fn begin_still(
+    parts: StillParts,
+    wants: StillWants,
+    occlude: &StillCell<wgpu::ComputePipeline>,
+    catch: &StillCell<wgpu::ComputePipeline>,
+    reflect: &StillCell<ReflectPipelines>,
+    flag: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Option<std::thread::JoinHandle<()>> {
+    let occlude = (wants.occlusion && occlude.get().is_none()).then(|| occlude.clone());
+    let catcher = (wants.catcher && catch.get().is_none()).then(|| catch.clone());
+    let reflect = (wants.reflections && reflect.get().is_none()).then(|| reflect.clone());
+    if (occlude.is_none() && catcher.is_none() && reflect.is_none())
+        || flag.swap(true, std::sync::atomic::Ordering::AcqRel)
+    {
+        return None;
+    }
+    let done = flag.clone();
+    let spawned = std::thread::Builder::new().name("still pipelines".to_string()).spawn(move || {
+        // **The two at once where both are asked for**: the driver compiles each on the
+        // thread that asks, and neither waits on the other -- on the chrome sweep the still
+        // settled 2.5 s sooner than with the two in turn. Joined here, so the handle the
+        // caller keeps covers both.
+        let beside = reflect.map(|cell| {
+            let parts = parts.clone();
+            std::thread::Builder::new()
+                .name("still pipelines: reflections".to_string())
+                .spawn(move || {
+                    cell.get_or_init(|| parts.reflect());
+                })
+                .expect("a thread to compile on")
+        });
+        // The catcher's beside them too: a third pipeline on a third thread.
+        let caught = catcher.map(|cell| {
+            let parts = parts.clone();
+            std::thread::Builder::new()
+                .name("still pipelines: shadow catcher".to_string())
+                .spawn(move || {
+                    cell.get_or_init(|| parts.catcher());
+                })
+                .expect("a thread to compile on")
+        });
+        if let Some(cell) = occlude {
+            cell.get_or_init(|| parts.occlude());
+        }
+        if let Some(worker) = beside {
+            let _ = worker.join();
+        }
+        if let Some(worker) = caught {
+            let _ = worker.join();
+        }
+        // Free to send another for a later still that asks for one this one did not.
+        done.store(false, std::sync::atomic::Ordering::Release);
+    });
+    match spawned {
+        Ok(worker) => Some(worker),
+        Err(_) => {
+            // No thread to be had: the first still frame makes them, as it always did.
+            flag.store(false, std::sync::atomic::Ordering::Release);
+            None
+        }
+    }
+}
+
 /// What making one of the still's lazy pipelines needs, owned so a worker can hold it.
 #[derive(Clone)]
 struct StillParts {
@@ -1544,12 +1769,47 @@ pub fn compiled_source(
     }
 }
 
+/// How many shaders are having their first pipelines made at this moment, in the whole process.
+static DRAFT_COMPILES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Whether the driver is compiling a shader's first pipelines -- the march's, the normals' and
+/// the fills', which a new shape's first picture waits for -- anywhere in the process.
+///
+/// **So that what can wait for that picture does.** The driver compiles on a few threads, and
+/// those few are slowed by whatever else the processor is given: a settle bake on a pool of
+/// fourteen beside it took the first picture of five sculpted cages from 2.5 s to 5.2, and a
+/// single cage's from 0.30 to 0.56 (`fieldform-gpu/examples/side_by_side_compile.rs`,
+/// `FIELDFORM_LOAD=14,bake`). A settled band sharpens a picture that is already on screen; the
+/// pipelines are the picture. Not said for a still's own pipelines, which are made behind a
+/// picture that is already there.
+pub fn draft_compile_in_flight() -> bool {
+    DRAFT_COMPILES.load(std::sync::atomic::Ordering::Acquire) > 0
+}
+
+/// A shader's first pipelines being made, for as long as this is held.
+struct DraftCompile;
+
+impl DraftCompile {
+    fn begun() -> Self {
+        DRAFT_COMPILES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for DraftCompile {
+    fn drop(&mut self) {
+        DRAFT_COMPILES.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
 /// How many shapes' pipelines [`PipelineShelf`] holds.
 ///
-/// A few, because what it is for is going back: an undo, an eye turned off again. Each entry is one
-/// shader's compiled code and nothing the document holds, so this is not a memory question until
-/// it is a great deal larger than the number of steps anybody retraces.
-const SHELF_SIZE: usize = 8;
+/// What it is for is going back: an undo, an eye turned off again. Each entry is one shader's
+/// compiled code and nothing the document holds, so this is not a memory question until it is a
+/// great deal larger than the number of steps anybody retraces. It was eight while a shape was
+/// one shader. A part cut into units is a shader a unit beside its one program, and an edit to
+/// one body is every other unit asked for again, so the shelf holds some shapes' worth of those.
+const SHELF_SIZE: usize = 96;
 
 /// The pipelines of the shapes drawn most recently, by the text they were compiled from.
 ///
@@ -2000,58 +2260,14 @@ impl Renderer {
     /// interface thread. The caller draws the draft until [`Self::still_pipelines_ready`], and the
     /// handle is for joining before the device goes, as every compile worker is.
     pub fn make_still_pipelines(&self, camera: &Camera) -> Option<std::thread::JoinHandle<()>> {
-        if self.still_pipelines_ready(camera) || self.still_worker.swap(true, std::sync::atomic::Ordering::AcqRel) {
-            return None;
-        }
-        let parts = self.still_parts();
-        let occlude = camera.occlusion.is_some().then(|| self.occlude_pipeline.clone());
-        let catcher = (camera.occlusion.is_some() && camera.shadows.is_some()).then(|| self.catch_pipeline.clone());
-        let reflect = camera.reflections.is_some().then(|| self.reflect_pipeline.clone());
-        let flag = self.still_worker.clone();
-        let spawned = std::thread::Builder::new().name("still pipelines".to_string()).spawn(move || {
-            // **The two at once where both are asked for**: the driver compiles each on the
-            // thread that asks, and neither waits on the other -- on the chrome sweep the still
-            // settled 2.5 s sooner than with the two in turn. Joined here, so the handle the
-            // caller keeps covers both.
-            let beside = reflect.map(|cell| {
-                let parts = parts.clone();
-                std::thread::Builder::new()
-                    .name("still pipelines: reflections".to_string())
-                    .spawn(move || {
-                        cell.get_or_init(|| parts.reflect());
-                    })
-                    .expect("a thread to compile on")
-            });
-            // The catcher's beside them too: a third pipeline on a third thread.
-            let caught = catcher.map(|cell| {
-                let parts = parts.clone();
-                std::thread::Builder::new()
-                    .name("still pipelines: shadow catcher".to_string())
-                    .spawn(move || {
-                        cell.get_or_init(|| parts.catcher());
-                    })
-                    .expect("a thread to compile on")
-            });
-            if let Some(cell) = occlude {
-                cell.get_or_init(|| parts.occlude());
-            }
-            if let Some(worker) = beside {
-                let _ = worker.join();
-            }
-            if let Some(worker) = caught {
-                let _ = worker.join();
-            }
-            // Free to send another for a later still that asks for one this one did not.
-            flag.store(false, std::sync::atomic::Ordering::Release);
-        });
-        match spawned {
-            Ok(worker) => Some(worker),
-            Err(_) => {
-                // No thread to be had: the first still frame makes them, as it always did.
-                self.still_worker.store(false, std::sync::atomic::Ordering::Release);
-                None
-            }
-        }
+        begin_still(
+            self.still_parts(),
+            StillWants::of(camera),
+            &self.occlude_pipeline,
+            &self.catch_pipeline,
+            &self.reflect_pipeline,
+            &self.still_worker,
+        )
     }
 
     /// Compiles the still's `occlude` entry cold, from this renderer's source with `surgery`
@@ -2166,6 +2382,37 @@ impl Renderer {
         }
     }
 
+    /// The primary march alone, for a part drawn by several programs: every program's march
+    /// is recorded before any program's normals, since a later program may take a pixel an
+    /// earlier one hit, and a normal read for a pixel that is then taken is read for nothing.
+    pub(crate) fn record_unit_march(
+        &self,
+        pass: &mut wgpu::ComputePass<'_>,
+        groups: [&wgpu::BindGroup; 2],
+        width: u32,
+        rows: u32,
+    ) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, groups[0], &[]);
+        pass.set_bind_group(1, groups[1], &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), rows.div_ceil(8), 1);
+    }
+
+    /// The hits' normals alone, after every program's march: this program's reads the pixels
+    /// its own bodies own and passes the rest over (`hit_normals`).
+    pub(crate) fn record_unit_normals(
+        &self,
+        pass: &mut wgpu::ComputePass<'_>,
+        groups: [&wgpu::BindGroup; 2],
+        width: u32,
+        rows: u32,
+    ) {
+        pass.set_pipeline(&self.normal_pipeline);
+        pass.set_bind_group(0, groups[0], &[]);
+        pass.set_bind_group(1, groups[1], &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), rows.div_ceil(8), 1);
+    }
+
     /// The reflected march's pipelines, made on the first frame that asks for them -- `None`
     /// where the frame does not, or where the driver refused either, in which case the frame is
     /// drawn without reflections and says so once.
@@ -2266,7 +2513,7 @@ impl Renderer {
         curves: &[(Vec<Point3<f64>>, Option<fieldform_field::BakedProfile>)],
         surfaces: &[fieldform_field::PackedSurface],
     ) -> Result<Self, RenderError> {
-        Self::build(device, queue, program, bakes, curves, surfaces, None, None)
+        Self::build(device, queue, program, bakes, curves, surfaces, None, None, None)
     }
 
     /// [`Self::with_device`], taking its pipelines from `shelf` if a shape drawn earlier left them
@@ -2280,7 +2527,31 @@ impl Renderer {
         surfaces: &[fieldform_field::PackedSurface],
         shelf: &PipelineShelf,
     ) -> Result<Self, RenderError> {
-        Self::build(device, queue, program, bakes, curves, surfaces, None, Some(shelf))
+        Self::build(device, queue, program, bakes, curves, surfaces, None, Some(shelf), None)
+    }
+
+    /// [`Self::with_shelf`], with the pipelines a still will ask for begun at once, beside the
+    /// draft's, on threads of their own; `keep` is handed the worker's handle, to join before
+    /// the device goes as every compile worker's is.
+    ///
+    /// **For a document being opened, and not for an edit.** With all of them at the driver
+    /// together the finished picture is 30 to 40 % sooner and the first picture 15 to 45 % later
+    /// (the shader units design note's phase 0): on opening a document the finished picture is
+    /// what is waited for, and on an edit the first one is, and a still's pipelines made for a
+    /// shape a person edits again before it settles are made for nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_shelf_wanting(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        program: &ShaderProgram,
+        bakes: &[std::sync::Arc<BakedField>],
+        curves: &[(Vec<Point3<f64>>, Option<fieldform_field::BakedProfile>)],
+        surfaces: &[fieldform_field::PackedSurface],
+        shelf: &PipelineShelf,
+        wants: StillWants,
+        keep: &dyn Fn(std::thread::JoinHandle<()>),
+    ) -> Result<Self, RenderError> {
+        Self::build(device, queue, program, bakes, curves, surfaces, None, Some(shelf), Some((wants, keep)))
     }
 
     /// A renderer for `program` on `previous`'s device, **keeping `previous`'s pipeline when the
@@ -2313,6 +2584,7 @@ impl Renderer {
             surfaces,
             Some(previous),
             None,
+            None,
         )
     }
 
@@ -2335,6 +2607,7 @@ impl Renderer {
             surfaces,
             Some(previous),
             Some(shelf),
+            None,
         )
     }
 
@@ -2354,6 +2627,8 @@ impl Renderer {
         previous: Option<&Renderer>,
         // Where pipelines for a shape drawn earlier may be waiting, and these will be left.
         shelf: Option<&PipelineShelf>,
+        // A still's pipelines to begin beside the draft's, and who keeps the worker's handle.
+        ahead: Option<(StillWants, &dyn Fn(std::thread::JoinHandle<()>))>,
     ) -> Result<Self, RenderError> {
         let began = std::time::Instant::now();
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f32() * 1e3;
@@ -2637,6 +2912,9 @@ impl Renderer {
         // failing is a compile that succeeds, and no scope will report it; that is what the size
         // report and `shader_size_cost` are for.
         let compile = || -> Result<Pipelines, RenderError> {
+        // Said for as long as this takes, so that work which can wait for a first picture does
+        // (`draft_compile_in_flight`).
+        let _in_flight = DraftCompile::begun();
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let out_of_memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -2684,6 +2962,24 @@ impl Renderer {
         });
         let module_ms = ms(compiling);
         let shaping = std::time::Instant::now();
+        // **The still's own pipelines, begun here where they were asked for ahead**, before the
+        // draft's are, so the driver has all of them at once. Each is on a thread of its own and
+        // none is waited for: this returns when the draft's have landed, as it always did.
+        let occlude: StillCell<wgpu::ComputePipeline> = Default::default();
+        let catch: StillCell<wgpu::ComputePipeline> = Default::default();
+        let reflect: StillCell<ReflectPipelines> = Default::default();
+        let still_worker = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if let Some((wants, keep)) = ahead {
+            let parts = StillParts {
+                device: device.clone(),
+                module: module.clone(),
+                layout: pipeline_layout.clone(),
+                size: program.size,
+            };
+            if let Some(worker) = begin_still(parts, wants, &occlude, &catch, &reflect, &still_worker) {
+                keep(worker);
+            }
+        }
         // **The march, the hits' normals and the two fills are compiled side by side.** The
         // driver compiles a pipeline on the thread that asks for it and none of these waits on
         // another, so made in turn their times were simply added: 0.6 s of the skip grid's fill,
@@ -2789,10 +3085,10 @@ impl Renderer {
                 normal,
                 skip,
                 cull,
-                occlude: std::sync::Arc::new(std::sync::OnceLock::new()),
-                catch: std::sync::Arc::new(std::sync::OnceLock::new()),
-                reflect: std::sync::Arc::new(std::sync::OnceLock::new()),
-                still_worker: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                occlude,
+                catch,
+                reflect,
+                still_worker,
                 module,
                 march_layout: pipeline_layout,
                 #[cfg(feature = "march-stats")]
@@ -2812,6 +3108,22 @@ impl Renderer {
         };
         if let Some(shelf) = shelf {
             shelf.keep(&device, &source, &pipelines);
+        }
+        // Pipelines kept rather than made have no compile to be beside; what was asked for ahead
+        // and is not among them is begun now. Where they were made just above, a worker is on it
+        // already and this finds nothing to do.
+        if let Some((wants, keep)) = ahead {
+            let parts = StillParts {
+                device: device.clone(),
+                module: pipelines.module.clone(),
+                layout: pipelines.march_layout.clone(),
+                size: program.size,
+            };
+            let worker =
+                begin_still(parts, wants, &pipelines.occlude, &pipelines.catch, &pipelines.reflect, &pipelines.still_worker);
+            if let Some(worker) = worker {
+                keep(worker);
+            }
         }
 
         // Zeroed, which is a grid that says it describes nothing: `[5]` is nought.
@@ -3183,6 +3495,144 @@ impl Renderer {
 
         Ok(hits)
     }
+}
+
+/// One frame of a part drawn by several programs, a unit each, read back: a normal, a depth
+/// and a body per pixel in row-major order, as [`Renderer::render`] reads one program's.
+///
+/// `units` are the programs in the order the part folds their bodies. Every program marches
+/// into the one set of targets, over the stretch of the frame its bodies can be seen in, and a
+/// pixel keeps the nearest hit; then each reads the normals of the pixels its own bodies own
+/// (`UnitOf`). The targets begin as misses everywhere, so a pixel no program reaches is one. The
+/// primary march and nothing a still adds, whatever the camera asks. This is the path a
+/// comparison against the processor's field reads, as `render` is for one program.
+pub fn render_units(
+    units: &[DrawnUnit<'_>],
+    camera: &Camera,
+    width: u32,
+    height: u32,
+    max_steps: u32,
+) -> Result<Vec<Hit>, RenderError> {
+    let Some(lead) = units.first() else {
+        return Err(RenderError::Readback);
+    };
+    let (device, queue) = (&lead.renderer.device, &lead.renderer.queue);
+    let drawn = Camera { occlusion: None, shadows: None, reflections: None, ..*camera };
+    let pixels = (width as u64) * (height as u64);
+    let (bytes, owner_bytes) = (pixels * 16, pixels * 4);
+    let storage = |label: &str, contents: &[u8], read: bool| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents,
+            usage: if read { wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC } else { wgpu::BufferUsages::STORAGE },
+        })
+    };
+    let back = |label: &str, size: u64| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    };
+    // A miss at every pixel, as the first program of a frame writes one: negative where the
+    // depth goes and the owner no body has.
+    let missed: Vec<[f32; 4]> = vec![[0.0, 0.0, 0.0, -1.0]; pixels as usize];
+    let unowned: Vec<u32> = vec![u32::MAX; pixels as usize];
+    let output = storage("output", bytemuck::cast_slice(&missed), true);
+    let owners = storage("owners", bytemuck::cast_slice(&unowned), true);
+    let extras = storage("extras", bytemuck::cast_slice(&vec![0u32; pixels as usize]), false);
+    let reflections = storage("reflections", &[0u8; 16], false);
+    let (readback, owners_back) = (back("readback", bytes), back("owners_readback", owner_bytes));
+
+    // Each program's camera, since each is told where its own bodies sit, and its groups.
+    let frames: Vec<_> = units
+        .iter()
+        .map(|unit| {
+            let renderer = unit.renderer;
+            let (column, row, across, down) = unit_span(&drawn, unit, width, height, (0, height))?;
+            let cull_groups = renderer.cull_workgroups(width, height, (row, down));
+            let of = UnitOf { first_body: unit.first_body, bodies: unit.bodies, after_another: true, column };
+            let uniform =
+                camera_uniform(&Camera { unit: of, ..drawn }, width, height, max_steps, (row, down), cull_groups > 0, 0, 0);
+            let camera_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("a unit's camera"),
+                contents: bytemuck::bytes_of(&uniform),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let group0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("fields"),
+                layout: &renderer.pipeline.get_bind_group_layout(0),
+                entries: &renderer.fields_bindings(&camera_buf, &output, &owners, &extras, &reflections),
+            });
+            let group1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("atlas"),
+                layout: &renderer.pipeline.get_bind_group_layout(1),
+                entries: &renderer.atlas_bindings(),
+            });
+            let cull = renderer.cull_pipeline.as_ref().filter(|_| cull_groups > 0).map(|pipeline| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("tile-cull"),
+                    layout: &pipeline.get_bind_group_layout(1),
+                    entries: &renderer.writing_bindings(),
+                })
+            });
+            Some((renderer, group0, group1, cull, cull_groups, across, down))
+        })
+        .collect();
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    for (renderer, group0, _, cull, cull_groups, ..) in frames.iter().flatten() {
+        if let (Some(pipeline), Some(group)) = (renderer.cull_pipeline.as_ref(), cull) {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("tile-cull"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group0, &[]);
+            pass.set_bind_group(1, group, &[]);
+            pass.dispatch_workgroups(*cull_groups, 1, 1);
+        }
+    }
+    {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("march"),
+            timestamp_writes: None,
+        });
+        for (renderer, group0, group1, _, _, across, down) in frames.iter().flatten() {
+            renderer.record_unit_march(&mut pass, [group0, group1], *across, *down);
+        }
+        for (renderer, group0, group1, _, _, across, down) in frames.iter().flatten() {
+            renderer.record_unit_normals(&mut pass, [group0, group1], *across, *down);
+        }
+    }
+    encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, bytes);
+    encoder.copy_buffer_to_buffer(&owners, 0, &owners_back, 0, owner_bytes);
+    queue.submit(Some(encoder.finish()));
+
+    let slice = readback.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    let owner_slice = owners_back.slice(..);
+    owner_slice.map_async(wgpu::MapMode::Read, |_| {});
+    device.poll(wgpu::PollType::wait_indefinitely()).map_err(|_| RenderError::Readback)?;
+    let view = slice.get_mapped_range();
+    let owner_view = owner_slice.get_mapped_range();
+    let raw: &[[f32; 4]] = bytemuck::cast_slice(&view);
+    let owned: &[u32] = bytemuck::cast_slice(&owner_view);
+    let hits = raw
+        .iter()
+        .zip(owned)
+        .map(|(p, body)| Hit {
+            normal: Vector3::new(p[0] as f64, p[1] as f64, p[2] as f64),
+            depth: p[3] as f64,
+            body: *body,
+        })
+        .collect();
+    drop(view);
+    drop(owner_view);
+    readback.unmap();
+    owners_back.unmap();
+    Ok(hits)
 }
 
 #[cfg(feature = "march-stats")]

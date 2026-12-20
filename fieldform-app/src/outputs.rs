@@ -21,7 +21,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use fieldform_field::{
-    Cancel, Estimate, FieldMesh, GraphField, MeshTolerance, Progress, Stopped, Tessellated,
+    Cancel, Estimate, FieldMesh, GraphField, MeshTolerance, Progress, Stage, Stopped, Tessellated,
 };
 use fieldform_scene::{
     Export, ExportId, Graph, MeshDetail, Node, NodeId, PartId, Tessellation, TessellationId,
@@ -143,6 +143,8 @@ struct Tessellating {
     estimate: Option<Estimate>,
     /// Why it stopped, when it did; a disconnect with nothing sent is a panic.
     result: Receiver<Result<(Tessellated, Estimate), Stopped>>,
+    /// The stage the console was last told of, so each one is said once as it begins.
+    said: Option<Stage>,
 }
 
 /// What a tessellation last finished with.
@@ -155,6 +157,9 @@ struct Outcome {
     /// The run was refused before it started, or stopped itself for want of memory — said as
     /// that rather than as a failure, since nothing is wrong with the body.
     refused: bool,
+    /// How much of the mesh lies on walls thinner than its smallest cell, where a knife edge
+    /// frays; `None` where nothing was meshed.
+    thin: Option<fieldform_field::ThinSurface>,
 }
 
 struct Writing {
@@ -539,8 +544,10 @@ impl App {
                         took: 0.0,
                         mesh: Err(why),
                         refused: false,
+                        thin: None,
                     },
                 );
+                self.say_outcome(id);
                 return;
             }
         };
@@ -582,6 +589,7 @@ impl App {
                         tolerance: input.tolerance,
                         estimate: known,
                         result: rx,
+                        said: None,
                     },
                 );
             }
@@ -646,7 +654,6 @@ impl App {
     /// Records that a run of `id` was refused for want of memory, and says so.
     fn refuse(&mut self, id: TessellationId, input: &Input, estimate: Estimate, limit: u64) {
         let why = format!("not run: {}", too_large(estimate.bytes as u64, limit));
-        self.warn(format!("{} {why}", self.tessellation_name(id)));
         self.outputs.tessellated.insert(
             id,
             Outcome {
@@ -656,14 +663,17 @@ impl App {
                 took: 0.0,
                 mesh: Err(why),
                 refused: true,
+                thin: None,
             },
         );
+        self.say_outcome(id);
     }
 
     fn stop_tessellation(&mut self, id: TessellationId) {
         if let Some(job) = self.outputs.tessellating.remove(&id) {
             job.cancel.cancel();
             self.outputs.stopped_at.insert(id, job.key);
+            self.say(format!("{}: {STOPPED}", self.tessellation_name(id)));
         }
     }
 
@@ -671,8 +681,19 @@ impl App {
         let ids: Vec<TessellationId> = self.outputs.tessellating.keys().copied().collect();
         for id in ids {
             let job = &self.outputs.tessellating[&id];
+            let (stage, said) = (job.progress.stage(), job.said);
             let received = match job.result.try_recv() {
-                Err(TryRecvError::Empty) => continue,
+                // A stage is said once, as it begins. `Done` is left to the line that says how
+                // the run ended, which follows within a frame.
+                Err(TryRecvError::Empty) => {
+                    if said != Some(stage) && stage != Stage::Done {
+                        if let Some(job) = self.outputs.tessellating.get_mut(&id) {
+                            job.said = Some(stage);
+                        }
+                        self.say_running(id);
+                    }
+                    continue;
+                }
                 Ok(out) => Some(out),
                 // The worker panicked. The application survives it, which is most of what a
                 // separate process was wanted for. Running out of memory is no longer this: the
@@ -681,14 +702,11 @@ impl App {
             };
             let job = self.outputs.tessellating.remove(&id).expect("listed above");
             let took = job.started.elapsed().as_secs_f64();
-            let name = self.tessellation_name(id);
+            let mut thin = None;
             let (mesh, refused) = match received {
                 Some(Ok((done, estimate))) => {
                     self.outputs.estimates.insert(id, Estimating::Done { key: job.key, estimate });
-                    self.say(format!(
-                        "Tessellated {name}: {} triangles in {took:.1}s",
-                        done.mesh.triangles.len()
-                    ));
+                    thin = done.thin;
                     (Ok((Arc::new(done.mesh), done.meshed)), false)
                 }
                 // Cancelled. Whatever cancelled it has already decided what happens next.
@@ -696,12 +714,10 @@ impl App {
                 Some(Err(Stopped::WouldNotFit { estimate, limit })) => {
                     self.outputs.estimates.insert(id, Estimating::Done { key: job.key, estimate });
                     let why = format!("not run: {}", too_large(estimate.bytes as u64, limit as u64));
-                    self.warn(format!("{name} {why}"));
                     (Err(why), true)
                 }
                 Some(Err(Stopped::OutOfMemory { held, limit })) => {
                     let why = format!("stopped: {}", ran_out(held as u64, limit.map(|l| l as u64)));
-                    self.warn(format!("{name} {why}"));
                     (Err(why), true)
                 }
                 None => (Err("stopped unexpectedly — the document is unchanged".to_string()), false),
@@ -716,9 +732,69 @@ impl App {
                     took,
                     mesh,
                     refused,
+                    thin,
                 },
             );
+            self.say_outcome(id);
         }
+    }
+
+    /// Says in the console the stage a Tessellate block's row shows, in the row's own words and
+    /// led by the block's name (item 197). The row is the place a person looks; the console is
+    /// the place a script and an agent read, and a run started by a settled edit is otherwise
+    /// silent there until it ends.
+    fn say_running(&mut self, id: TessellationId) {
+        let Some(job) = self.outputs.tessellating.get(&id) else { return };
+        let line = format!("{}: {}", self.tessellation_name(id), running_words(job));
+        self.say(line);
+    }
+
+    /// Says in the console how a Tessellate block's last run ended, in the row's words: warned
+    /// when it failed or was refused, so a script that was not told to keep going stops on it,
+    /// and said otherwise -- a thin wall is a fact about the body, and a warning would stop a
+    /// script that meshes one. The words are the run's own whether or not the geometry has moved
+    /// on since, where the row would say "out of date".
+    fn say_outcome(&mut self, id: TessellationId) {
+        let Some(outcome) = self.outputs.tessellated.get(&id) else { return };
+        let (words, failed) = outcome_words(outcome, true);
+        let line = format!("{}: {words}", self.tessellation_name(id));
+        if failed {
+            self.warn(line);
+        } else {
+            self.say(line);
+        }
+    }
+
+    /// Warns in the console when an Export block's last write failed or was refused, in the
+    /// row's words. A write that succeeded says so where it lands, with the file's name.
+    fn say_written(&mut self, id: ExportId) {
+        let Some(Written { result: Err(why), .. }) = self.outputs.written.get(&id) else { return };
+        let line = format!("{}: {}", self.export_name(id), failed_words(why));
+        self.warn(line);
+    }
+
+    fn export_name(&self, id: ExportId) -> String {
+        self.doc
+            .exports
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.title().to_string())
+            .unwrap_or_else(|| "an export that has been removed".to_string())
+    }
+
+    /// The current tessellations of the active part whose mesh has surface on walls thinner
+    /// than its smallest cell, each with what to say about it.
+    pub(crate) fn thin_tessellations(&self) -> Vec<(TessellationId, String)> {
+        let part = self.active_part;
+        self.doc
+            .tessellations
+            .iter()
+            .filter(|t| t.part == part && self.tessellation_is_current(t.id))
+            .filter_map(|t| {
+                let thin = self.outputs.tessellated.get(&t.id)?.thin.as_ref()?;
+                Some((t.id, thin_note(thin)?))
+            })
+            .collect()
     }
 
     // ---------------------------------------------------------------------------------------
@@ -938,6 +1014,7 @@ impl App {
                     )),
                 },
             );
+            self.say_written(id);
             return;
         }
         if let Some(job) = self.outputs.writing.remove(&id) {
@@ -958,6 +1035,7 @@ impl App {
                     result: Err("only STL is written so far — name the file .stl".to_string()),
                 },
             );
+            self.say_written(id);
             return;
         }
         let cancel = Cancel::new();
@@ -1023,6 +1101,7 @@ impl App {
             self.outputs
                 .written
                 .insert(id, Written { generation: job.generation, took, result });
+            self.say_written(id);
         }
     }
 
@@ -1842,55 +1921,20 @@ impl App {
     // The rows
     // ---------------------------------------------------------------------------------------
 
-    /// The one line a row says about where its block is — shown in the header, so a collapsed
-    /// block still says whether it is running.
+    /// The one line a row says about where its block is, under its header. The console says the
+    /// same words as a run's stage begins and as it ends (`say_running`, `say_outcome`), so the
+    /// words live in `running_words` and `outcome_words` and are written nowhere else.
     fn tessellation_status(&self, t: &Tessellation) -> String {
         if let Some(job) = self.outputs.tessellating.get(&t.id) {
-            return format!(
-                "{} {}s",
-                job.progress.stage().label(),
-                job.started.elapsed().as_secs()
-            );
+            return running_words(job);
         }
         if let Some(Reads { key: Err(why), .. }) = self.outputs.reads.get(&t.id) {
             return format!("cannot run: {why}");
         }
         let current = self.tessellation_is_current(t.id);
         match self.outputs.tessellated.get(&t.id) {
-            // Already led by what happened — "not run: …", "stopped: …" — since nothing failed.
-            Some(Outcome { mesh: Err(why), refused: true, .. }) if current => why.clone(),
-            Some(Outcome { mesh: Err(why), .. }) if current => format!("failed: {why}"),
-            // With the tolerance it was made at, because "how long did that take, and at what
-            // setting" is the pair a person needs to choose the next one.
-            Some(Outcome { mesh: Ok((mesh, meshed)), took, tolerance, .. }) if current => {
-                let reduced = if *meshed > mesh.triangles.len() {
-                    format!(" (from {meshed})")
-                } else {
-                    String::new()
-                };
-                // Said on the block, because otherwise the only sign is the smooth body still
-                // on screen where the triangles were expected — which reads as the mesh having
-                // failed, or as the preview being broken.
-                let undrawn = if mesh.triangles.is_empty() {
-                    " \u{2014} the mesher found no surface, so the body is shown instead"
-                        .to_string()
-                } else if mesh.triangles.len() > crate::preview::MAX_PREVIEW_TRIANGLES {
-                    format!(
-                        " \u{2014} too many to draw (the viewport takes {} million), so the body \
-                         is shown instead",
-                        crate::preview::MAX_PREVIEW_TRIANGLES / 1_000_000
-                    )
-                } else {
-                    String::new()
-                };
-                format!(
-                    "{} triangles{reduced}, {took:.1}s at {:.3} mm / {:.0}\u{00b0}{undrawn}",
-                    mesh.triangles.len(),
-                    tolerance.chord_mm,
-                    tolerance.angle_deg,
-                )
-            }
-            _ if self.outputs.stopped_at.contains_key(&t.id) => "stopped".to_string(),
+            Some(outcome) if current => outcome_words(outcome, false).0,
+            _ if self.outputs.stopped_at.contains_key(&t.id) => STOPPED.to_string(),
             _ if t.active => "waiting for the edit to settle".to_string(),
             Some(_) => "out of date \u{2014} press Run".to_string(),
             None => "not run yet \u{2014} press Run".to_string(),
@@ -1903,7 +1947,7 @@ impl App {
         }
         let fresh = self.mesh_for(e).map(|(g, _)| g);
         match self.outputs.written.get(&e.id) {
-            Some(Written { result: Err(why), .. }) => format!("failed: {why}"),
+            Some(Written { result: Err(why), .. }) => failed_words(why),
             Some(Written { result: Ok((triangles, bytes)), generation, took })
                 if Some(*generation) == fresh =>
             {
@@ -2212,6 +2256,91 @@ impl App {
     }
 }
 
+/// What a row says while its block is stopped by hand.
+const STOPPED: &str = "stopped";
+
+/// The words for a run in flight: its stage and its seconds so far.
+fn running_words(job: &Tessellating) -> String {
+    format!("{} {}s", job.progress.stage().label(), job.started.elapsed().as_secs())
+}
+
+/// The words for a failure, on a row and in the console alike.
+fn failed_words(why: &str) -> String {
+    format!("failed: {why}")
+}
+
+/// The words for how a run ended, and whether that was a failure or a refusal.
+///
+/// `in_full` is the console's: a thin wall's whole note, with where the thinnest is and what to
+/// do about it, where the row has room for the share alone.
+fn outcome_words(outcome: &Outcome, in_full: bool) -> (String, bool) {
+    let Outcome { mesh, took, tolerance, thin, refused, .. } = outcome;
+    let (mesh, meshed) = match mesh {
+        // Already led by what happened — "not run: …", "stopped: …" — since nothing failed.
+        Err(why) if *refused => return (why.clone(), true),
+        Err(why) => return (failed_words(why), true),
+        Ok((mesh, meshed)) => (mesh, meshed),
+    };
+    let reduced = if *meshed > mesh.triangles.len() {
+        format!(" (from {meshed})")
+    } else {
+        String::new()
+    };
+    // Said on the block, because otherwise the only sign is the smooth body still on screen
+    // where the triangles were expected — which reads as the mesh having failed, or as the
+    // preview being broken.
+    let undrawn = if mesh.triangles.is_empty() {
+        " \u{2014} the mesher found no surface, so the body is shown instead".to_string()
+    } else if mesh.triangles.len() > crate::preview::MAX_PREVIEW_TRIANGLES {
+        format!(
+            " \u{2014} too many to draw (the viewport takes {} million), so the body is shown \
+             instead",
+            crate::preview::MAX_PREVIEW_TRIANGLES / 1_000_000
+        )
+    } else {
+        String::new()
+    };
+    let frays = match thin {
+        Some(thin) if in_full => thin_note(thin).map(|note| format!("; {note}")).unwrap_or_default(),
+        Some(thin) if thin.any() => format!(
+            " \u{2014} {:.1}% on walls thinner than its smallest cell, which may fray",
+            thin.fraction() * 100.0
+        ),
+        _ => String::new(),
+    };
+    // With the tolerance it was made at, because "how long did that take, and at what setting"
+    // is the pair a person needs to choose the next one.
+    let words = format!(
+        "{} triangles{reduced}, {took:.1}s at {:.3} mm / {:.0}\u{00b0}{undrawn}{frays}",
+        mesh.triangles.len(),
+        tolerance.chord_mm,
+        tolerance.angle_deg,
+    );
+    (words, false)
+}
+
+/// What a tessellation says of its surface on walls thinner than its smallest cell, or `None`
+/// where there is none.
+///
+/// **Said rather than mended** (bug 27): a wall thinner than the mesher's smallest cell is seen
+/// only where a grid corner falls inside it, so it is meshed as a row of islands and its last
+/// stretch not at all, and no pass after the mesher can put back surface that was never found.
+/// What can be done is to choose a finer detail, which is what this tells the person.
+pub(crate) fn thin_note(thin: &fieldform_field::ThinSurface) -> Option<String> {
+    if !thin.any() {
+        return None;
+    }
+    let percent = thin.fraction() * 100.0;
+    let share = if percent < 0.1 { "under 0.1%".to_string() } else { format!("{percent:.1}%") };
+    let at = thin.thinnest_at;
+    Some(format!(
+        "{share} of its surface is on walls thinner than {:.3} mm, the mesher's smallest cell, \
+         and the mesh may fray there (thinnest near ({:.1}, {:.1}, {:.1})); a finer detail meshes \
+         them",
+        thin.below_mm, at.x, at.y, at.z,
+    ))
+}
+
 /// Why a run was refused: what it would hold, and what the machine can give it.
 fn too_large(bytes: u64, limit: u64) -> String {
     format!(
@@ -2431,6 +2560,26 @@ mod tests {
         }
     }
 
+    /// **A mesh on a thin wall says how much, how thin and what to do; one with none says
+    /// nothing** (bug 27). A trace too small for one decimal is said as under a tenth of a percent
+    /// rather than as "0.0%", which would read as none.
+    #[test]
+    fn a_mesh_on_a_thin_wall_says_so_and_one_without_says_nothing() {
+        let thin = |below: f64| fieldform_field::ThinSurface {
+            below_mm: 0.2,
+            area_below_mm2: below,
+            area_mm2: 100.0,
+            thinnest_mm: 0.01,
+            thinnest_at: nalgebra::Point3::new(9.96, 0.0, -2.5),
+        };
+        assert_eq!(thin_note(&thin(0.0)), None);
+        let said = thin_note(&thin(3.0)).expect("a thin wall is said");
+        assert!(said.starts_with("3.0% of its surface"), "{said}");
+        assert!(said.contains("0.200 mm") && said.contains("(10.0, 0.0, -2.5)") && said.contains("finer detail"), "{said}");
+        let trace = thin_note(&thin(0.01)).expect("a trace is said too");
+        assert!(trace.starts_with("under 0.1%"), "{trace}");
+    }
+
     /// **`export` beside a Tessellate block adds only the Export block**, asked for by the owner:
     /// with nothing picked it takes the part's block, whatever its detail — the mesh on screen
     /// is the mesh meant — and with nothing there it makes one.
@@ -2608,6 +2757,70 @@ mod tests {
             .expect("the verb reported");
         assert!(line.0, "a run that fits is said, not warned: {}", line.1);
         assert!(line.1.contains("memory about") && line.1.contains("1.0 GB"), "{}", line.1);
+    }
+
+    /// **The console says what a Tessellate block's row says** (item 197): each stage of a run as
+    /// it begins and how the run ended, led by the block's name, in the row's own words, and a stop
+    /// by hand. A run started by a settled edit was silent in the console until it ended, and a
+    /// script or an agent reads the console, not the row.
+    #[test]
+    fn the_console_says_a_tessellate_blocks_stages_and_ending_in_its_rows_words() {
+        let Some(mut app) = crate::app_tests::headless_app() else { return };
+        app.run_command("sphere radius=20");
+        crate::app_tests::frame(&mut app, Vec::new());
+        app.outputs.memory_override = Some(1 << 30);
+        app.run_command("tess detail=coarse");
+        let t = app.doc.tessellations.last().cloned().expect("the verb made a block");
+        let lead = format!("{}: ", t.title());
+        let ours = |app: &App, from: usize| -> Vec<(bool, String)> {
+            app.console.log[from..]
+                .iter()
+                .filter(|l| l.text.starts_with(&lead))
+                .map(|l| (l.ok, l.text.clone()))
+                .collect()
+        };
+
+        // Polled as soon as it starts, so the run is still going and its first stage is said.
+        let said = app.console.log.len();
+        app.start_tessellation(t.id);
+        app.poll_tessellations();
+        let first = ours(&app, said);
+        assert_eq!(first.len(), 1, "one stage, said once: {first:?}");
+        let (ok, line) = &first[0];
+        assert!(*ok, "a stage is said, not warned: {line}");
+        let stage = line.strip_prefix(&lead).expect("led by the name");
+        assert!(
+            stage.starts_with("estimating memory ") || stage.starts_with("meshing "),
+            "the row's words for the first stage: {line}"
+        );
+        // Read again, a stage already said is not said again.
+        app.poll_tessellations();
+        let stages: Vec<String> = ours(&app, said)
+            .iter()
+            .map(|(_, l)| l[lead.len()..].rsplit_once(' ').map(|(stage, _)| stage.to_string()).unwrap_or_default())
+            .collect();
+        let mut once = stages.clone();
+        once.dedup();
+        assert_eq!(stages, once, "a stage said twice");
+
+        let started = std::time::Instant::now();
+        while !app.outputs.tessellated.contains_key(&t.id) {
+            crate::app_tests::frame(&mut app, Vec::new());
+            assert!(started.elapsed().as_secs() < 120, "the sphere did not finish meshing");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let lines = ours(&app, said);
+        let (ok, last) = lines.last().expect("the ending was said");
+        assert!(*ok, "a mesh made is said, not warned: {last}");
+        assert_eq!(*last, format!("{lead}{}", app.tessellation_status(&t)), "the console's words are the row's");
+        assert!(last.contains(" triangles, "), "{last}");
+
+        // A stop by hand says so, and is not a failure.
+        let said = app.console.log.len();
+        app.start_tessellation(t.id);
+        app.stop_tessellation(t.id);
+        let stopped = ours(&app, said);
+        assert_eq!(stopped.last(), Some(&(true, format!("{lead}{STOPPED}"))), "{stopped:?}");
     }
 
     /// Builds a reference part from its script, line by line as `--run` would, leaving out the

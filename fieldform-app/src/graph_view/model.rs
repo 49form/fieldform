@@ -61,6 +61,9 @@ pub(crate) struct Source {
     /// Whether the block is drawn in the viewport, for the eye; `None` for a block with no eye
     /// (a ramp is a number, not a shape).
     pub(crate) eye: Option<bool>,
+    /// Whether the block is locked, for its padlock; `None` for what cannot be locked -- a named
+    /// number, a curve, a read or a comb -- since a lock is a node of the part's.
+    pub(crate) locked: Option<bool>,
     /// A named number rather than a block: it has no inputs and its node holds a value field.
     pub(crate) number: Option<Number>,
     pub(crate) status: Status,
@@ -131,6 +134,7 @@ pub(crate) struct GNode {
     /// Its inputs, nested blocks first and then variables, in the order the block names them.
     pub(crate) rows: Vec<Row>,
     pub(crate) eye: Option<bool>,
+    pub(crate) locked: Option<bool>,
     pub(crate) number: Option<Number>,
     pub(crate) status: Status,
     pub(crate) kind: Kind,
@@ -206,6 +210,7 @@ pub(crate) fn build(sources: &[Source]) -> GraphModel {
             owned: !s.variable && !s.owners.is_empty(),
             rows,
             eye: s.eye,
+            locked: s.locked,
             number: s.number,
             status: s.status.clone(),
             kind: s.kind,
@@ -233,6 +238,7 @@ mod tests {
             references: vec![],
             slots: vec![],
             eye: None,
+            locked: None,
             number: None,
             status: Status::Ok,
             kind: Kind::Block,

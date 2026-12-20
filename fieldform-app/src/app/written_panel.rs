@@ -4,7 +4,7 @@
 //! (backlog item 40, the expression field spec §3.2, §5.1, §9, §10).
 
 use crate::*;
-use fieldform_scene::{Frame, Function, Node, ParamId, Written, WrittenClaim};
+use fieldform_scene::{Frame, Function, Node, ParamId, Written, WrittenClaim, WrittenDivisor};
 
 /// What verify measured for a block, and when.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,8 +21,21 @@ pub(crate) struct WrittenVerdict {
     /// back, changing by under [`FLAT_RATE`] a millimetre (backlog item 171).
     pub(crate) flat: usize,
     pub(crate) outside: usize,
-    /// The divisor that would have kept the contract, where one would.
+    /// The divisor that would have kept the contract, where the one in use does not.
     pub(crate) suggested: Option<f64>,
+    /// What the value is divided by now, and whether the block measured it.
+    pub(crate) divisor: f64,
+    pub(crate) measured: bool,
+    /// The steepest the text itself rises over its region, a millimetre, and where in the
+    /// block's frame: what a measured divisor is taken from.
+    pub(crate) steepest: Option<(f64, [f64; 3])>,
+    /// A place in the block's frame where the text's value jumps, where the measurement met
+    /// one: left out of a measured divisor, since no divisor covers a jump.
+    pub(crate) jump: Option<[f64; 3]>,
+    /// How much of the distance the field reads just off its own surface: the middle of the
+    /// places measured, and the tenth of them that read least. `None` where no surface was
+    /// found in the region. See [`SHORT_RATE`].
+    pub(crate) surface_rate: Option<(f64, f64)>,
     pub(crate) when: String,
 }
 
@@ -30,6 +43,19 @@ pub(crate) struct WrittenVerdict {
 /// back. The soft shadow reads `12 · d / t` along its ray, so a reading growing at a twelfth of
 /// the distance still lights a face fully; under a tenth, it starts to shade where nothing is.
 pub(crate) const FLAT_RATE: f64 = 0.1;
+
+/// **The share of the distance a written field reads at its surface, under which Verify and
+/// `check` say so.** A field that never overstates keeps its contract and can still be a poor
+/// distance: divided by its steepest slope it reads short wherever it is less steep, which for
+/// a solid of flat faces and a few steep flanks is nearly all of its surface. Everything that
+/// takes the reading for millimetres is then out by that much -- a blend's radius, an offset,
+/// a shell's wall -- and a ray takes as many times the steps. Two sculptures were written so,
+/// each a third of the distance, and every check there was passed them.
+pub(crate) const SHORT_RATE: f64 = 0.9;
+
+/// The cosine of the angle a surface's normal may turn in the reach its reading is taken over
+/// and still be read as smooth: ten degrees. See [`surface_rate`].
+const SMOOTH_COSINE: f64 = 0.985;
 
 /// The share of the region outside the surface, over which Verify reports a flat reading.
 const FLAT_SHARE: f64 = 0.05;
@@ -40,6 +66,48 @@ const FLAT_HELP: &str = "Off the surface the reading stops growing. That is stil
      drawn dark. Take the most of it and the distance to a simpler shape that encloses the surface, which grows.";
 
 impl WrittenVerdict {
+    /// What to say of a field that reads short of the distance at its surface, where it does:
+    /// how short, and what that does to whatever is built on it. The one wording, for Verify
+    /// and for `check`.
+    pub(crate) fn short_note(&self) -> Option<String> {
+        let (middle, least) = self.surface_rate?;
+        (middle < SHORT_RATE).then(|| {
+            format!(
+                "reads {middle:.2} of the distance at its surface ({least:.2} over the tenth of it that reads least): \
+                 a blend's radius, an offset or a shell's wall on it comes out about {:.1} times what is typed, and a ray \
+                 takes as many times the steps. A divisor has to cover the formula's steepest slope, so the field reads \
+                 short wherever it is less steep: write it to rise a millimetre a millimetre where its surface is{}{}",
+                1.0 / middle.max(1e-6),
+                self.steepest
+                    .map(|(slope, at)| format!(
+                        ". It is steepest, {slope:.2} a millimetre, at ({:.0}, {:.0}, {:.0}) in its frame",
+                        at[0], at[1], at[2]
+                    ))
+                    .unwrap_or_default(),
+                // A typed divisor well over what the text needs is the whole of it, and the
+                // block's own measurement is the cure.
+                match self.steepest {
+                    Some((slope, _)) if !self.measured && fieldform_field::divisor_for_slope(Some(slope)) < self.divisor * 0.95 => format!(
+                        "; measured, its divisor would be {:.2} where {:.2} is typed (`divisor=measured`)",
+                        fieldform_field::divisor_for_slope(Some(slope)),
+                        self.divisor
+                    ),
+                    _ => String::new(),
+                }
+            )
+        })
+    }
+
+    /// What to say of a text whose value jumps, where the measurement met a jump.
+    pub(crate) fn jump_note(&self) -> Option<String> {
+        let at = self.jump?;
+        Some(format!(
+            "its value jumps at ({:.0}, {:.0}, {:.0}) in its frame, which no divisor covers and a measured one leaves out: \
+             harmless away from its surface, and where it jumps at its surface a ray steps through",
+            at[0], at[1], at[2]
+        ))
+    }
+
     /// The share of the region outside the surface that reads flat, in per cent, where it is
     /// over [`FLAT_SHARE`].
     pub(crate) fn flat_share(&self) -> Option<f64> {
@@ -133,7 +201,7 @@ impl App {
             text,
             frame: Frame::default(),
             size: [side, side, side],
-            divisor: ParamRef::Literal(1.0),
+            divisor: WrittenDivisor::Measured,
             claim: WrittenClaim::LowerBound,
         };
         let node = match console_keys::expression_with_keys(node, "expression", args, &|t| self.lookup(t)) {
@@ -154,7 +222,7 @@ impl App {
         self.mark_changed();
         self.view.mode = ViewMode::Field;
         self.rebuild_render_resources();
-        self.say("Added a written field: edit its text in the panel, and Verify measures what it claims");
+        self.say("Added a written field: edit its text in the panel; its divisor is measured unless one is typed, and Verify measures what it claims");
     }
 
     /// The Expression block's panel: the text, the help a person needs before they paste, the
@@ -167,7 +235,7 @@ impl App {
         text: Written,
         frame: Frame,
         size: [ParamRef; 3],
-        divisor: ParamRef,
+        divisor: WrittenDivisor,
         claim: WrittenClaim,
     ) {
         ui.label("A field written as arithmetic over x, y, z in its frame, cut to its region.");
@@ -228,15 +296,47 @@ impl App {
             *slot = v;
         }
         ui.separator();
-        let (new_divisor, _) = self.parametric_field_in(
-            ui,
-            "Divisor:",
-            divisor,
-            0.1,
-            0.001..=1.0e6,
-            "k: how fast the text's value can change per millimetre, at most. The value is divided by it so it never claims more room than there is. One for a field written as a distance.",
-            "",
-        );
+        // The divisor: measured by the block unless somebody types one. What it is now is
+        // shown either way, since it is the number everything built on the field reads by.
+        let now = fieldform_field::written_divisor_of(&self.doc, &text, &size, &divisor);
+        let mut new_divisor = divisor;
+        ui.horizontal(|ui| {
+            row_label(ui, "Divisor:");
+            let mut measured = divisor == WrittenDivisor::Measured;
+            let changed = ui
+                .checkbox(&mut measured, "Measured")
+                .on_hover_text(
+                    "The value is divided by the steepest the text rises over its region, so it never claims more room \
+                     than there is. Measured whenever the text, a number it reads or the region changes; untick to type \
+                     one. A measurement, not a proof: Verify still checks the claim.",
+                )
+                .changed();
+            if changed {
+                new_divisor = if measured {
+                    WrittenDivisor::Measured
+                } else {
+                    // Starts from what was measured, to four figures: a number to adjust.
+                    let k = now.filter(|k| k.is_finite() && *k > 0.0).unwrap_or(1.0);
+                    let figures = 10f64.powi(3 - k.abs().log10().floor() as i32);
+                    WrittenDivisor::Typed(ParamRef::Literal((k * figures).round() / figures))
+                };
+            }
+            if measured && let Some(k) = now {
+                ui.label(egui::RichText::new(format!("{k:.3}")).monospace());
+            }
+        });
+        if let (WrittenDivisor::Typed(typed), WrittenDivisor::Typed(_)) = (divisor, new_divisor) {
+            let (typed, _) = self.parametric_field_in(
+                ui,
+                "k:",
+                typed,
+                0.1,
+                0.001..=1.0e6,
+                "k: how fast the text's value can change per millimetre, at most. The value is divided by it so it never claims more room than there is. One for a field written as a distance.",
+                "",
+            );
+            new_divisor = WrittenDivisor::Typed(typed);
+        }
         let mut new_claim = claim;
         ui.horizontal(|ui| {
             row_label(ui, "Claim:");
@@ -289,9 +389,10 @@ impl App {
         if let Some(v) = self.written.verdicts.get(&id)
             && let Some(k) = v.suggested
         {
-            let now = self.resolve(divisor);
+            let now = v.divisor;
+            let how = if v.measured { "Measured, the divisor missed a steep place: typed," } else { "Measured, or typed," };
             ui.label(
-                egui::RichText::new(format!("A divisor of {k:.3} would keep the contract (now {now:.3}).")).small().color(ui.visuals().warn_fg_color),
+                egui::RichText::new(format!("{how} a divisor of {k:.3} would keep the contract (now {now:.3}).")).small().color(ui.visuals().warn_fg_color),
             );
         }
     }
@@ -483,13 +584,21 @@ impl App {
         };
         let when = image_export::now_tokens();
         let flat = measured.flat_share().map(|s| format!("; reads flat at {s:.0}% of the region outside it, which the occlusion and the shadow draw dark")).unwrap_or_default();
-        let WrittenVerdict { overstatement, deviation, missing, probes, suggested, .. } = measured;
+        let short = measured.short_note().map(|note| format!("; {note}")).unwrap_or_default();
+        let jump = measured.jump_note().map(|note| format!("; {note}")).unwrap_or_default();
+        let WrittenVerdict { overstatement, deviation, missing, probes, suggested, divisor, measured: by_block, .. } = measured;
         self.written.verdicts.insert(id, WrittenVerdict { when: format!("{} {}", when.0, when.1), ..measured });
         let name = self.derived_label(id);
         if overstatement > 1e-9 {
-            self.warn(format!("{name} overstates the distance by {overstatement:.3} mm: a ray following it walks through the surface. A divisor of {:.3} would keep the contract.", suggested.unwrap_or_default()));
+            let cure = match (by_block, suggested) {
+                (true, Some(k)) => format!(" Its divisor is measured, {divisor:.3}, and the measurement missed a steep place: a typed divisor of {k:.3} would keep the contract."),
+                (false, Some(k)) => format!(" A divisor of {k:.3} would keep the contract, and `divisor=measured` has the block measure its own."),
+                (_, None) => String::new(),
+            };
+            self.warn(format!("{name} overstates the distance by {overstatement:.3} mm: a ray following it walks through the surface.{cure}"));
         } else {
-            self.say(format!("{name}: never overstates; gradient off unit by {deviation:.3}; {missing} of {probes} points have no value{flat}"));
+            let how = if by_block { "measured" } else { "typed" };
+            self.say(format!("{name}: never overstates; divisor {divisor:.3}, {how}; gradient off unit by {deviation:.3}; {missing} of {probes} points have no value{flat}{short}{jump}"));
         }
     }
 }
@@ -500,7 +609,9 @@ impl App {
 /// `id` is not an Expression block. **The one measurement**, so a test that verifies a bundled
 /// extension reads exactly what the panel's Verify reads.
 pub(crate) fn measure_written(doc: &Document, graph: &Graph, id: NodeId) -> Result<Option<WrittenVerdict>, String> {
-    let Some(Node::Expression { divisor, .. }) = graph.node(id).cloned() else { return Ok(None) };
+    let Some(node @ Node::Expression { .. }) = graph.node(id).cloned() else { return Ok(None) };
+    let Node::Expression { divisor, .. } = &node else { return Ok(None) };
+    let by_block = *divisor == WrittenDivisor::Measured;
     let alone = expect::graph_of(graph, id);
     let Some((lo, hi)) = fieldform_field::part_extent(doc, &alone).as_box() else {
         return Err("the written field has no region to sample".to_string());
@@ -530,10 +641,18 @@ pub(crate) fn measure_written(doc: &Document, graph: &Graph, id: NodeId) -> Resu
         .map(|(p, _)| *p)
         .collect();
     let deviation = fieldform_field::gradient_deviation(&field, &inner, step * 0.5);
-    let k_now = divisor.resolve(&|p| doc.parameter_value(p)).unwrap_or(0.0);
-    // A gradient over one is the rate the divisor has to cover: the value is already over
-    // `k`, so the rate it reaches times `k` is what `k` should have been.
-    let suggested = (overstatement > 1e-9 || deviation > 0.02).then_some(k_now * (1.0 + deviation));
+    let k_now = fieldform_field::written_divisor(doc, &node).unwrap_or(0.0);
+    // What the divisor has to cover is the steepest the text rises anywhere in its region,
+    // and that is the block's own measurement whether or not the block is using it. Suggested
+    // where the divisor in use falls short of it, and where the field overstates all the same
+    // -- a steep place the measurement stood between -- with the rate the probes met there:
+    // the value is already over `k`, so the rate it reaches times `k` is what `k` should be.
+    let found = fieldform_field::written_steepest(doc, &node);
+    let steepest = found.and_then(|f| f.slope);
+    let jump = found.and_then(|f| f.jump);
+    let covers = fieldform_field::divisor_for_slope(steepest.map(|(slope, _)| slope));
+    let suggested = (overstatement > 1e-9 || covers > k_now * (1.0 + fieldform_field::UNIT_SLOPE))
+        .then(|| if overstatement > 1e-9 { covers.max(k_now * (1.0 + deviation)) } else { covers });
     // Where it reads flat off its surface. A bound that never overstates can still stop growing
     // -- a cap does -- and the occlusion and the soft shadow, which read the field off every
     // surface with the divisor put back, take a reading that stops growing for material close
@@ -552,6 +671,7 @@ pub(crate) fn measure_written(doc: &Document, graph: &Graph, id: NodeId) -> Resu
             grad.norm() * k_now < FLAT_RATE
         })
         .count();
+    let surface_rate = surface_rate(&field, &probes, &readings, (lo, hi), step);
     Ok(Some(WrittenVerdict {
         overstatement,
         deviation,
@@ -560,8 +680,89 @@ pub(crate) fn measure_written(doc: &Document, graph: &Graph, id: NodeId) -> Resu
         flat,
         outside: off.len(),
         suggested,
+        divisor: k_now,
+        measured: by_block,
+        steepest: steepest.map(|(slope, at)| (slope, [at.x, at.y, at.z])),
+        jump: jump.map(|at| [at.x, at.y, at.z]),
+        surface_rate,
         when: String::new(),
     }))
+}
+
+/// How much of the distance `field` reads just off its own surface: of the places found on
+/// it, the middle one's share and the share of the tenth that read least.
+///
+/// A quarter of the probes are walked down the field's own gradient onto its surface, and at
+/// each the reading is taken a hundredth of the region out along the normal, over that
+/// height: one for a distance, a third for a sum of three coordinates divided by five. Read
+/// at the surface because that is where everything that takes the reading for millimetres
+/// takes it. `None` with fewer than twenty places found, which is no surface to speak of.
+///
+/// **Read where the surface is smooth, and not beside its edges.** Outside a sharp edge the
+/// most of two faces' distances reads the cosine of half the angle between them, 0.71 off a
+/// square edge and 0.58 off a cube's corner, however truly each face is written: that is what
+/// a lower bound is, and a blend against one is already marked approximate. A walk from far off
+/// lands on an edge or a spike more often than on a face, so a solid of spikes written to the
+/// millimetre read 0.79 here and was told to rewrite its formula. A place where the normal a
+/// reach out is not the normal at the surface is beside an edge, and is left out.
+fn surface_rate(
+    field: &fieldform_field::GraphField,
+    probes: &[Point3<f64>],
+    readings: &[f64],
+    (lo, hi): (Point3<f64>, Point3<f64>),
+    step: f64,
+) -> Option<(f64, f64)> {
+    use fieldform_field::ScalarField as _;
+    let h = step * 0.5;
+    let gradient = |p: Point3<f64>| {
+        let d = |o: Vector3<f64>| field.distance(p + o);
+        Vector3::new(
+            d(Vector3::x() * h) - d(-Vector3::x() * h),
+            d(Vector3::y() * h) - d(-Vector3::y() * h),
+            d(Vector3::z() * h) - d(-Vector3::z() * h),
+        ) / (2.0 * h)
+    };
+    let reach = step * 5.0;
+    // Clear of the region's own faces, where the reading is the region's and not the text's.
+    let within = |p: &Point3<f64>| (0..3).all(|k| p[k] > lo[k] + reach * 2.0 && p[k] < hi[k] - reach * 2.0);
+    let mut rates: Vec<f64> = probes
+        .iter()
+        .zip(readings)
+        .step_by(4)
+        .filter_map(|(start, reading)| {
+            let (mut p, mut d) = (*start, *reading);
+            for _ in 0..16 {
+                if !d.is_finite() || d.abs() > 1e100 {
+                    return None;
+                }
+                if d.abs() < step * 0.01 {
+                    break;
+                }
+                let g = gradient(p);
+                let squared = g.norm_squared();
+                if !squared.is_finite() || squared < 1e-12 {
+                    return None;
+                }
+                p -= g * (d / squared);
+                d = field.distance(p);
+            }
+            if d.abs() >= step * 0.01 || !within(&p) {
+                return None;
+            }
+            let out = gradient(p).try_normalize(1e-9)?;
+            let above = gradient(p + out * reach).try_normalize(1e-9)?;
+            if above.dot(&out) < SMOOTH_COSINE {
+                return None;
+            }
+            let rise = (field.distance(p + out * reach) - d) / reach;
+            rise.is_finite().then_some(rise)
+        })
+        .collect();
+    if rates.len() < 20 {
+        return None;
+    }
+    rates.sort_by(f64::total_cmp);
+    Some((rates[rates.len() / 2], rates[rates.len() / 10]))
 }
 
 #[cfg(test)]

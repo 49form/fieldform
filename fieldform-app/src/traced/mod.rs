@@ -54,6 +54,7 @@ use std::time::{Duration, Instant};
 mod draw;
 mod offscreen;
 mod rebuild;
+mod units;
 
 pub use offscreen::{ImageCost, ImageOutcome, ImageStep, ImageTarget, ViewSnapshot};
 
@@ -1114,6 +1115,9 @@ pub struct TracedView {
     /// it. Split because "preparing the bands" covers both and they fail differently — a field
     /// rebuilt per frame is a cache that is not working, a slow bake is a resolution too high.
     last_bakes: Vec<(String, f32, f32)>,
+    /// What a still of the document just opened will ask its renderer for, until the rebuild
+    /// that draws it has taken it: see [`Self::expect_a_still`].
+    still_ahead: Option<fieldform_gpu::StillWants>,
 
     /// The worker's thread pool, made once and kept.
     ///
@@ -1138,6 +1142,9 @@ pub struct TracedView {
     /// pipelines (`Renderer::rebuilt_from`), which is every drag of a number, and those stay on
     /// this thread where they have always been.
     compiling: Option<Compiling>,
+    /// The part's units, each a program of its own, while its one program is with the driver:
+    /// what the picture is drawn from until that lands. See the `units` module.
+    opening: Option<units::Opening>,
     /// A settled bake being computed off the interface thread, if one is.
     ///
     /// **Because the bake was the one thing that stopped the application.** A finished edit asks
@@ -1840,6 +1847,7 @@ impl TracedView {
         // cores go back to the rebuild that follows.
         self.stop_baking();
         self.compiling = None;
+        self.opening = None;
         // No cost of theirs will ever arrive: a submission is reported on a poll of the device
         // it was given to.
         self.submitted.clear();
@@ -2045,6 +2053,7 @@ impl TracedView {
         self.program = None;
         self.renderer = None;
         self.compiling = None;
+        self.opening = None;
     }
 
     /// Puts a finished renderer and the program it belongs to in place together.
@@ -2109,6 +2118,21 @@ impl TracedView {
         }
     }
 
+    /// Says that the next rebuild draws a document a person has just opened and is waiting to
+    /// see finished, and what its still will ask for: its shader's pipelines are then made all at
+    /// once, the still's beside the draft's, where an edit's are made draft first.
+    ///
+    /// **Opening and editing want opposite things of one compile.** With every pipeline at the
+    /// driver together the finished picture is 30 to 40 % sooner and the first one 15 to 45 %
+    /// later (the shader units design note's phase 0). A document being opened is waited for
+    /// whole. An edit is watched, and the shape before it stays on screen until its first
+    /// picture lands; and an edit followed by another before the view settles would have made a
+    /// still's pipelines for nothing. The owner's ruling, 2026-12-06. `FIELDFORM_STILL_AFTER_DRAFT`
+    /// leaves an open as an edit is, to measure against.
+    pub fn expect_a_still(&mut self, wants: fieldform_gpu::StillWants) {
+        self.still_ahead = std::env::var_os("FIELDFORM_STILL_AFTER_DRAFT").is_none().then_some(wants);
+    }
+
     /// Whether a shader is being compiled elsewhere, so the caller keeps asking for frames and
     /// can say what the wait is.
     pub fn is_compiling(&self) -> Option<Duration> {
@@ -2151,6 +2175,8 @@ impl TracedView {
                     (built, _) => built,
                 };
                 self.install(built, program, compiling.marching, took);
+                // The one program draws the part from here: its units were for the wait.
+                self.opening = None;
                 // A new renderer draws a new image, so nothing averaged of the old one holds.
                 self.last_view = None;
                 self.accumulated = 0;
@@ -2165,6 +2191,7 @@ impl TracedView {
             // rather than left as a viewport that never changes again.
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.error = Some("the shader compile did not finish".to_string());
+                self.opening = None;
                 true
             }
         }
@@ -2225,7 +2252,15 @@ impl TracedView {
             // settled and a frame rate nothing could be done at. The failure is reported where
             // it is, and `invalidate` is what asks for another try, when there is a change to
             // try with.
-            || (self.renderer.is_none() && self.error.is_none())
+            //
+            // **Nor is one whose first shader is with the driver.** It has no renderer because
+            // the driver has not finished, and asking again every frame adopted the same compile
+            // every frame, at the cost of a rebuild each: a document of sixteen lofts ran at four
+            // frames a second for the half minute its shader took. A change while it waits is
+            // stale by name, as it is at any other time.
+            || (self.renderer.is_none()
+                && self.error.is_none()
+                && self.compiling.as_ref().is_none_or(|c| !compile_is_current(c.serial, self.asked)))
             // A draft that nothing has touched for a while is a gesture that has finished.
             || self.settle_due_in() == Some(Duration::ZERO)
     }

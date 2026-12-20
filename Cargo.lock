@@ -1849,7 +1849,7 @@ dependencies = [
 
 [[package]]
 name = "fieldform-app"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "bytemuck",
  "eframe",
@@ -1880,7 +1880,7 @@ dependencies = [
 
 [[package]]
 name = "fieldform-cage"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "nalgebra",
  "serde",
@@ -1890,7 +1890,7 @@ dependencies = [
 
 [[package]]
 name = "fieldform-field"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "approx",
  "fidget-core",
@@ -1910,7 +1910,7 @@ dependencies = [
 
 [[package]]
 name = "fieldform-gpu"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "bytemuck",
  "fieldform-cage",
@@ -1931,14 +1931,14 @@ dependencies = [
 
 [[package]]
 name = "fieldform-import"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "fieldform-io",
 ]
 
 [[package]]
 name = "fieldform-io"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "fieldform-cage",
  "fieldform-field",
@@ -1958,14 +1958,14 @@ dependencies = [
 
 [[package]]
 name = "fieldform-mcp"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "tokio",
 ]
 
 [[package]]
 name = "fieldform-ops"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "fieldform-cage",
  "fieldform-scene",
@@ -1978,7 +1978,7 @@ dependencies = [
 
 [[package]]
 name = "fieldform-scene"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "fieldform-cage",
  "nalgebra",
@@ -1990,11 +1990,12 @@ dependencies = [
 
 [[package]]
 name = "fieldform-subd"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "approx",
  "fieldform-cage",
  "nalgebra",
+ "rayon",
 ]
 
 [[package]]
@@ -4362,9 +4363,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

@@ -617,36 +617,58 @@ pub(crate) fn grip_mark(ui: &mut egui::Ui) {
     }
 }
 
-/// The padlock on a locked block's row, which unlocks it when clicked.
+/// The padlock on a block's row (item 198): closed, in the text's colour, on a locked block,
+/// which a click unlocks; open and dimmed on any other, which a click locks.
 ///
 /// Painted for [`grip_mark`]'s reason: the glyph a font offers for a lock is whatever that font
 /// drew, and at a row's height it did not read as one. A body and a shackle cannot be mistaken.
-pub(crate) fn lock_mark(ui: &mut egui::Ui) -> egui::Response {
+pub(crate) fn lock_mark(ui: &mut egui::Ui, locked: bool) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(14.0, ui.spacing().interact_size.y), egui::Sense::click());
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    let colour = if response.hovered() {
-        ui.visuals().strong_text_color()
+    let colour = lock_colour(ui.visuals(), locked, response.hovered());
+    paint_lock(ui.painter(), rect.center(), 1.0, colour, locked);
+    response
+}
+
+/// The padlock's colour, the notebook's and the graph view's alike: an open one is dimmed as a
+/// hidden block's eye is, so a row of them reads as nothing set until one is closed.
+pub(crate) fn lock_colour(visuals: &egui::Visuals, locked: bool, hovered: bool) -> egui::Color32 {
+    if hovered {
+        visuals.strong_text_color()
+    } else if locked {
+        visuals.text_color()
     } else {
-        ui.visuals().text_color()
-    };
-    let centre = rect.center();
+        visuals.weak_text_color().gamma_multiply(0.6)
+    }
+}
+
+/// A padlock about `centre`, `scale` times a row's size. Open, its shackle is lifted clear of the
+/// body with only one leg left in it, which is how a padlock is told open from shut at a glance.
+pub(crate) fn paint_lock(
+    painter: &egui::Painter,
+    centre: egui::Pos2,
+    scale: f32,
+    colour: egui::Color32,
+    locked: bool,
+) {
     // The body, sitting a little below the middle so the whole mark is centred on the row.
-    let body = egui::Rect::from_center_size(centre + egui::vec2(0.0, 2.5), egui::vec2(10.0, 7.0));
-    ui.painter().rect_filled(body, 1.5, colour);
-    // The shackle: two legs into the body joined by a half circle over it.
-    let radius = 3.0_f32;
-    let top = body.top() - 2.0;
-    let mut shackle = vec![egui::pos2(centre.x - radius, body.top())];
+    let body = egui::Rect::from_center_size(centre + egui::vec2(0.0, 2.5) * scale, egui::vec2(10.0, 7.0) * scale);
+    painter.rect_filled(body, 1.5 * scale, colour);
+    // The shackle: two legs joined by a half circle over the body.
+    let radius = 3.0 * scale;
+    let lift = if locked { 0.0 } else { 2.5 * scale };
+    let top = body.top() - 2.0 * scale - lift;
+    let left_leg_ends = if locked { body.top() } else { top + scale };
+    let mut shackle = vec![egui::pos2(centre.x - radius, left_leg_ends)];
     shackle.extend((0..=12).map(|i| {
         let angle = std::f32::consts::PI * (1.0 - i as f32 / 12.0);
         egui::pos2(centre.x + radius * angle.cos(), top - radius * angle.sin())
     }));
     shackle.push(egui::pos2(centre.x + radius, body.top()));
-    ui.painter().add(egui::Shape::line(shackle, egui::Stroke::new(1.5_f32, colour)));
-    response
+    painter.add(egui::Shape::line(shackle, egui::Stroke::new(1.5 * scale, colour)));
 }
 
 /// A block being dragged by its grip, and the block whose slot it was drawn in.

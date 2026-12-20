@@ -67,6 +67,117 @@ pub struct Profile {
     /// along `x`: what [`Profile::tightest_turn_within`] answers a mesher from. Shared for the
     /// reason the index is.
     turns: std::sync::Arc<Vec<(Point2<f64>, f64)>>,
+    /// The outline's thickness -- the material between two of its edges that face away from each
+    /// other -- worked out the first time a mesher asks ([`Profile::thinnest_within`]), so that a
+    /// compile in the viewport, which never asks, pays nothing for it. Shared for the reason the
+    /// index is.
+    gaps: std::sync::Arc<std::sync::OnceLock<Gaps>>,
+}
+
+/// Inward across an outline from each edge to the first edge that faces back at it: the
+/// thickness of the material there, which is what a cut by this outline leaves as a gap. Each
+/// entry is the edge's own box and half the thickness, sorted along the box's least `x`, with the
+/// longest edge to bound a search.
+///
+/// **Inward only, measured 2026-12-05**: the empty gap outward across an outline -- a slot drawn
+/// into its edge, square-ended -- was built too and taken out. Such a slot always opens onto the
+/// outline, and the mesher follows the surface in from the rim: a slot 0.4 mm wide and 6 deep in a
+/// plate meshed in cells several times wider had 48 vertices at its far end unasked (84 asked).
+/// What goes missing is a slot shut inside a wall, which only a cutter makes.
+#[derive(Debug, Default)]
+struct Gaps {
+    inside: Vec<GapEntry>,
+    longest: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct GapEntry {
+    lo: Point2<f64>,
+    hi: Point2<f64>,
+    half: f64,
+}
+
+/// Past this many edges an outline's gaps are not worked out: casting from every edge against
+/// every other is the square of the count, and an outline this fine is a curve drawn finely,
+/// whose round details [`Profile::tightest_turn_within`] already says.
+const GAPS_MOST_EDGES: usize = 4096;
+
+/// [`Gaps`] of a closed outline, by a ray from each edge's middle inward along its normal to the
+/// first edge it meets that faces back at it -- whose outward normal turns more than 120 degrees
+/// from this one's.
+fn gaps_of(points: &[Point2<f64>]) -> Gaps {
+    let n = points.len();
+    if !(3..=GAPS_MOST_EDGES).contains(&n) {
+        return Gaps::default();
+    }
+    let twice: f64 = (0..n).map(|i| {
+        let (a, b) = (points[i], points[(i + 1) % n]);
+        a.x * b.y - b.x * a.y
+    }).sum();
+    let ccw = twice > 0.0;
+    let edge = |i: usize| (points[i], points[(i + 1) % n]);
+    let outward = |i: usize| {
+        let (a, b) = edge(i);
+        let e = b - a;
+        let len = e.norm();
+        if len <= 1e-12 {
+            return None;
+        }
+        let n = Vector2::new(e.y, -e.x) / len;
+        Some(if ccw { n } else { -n })
+    };
+    let cross = |u: Vector2<f64>, v: Vector2<f64>| u.x * v.y - u.y * v.x;
+    let mut gaps = Gaps::default();
+    for i in 0..n {
+        let Some(normal) = outward(i) else { continue };
+        let (a, b) = edge(i);
+        gaps.longest = gaps.longest.max((b - a).norm());
+        let middle = a + (b - a) * 0.5;
+        {
+            let dir = -normal;
+            let mut nearest = f64::INFINITY;
+            for j in 0..n {
+                if j == i {
+                    continue;
+                }
+                let Some(other) = outward(j) else { continue };
+                if other.dot(&normal) > -0.5 {
+                    continue;
+                }
+                let (c, d) = edge(j);
+                let along = d - c;
+                let denom = cross(dir, along);
+                if denom.abs() < 1e-12 {
+                    continue;
+                }
+                let t = cross(c - middle, along) / denom;
+                let u = cross(c - middle, dir) / denom;
+                if t > 1e-9 && (0.0..=1.0).contains(&u) {
+                    nearest = nearest.min(t);
+                }
+            }
+            if nearest.is_finite() {
+                gaps.inside.push(GapEntry {
+                    lo: Point2::new(a.x.min(b.x), a.y.min(b.y)),
+                    hi: Point2::new(a.x.max(b.x), a.y.max(b.y)),
+                    half: 0.5 * nearest,
+                });
+            }
+        }
+    }
+    gaps.inside.sort_by(|p, q| p.lo.x.total_cmp(&q.lo.x));
+    gaps
+}
+
+/// The least half-width among `entries` whose edge's box meets the box `lo`-`hi`.
+fn least_gap(entries: &[GapEntry], longest: f64, lo: Point2<f64>, hi: Point2<f64>) -> Option<f64> {
+    let first = entries.partition_point(|e| e.lo.x < lo.x - longest);
+    entries[first..]
+        .iter()
+        .take_while(|e| e.lo.x <= hi.x)
+        .filter(|e| e.hi.x >= lo.x && e.lo.y <= hi.y && e.hi.y >= lo.y)
+        .map(|e| e.half)
+        .reduce(f64::min)
 }
 
 /// The sharpest turn at one vertex that is still read as part of a curve rather than a corner,
@@ -1404,7 +1515,7 @@ impl Profile {
         let index = (kept.len() >= crate::outline_index::WORTH_INDEXING)
             .then(|| std::sync::Arc::new(crate::outline_index::OutlineIndex::of(&kept)));
         let turns = std::sync::Arc::new(turns_of(&kept));
-        Ok(Self { points: kept, miters, baked: None, index, turns, thin: None })
+        Ok(Self { points: kept, miters, baked: None, index, turns, thin: None, gaps: Default::default() })
     }
 
     /// The tightest radius the outline turns at among its vertices inside the box `lo`-`hi`, or
@@ -1425,6 +1536,14 @@ impl Profile {
             .filter(|(p, _)| p.y >= lo.y && p.y <= hi.y)
             .map(|(_, r)| *r)
             .reduce(f64::min)
+    }
+
+    /// Half the thickness of the thinnest material between two of the outline's edges that face
+    /// away from each other, among the edges the box meets: what a cut by this outline leaves as
+    /// a gap ([`crate::ScalarField::hollow_within`]).
+    pub(crate) fn thinnest_within(&self, lo: Point2<f64>, hi: Point2<f64>) -> Option<f64> {
+        let gaps = self.gaps.get_or_init(|| gaps_of(&self.points));
+        least_gap(&gaps.inside, gaps.longest, lo, hi)
     }
 
     /// Where each corner goes per millimetre a draft offsets the section, when the draft
@@ -2456,6 +2575,26 @@ impl ScalarField for Extrusion {
         }
         profile.tightest_turn_within(Point2::new(lo.x, lo.y), Point2::new(hi.x, hi.y))
     }
+
+    /// As a cutter (backlog item 151): the section's thinnest material where the box reaches it,
+    /// and half the depth the section is extruded through, the least of the two. Given up on
+    /// under a draft and for a wall, as [`Self::detail_within`] is.
+    fn hollow_within(&self, lo: Point3<f64>, hi: Point3<f64>) -> Option<f64> {
+        let crate::Footprint::Closed(profile) = &self.footprint else { return None };
+        if steepest_tangent(self.draft_tangent, self.depth) != 0.0 {
+            return None;
+        }
+        let (least, most) = self.interval(lo, hi);
+        if least > 0.0 || most < 0.0 {
+            return None;
+        }
+        let through = match self.depth {
+            Depth::One | Depth::Symmetric => self.height,
+            Depth::Two { height, .. } => self.height + height,
+        };
+        let across = profile.thinnest_within(Point2::new(lo.x, lo.y), Point2::new(hi.x, hi.y));
+        Some(across.map_or(0.5 * through, |a| a.min(0.5 * through))).filter(|r| *r > 0.0)
+    }
 }
 
 /// A section swept about the frame's own axis: a profile, or a wall.
@@ -2723,6 +2862,22 @@ mod tests {
         };
         assert!(on_the_wall(true) >= 8, "the extruded hole's wall has {} vertices", on_the_wall(true));
         assert_eq!(on_the_wall(false), 0, "the control should miss the hole: the grid found it unasked");
+    }
+
+    /// **An outline says its thinnest material** (backlog item 151): what a cut by it leaves as a
+    /// gap. A bar 4 thick reads 2 on its face and nothing far off.
+    #[test]
+    fn an_outline_says_its_thinnest_material() {
+        let bar = Profile::new(vec![
+            Point2::new(-20.0, -2.0),
+            Point2::new(20.0, -2.0),
+            Point2::new(20.0, 2.0),
+            Point2::new(-20.0, 2.0),
+        ])
+        .unwrap();
+        let thin = bar.thinnest_within(Point2::new(-1.0, 1.5), Point2::new(1.0, 2.5)).expect("on its face");
+        assert!((thin - 2.0).abs() < 1e-9, "{thin}");
+        assert_eq!(bar.thinnest_within(Point2::new(40.0, 40.0), Point2::new(41.0, 41.0)), None);
     }
 
     fn square(half: f64) -> Profile {

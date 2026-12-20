@@ -22,7 +22,7 @@
 
 use crate::environment::{EnvironmentChoice, EnvironmentMaps};
 use crate::flake::FlakeMap;
-use crate::render::{camera_uniform, Camera, RenderError, Renderer};
+use crate::render::{camera_uniform, unit_span, Camera, DrawnUnit, RenderError, Renderer, UnitOf};
 use fieldform_scene::Material;
 use nalgebra::{Point3, Vector3};
 use bytemuck::Zeroable;
@@ -1048,9 +1048,60 @@ struct FrameBindings {
     shade: wgpu::BindGroup,
 }
 
+/// The bind groups of a frame drawn by several programs, a part cut into units: each
+/// program's own, with a camera of its own since each is told a different thing about where
+/// its bodies sit, and the lighting's one. Keyed as [`FrameBindings`] is, by every program's
+/// renderer in order and the targets' generation.
+struct UnitBindings {
+    renderers: Vec<u64>,
+    generation: u64,
+    units: Vec<UnitFrame>,
+    shade: wgpu::BindGroup,
+    /// The band cleared to misses before any program marches it, and the rows it is told.
+    clear: wgpu::BindGroup,
+    clear_rows: wgpu::Buffer,
+}
+
+/// A band of the targets written as a miss at every pixel: the depth negative, the owner the
+/// one no body has, open and lit. What the first program of a frame leaves where its ray finds
+/// nothing, done here for a frame of several programs, none of which is the first: each marches
+/// only the stretch its bodies can be seen in and keeps what is nearer, so the rest of the band
+/// has to be a miss before any of them begins.
+const CLEAR: &str = "
+struct Rows {
+    // x, y: the frame's size in pixels  z: the band's first row  w: how many rows.
+    frame: vec4<u32>,
+}
+@group(0) @binding(0) var<uniform> rows: Rows;
+@group(0) @binding(1) var<storage, read_write> output: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> owners: array<u32>;
+@group(0) @binding(3) var<storage, read_write> extras: array<u32>;
+@compute @workgroup_size(8, 8, 1)
+fn clear_band(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let row = gid.y + rows.frame.z;
+    if gid.x >= rows.frame.x || gid.y >= rows.frame.w || row >= rows.frame.y {
+        return;
+    }
+    let index = row * rows.frame.x + gid.x;
+    output[index] = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    owners[index] = 0xffffffffu;
+    extras[index] = pack2x16float(vec2<f32>(1.0, 1.0));
+}
+";
+
+/// One program's share of [`UnitBindings`].
+struct UnitFrame {
+    camera: wgpu::Buffer,
+    march: wgpu::BindGroup,
+    atlas: wgpu::BindGroup,
+    cull: Option<wgpu::BindGroup>,
+}
+
 /// The lighting pipeline, the environment it samples, and the frame it lights.
 pub struct ShadingResources {
     pipeline: wgpu::ComputePipeline,
+    /// The pass that writes a band as misses, for a frame of several programs: see `CLEAR`.
+    clear: wgpu::ComputePipeline,
     environment_layout: wgpu::BindGroupLayout,
     /// The flake normal map and its repeating sampler, shared by every environment's bind
     /// group: the flake is a property of the paint, not of the room.
@@ -1080,6 +1131,8 @@ pub struct ShadingResources {
     timing: Timing,
     /// The bind groups of the frame being presented, kept across its bands.
     bindings: Option<FrameBindings>,
+    /// The same for a frame drawn by several programs ([`present_units`]).
+    unit_bindings: Option<UnitBindings>,
     /// What the lit frame's texture holds: 8-bit for the viewport, half floats for a 16-bit
     /// image. Fixed at construction, since the lighting pass's source names it.
     present_format: PresentFormat,
@@ -1270,8 +1323,20 @@ impl ShadingResources {
             mapped_at_creation: false,
         });
 
+        let clear = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("clear a band"),
+            layout: None,
+            module: &device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("clear a band"),
+                source: wgpu::ShaderSource::Wgsl(CLEAR.into()),
+            }),
+            entry_point: Some("clear_band"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         Ok(Self {
             pipeline,
+            clear,
             environment_layout,
             flake,
             environment,
@@ -1283,6 +1348,7 @@ impl ShadingResources {
             next_generation: 1,
             timing: Timing::new(device, queue),
             bindings: None,
+            unit_bindings: None,
             present_format,
         })
     }
@@ -1657,6 +1723,221 @@ pub struct DisplayImageF32 {
     pub height: u32,
     /// `width × height × 4` values, top row first, with no row padding.
     pub rgba: Vec<f32>,
+}
+
+/// Traces and lights the rows `rows` of a frame of a part drawn by several programs, a unit
+/// each, as one submission: [`Renderer::present_rows`] for a part cut into units.
+///
+/// `units` are the programs in the order the part folds their bodies. **Every program marches
+/// into the one set of targets, over the stretch of the frame its bodies can be seen in, and a
+/// pixel keeps the nearest hit** (`UnitOf`, `trace_primary`): the band is written as misses
+/// first, and each program writes only where its own ray stops nearer than what is there. Then
+/// each reads the normals of the pixels its own bodies own. A part's surface along a ray is the
+/// nearest of its bodies', so what is left is what the part's one program leaves, to within
+/// what two compiles of one arithmetic and two marches toward one surface differ by.
+///
+/// Any of a part's programs may be left out, and what is drawn is the part without those
+/// bodies: a part being opened is drawn so, from the programs the driver has finished. The
+/// bodies still keep their numbers, which is why each unit says where its own begin.
+///
+/// **The primary march and the lighting, and nothing a still adds**: the camera's occlusion,
+/// its shadow catcher and its reflections each read the whole part off the ray, which no one
+/// of these programs holds, so they are not dispatched whatever the camera asks. A section
+/// that shows the field is a program's own reading where it rests, not the part's.
+#[allow(clippy::too_many_arguments)]
+pub fn present_units(
+    shading: &mut ShadingResources,
+    units: &[DrawnUnit<'_>],
+    camera: &Camera,
+    width: u32,
+    height: u32,
+    max_steps: u32,
+    look: &Look,
+    accumulated: u32,
+    rows: std::ops::Range<u32>,
+) -> Result<SubmissionTicket, RenderError> {
+    let Some(lead) = units.first() else {
+        return Err(RenderError::Readback);
+    };
+    let (device, queue) = (lead.renderer.device(), lead.renderer.queue());
+    let (width, height) = (width.max(1), height.max(1));
+    let first = rows.start.min(height);
+    let count = rows.end.min(height).saturating_sub(first);
+    // The lighting trails the march by the outline's reach, as `present_rows` says.
+    let reach = look.outline_radius.max(u32::from(!look.paints.is_empty()));
+    let lit_first = first.saturating_sub(if first == 0 { 0 } else { reach });
+    let lit_last = if first + count >= height { height } else { (first + count).saturating_sub(reach) };
+    let lit = (lit_first, lit_last.saturating_sub(lit_first));
+    shading.ensure_targets(device, width, height);
+    let (ticket, slot) = shading.timing.begin();
+    let generation = shading.generation();
+    let identities: Vec<u64> = units.iter().map(|unit| unit.renderer.identity()).collect();
+
+    let fresh = !matches!(
+        &shading.unit_bindings,
+        Some(b) if b.renderers == identities && b.generation == generation
+    );
+    if fresh {
+        let targets = shading.targets().expect("ensured above");
+        use crate::render::entry;
+        let frames = units
+            .iter()
+            .map(|unit| {
+                let renderer = unit.renderer;
+                let camera = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("a unit's camera"),
+                    size: std::mem::size_of::<crate::render::CameraUniform>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let march = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("fields"),
+                    layout: &renderer.pipeline.get_bind_group_layout(0),
+                    entries: &renderer.fields_bindings(
+                        &camera,
+                        &targets.gbuffer,
+                        &targets.owners,
+                        &targets.extras,
+                        targets.reflections_or(&shading.stub),
+                    ),
+                });
+                let atlas = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("atlas"),
+                    layout: &renderer.pipeline.get_bind_group_layout(1),
+                    entries: &renderer.atlas_bindings(),
+                });
+                let cull = renderer.cull_pipeline().map(|pipeline| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("tile-cull"),
+                        layout: &pipeline.get_bind_group_layout(1),
+                        entries: &renderer.writing_bindings(),
+                    })
+                });
+                UnitFrame { camera, march, atlas, cull }
+            })
+            .collect();
+        let shade = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shade-frame"),
+            layout: &shading.pipeline.get_bind_group_layout(0),
+            entries: &[
+                entry(0, shading.camera.as_entire_binding()),
+                entry(1, shading.uniform.as_entire_binding()),
+                entry(2, targets.gbuffer.as_entire_binding()),
+                entry(3, targets.owners.as_entire_binding()),
+                entry(4, targets.extras.as_entire_binding()),
+                entry(5, targets.hdr.as_entire_binding()),
+                entry(6, wgpu::BindingResource::TextureView(&targets.view)),
+                entry(7, targets.reflections_or(&shading.stub).as_entire_binding()),
+            ],
+        });
+        let clear_rows = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("the band to clear"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let clear = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("clear a band"),
+            layout: &shading.clear.get_bind_group_layout(0),
+            entries: &[
+                entry(0, clear_rows.as_entire_binding()),
+                entry(1, targets.gbuffer.as_entire_binding()),
+                entry(2, targets.owners.as_entire_binding()),
+                entry(3, targets.extras.as_entire_binding()),
+            ],
+        });
+        shading.unit_bindings =
+            Some(UnitBindings { renderers: identities, generation, units: frames, shade, clear, clear_rows });
+        // The one program's groups name the same targets under another key; they are made
+        // again when a frame is next presented by one.
+        shading.bindings = None;
+    }
+    let bindings = shading.unit_bindings.as_ref().expect("set above");
+
+    // What the lighting reads: the frame's own camera, as one program's frame writes it.
+    let drawn = Camera { occlusion: None, shadows: None, reflections: None, ..*camera };
+    queue.write_buffer(
+        &shading.camera,
+        0,
+        bytemuck::bytes_of(&camera_uniform(&drawn, width, height, max_steps, (first, count), false, 0, accumulated)),
+    );
+    queue.write_buffer(&shading.uniform, 0, bytemuck::bytes_of(&look.uniform(accumulated, lit)));
+    queue.write_buffer(&bindings.clear_rows, 0, bytemuck::cast_slice(&[width, height, first, count]));
+    // And each program's: where its bodies sit among the part's, the stretch of the band they
+    // can be seen in, and whether its own cull ran for it. `None` for one that is not dispatched.
+    let spans: Vec<Option<(u32, u32, u32)>> = units
+        .iter()
+        .zip(&bindings.units)
+        .map(|(unit, frame)| {
+            let (column, row, across, down) = unit_span(&drawn, unit, width, height, (first, count))?;
+            let cull_groups = unit.renderer.cull_workgroups(width, height, (row, down));
+            let of = UnitOf { first_body: unit.first_body, bodies: unit.bodies, after_another: true, column };
+            queue.write_buffer(
+                &frame.camera,
+                0,
+                bytemuck::bytes_of(&camera_uniform(
+                    &Camera { unit: of, ..drawn },
+                    width,
+                    height,
+                    max_steps,
+                    (row, down),
+                    cull_groups > 0,
+                    0,
+                    accumulated,
+                )),
+            );
+            Some((cull_groups, across, down))
+        })
+        .collect();
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame of units") });
+    for ((unit, frame), span) in units.iter().zip(&bindings.units).zip(&spans) {
+        let Some((cull_groups, ..)) = span else { continue };
+        if let (Some(pipeline), Some(group), true) = (unit.renderer.cull_pipeline(), frame.cull.as_ref(), *cull_groups > 0) {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("tile-cull"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &frame.march, &[]);
+            pass.set_bind_group(1, group, &[]);
+            pass.dispatch_workgroups(*cull_groups, 1, 1);
+        }
+    }
+    {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("march"),
+            timestamp_writes: shading.timing.writes(slot, 0),
+        });
+        pass.set_pipeline(&shading.clear);
+        pass.set_bind_group(0, &bindings.clear, &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), count.div_ceil(8).max(1), 1);
+        // Every march before any normal: see `Renderer::record_unit_march`.
+        for ((unit, frame), span) in units.iter().zip(&bindings.units).zip(&spans) {
+            if let Some((_, across, down)) = span {
+                unit.renderer.record_unit_march(&mut pass, [&frame.march, &frame.atlas], *across, *down);
+            }
+        }
+        for ((unit, frame), span) in units.iter().zip(&bindings.units).zip(&spans) {
+            if let Some((_, across, down)) = span {
+                unit.renderer.record_unit_normals(&mut pass, [&frame.march, &frame.atlas], *across, *down);
+            }
+        }
+    }
+    {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("shade"),
+            timestamp_writes: shading.timing.writes(slot, 2),
+        });
+        pass.set_pipeline(&shading.pipeline);
+        pass.set_bind_group(0, &bindings.shade, &[]);
+        pass.set_bind_group(1, &shading.environment, &[]);
+        pass.dispatch_workgroups(width.div_ceil(8), lit.1.div_ceil(8).max(1), 1);
+    }
+    shading.timing.resolve(slot, &mut encoder);
+    queue.submit(Some(encoder.finish()));
+    shading.timing.arm(slot, queue);
+    Ok(ticket)
 }
 
 impl Renderer {

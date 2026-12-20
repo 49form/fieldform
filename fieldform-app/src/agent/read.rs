@@ -266,20 +266,46 @@ impl App {
         for id in self.shown_ingredients() {
             add("drawn_ingredient", Some(id), self, "inside another block and drawn beside it as well, so the part's measure and sample count it too".into());
         }
+        // **A mesh that frays at a knife edge** (bug 27). Read from the last run of each Tessellate
+        // block rather than by meshing here, which would make a check as slow as an export.
+        for (id, note) in self.thin_tessellations() {
+            let name = self.tessellation_name(id);
+            add("thin_surface", None, self, format!("{name}: {note}"));
+        }
         for id in fieldform_field::approximate_blends(&self.doc, graph) {
-            add("approximate_blend", Some(id), self, "a blend against a field that is only a lower bound on distance: the radius is not the radius asked for (the fillet is up to about 1.7x larger)".into());
+            // A buried face is its own case (item 113): not a larger fillet but a groove.
+            let why = if fieldform_field::buries_a_face(&self.doc, graph, id) {
+                "a blend against solids joined where they touch or overlap: a face they share stays inside as a surface, and the fillet may groove where it reaches it"
+            } else {
+                "a blend against a field that is only a lower bound on distance: the radius is not the radius asked for (the fillet is up to about 1.7x larger)"
+            };
+            add("approximate_blend", Some(id), self, why.into());
         }
         // **A written field that claims more room than it has.** An Expression block's divisor
         // and claim are its author's, and the panel's Verify measures them only when pressed; a
         // vase built from three of them with their divisors left at one changed up to five
         // millimetres a millimetre, so its rays stepped through a 5 mm wall -- whole from near,
         // gone from two metres -- and nothing here said why. The same measurement Verify takes.
+        //
+        // **And one that claims a third of the room it has.** That keeps the contract, so nothing
+        // said a word: a spiked tetrahedron and a dented octahedron were each written divided by
+        // their steepest slope, read a third of the distance over nearly all of their surface,
+        // and drew black under the occlusion with every check passed.
         for id in &ids {
-            if matches!(graph.node(*id), Some(Node::Expression { .. }))
-                && let Ok(Some(verdict)) = crate::app::written_panel::measure_written(&self.doc, graph, *id)
-                && verdict.overstatement > 1e-9
-            {
-                let keeps = verdict.suggested.map(|k| format!(" A divisor of {k:.2} keeps the claim.")).unwrap_or_default();
+            let Some(Node::Expression { .. }) = graph.node(*id) else { continue };
+            let Ok(Some(verdict)) = crate::app::written_panel::measure_written(&self.doc, graph, *id) else { continue };
+            if let Some(note) = verdict.short_note() {
+                add("expression_reads_short", Some(*id), self, note);
+            }
+            if verdict.overstatement > 1e-9 {
+                let keeps = match (verdict.measured, verdict.suggested) {
+                    (false, Some(k)) => format!(" A divisor of {k:.2} keeps the claim; `divisor=measured` has the block measure its own."),
+                    (true, Some(k)) => format!(
+                        " Its divisor is measured, {:.2}, and the measurement missed a steep place: a typed divisor of {k:.2} keeps the claim.",
+                        verdict.divisor
+                    ),
+                    (_, None) => String::new(),
+                };
                 add(
                     "expression_overstates",
                     Some(*id),

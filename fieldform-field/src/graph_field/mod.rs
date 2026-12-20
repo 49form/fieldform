@@ -65,11 +65,12 @@ pub use pattern::{
     pattern_grid_anchor_in, pattern_origin_in, pattern_reach, pattern_reach_axes_in,
     pattern_reach_in,
 };
+pub use lipschitz::{buries_a_face, carries_true_distance_outside};
 pub use resolve::{
     AXIS_FLOOR, body_frame, ends_at, mirror_one_side, mirror_reaches_its_plane, placement_above,
     reach_across_axis, resolve_frame, on_curve, fraction_along,
     resolve_pivot, resolve_place, resolve_place_for, rotation_from_z, sweep_direction,
-    turn_rotation, with_turns_flattened,
+    turn_rotation, union_operands_meet, with_turns_flattened,
 };
 pub use sections::{
     ExtrudeSection, block_wall, extrude_section, outline_miters, outline_wall, outline_wall_baked,
@@ -694,6 +695,14 @@ mod draft_crossing_tests;
 /// without the leaf's own arithmetic.
 #[cfg(test)]
 mod revolve_wedge_tests;
+
+/// A joined mirror of a revolve that touches its plane, built as one revolve (backlog item 113).
+#[cfg(test)]
+mod shared_face_revolve_tests;
+
+/// A union whose operands meet is a bound, not a distance (backlog item 113, option 3).
+#[cfg(test)]
+mod union_meet_tests;
 
 /// A coil and a thread through the whole graph.
 #[cfg(test)]

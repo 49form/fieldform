@@ -2060,17 +2060,19 @@ mod tests {
             text,
             frame: fieldform_scene::Frame::default(),
             size: [fieldform_scene::ParamRef::Literal(30.0); 3],
-            divisor: fieldform_scene::ParamRef::Literal(1.0),
+            divisor: fieldform_scene::WrittenDivisor::Measured,
             claim: fieldform_scene::WrittenClaim::Distance,
         });
         let archive = to_archive(&doc).unwrap();
         let json = std::str::from_utf8(archive.get(DOCUMENT_PATH).unwrap()).unwrap();
         assert!(json.contains("\"expression\"") && json.contains("sqrt(x*x + y*y + z*z) - radius"), "{json}");
+        assert!(json.contains("\"divisor\": \"measured\"") || json.contains("\"divisor\":\"measured\""), "{json}");
 
         let back = from_archive(&archive).unwrap();
-        let Some(fieldform_scene::Node::Expression { text, claim, .. }) = back.parts[&part].graph.node(node) else {
+        let Some(fieldform_scene::Node::Expression { text, claim, divisor, .. }) = back.parts[&part].graph.node(node) else {
             panic!("the written field came back as something else")
         };
+        assert_eq!(*divisor, fieldform_scene::WrittenDivisor::Measured, "a measured divisor comes back measured");
         assert_eq!(text.source(), "sqrt(x*x + y*y + z*z) - radius");
         assert_eq!(text.references(), vec![radius], "parsed back under the document's names, to the same id");
         assert_eq!(*claim, fieldform_scene::WrittenClaim::Distance);

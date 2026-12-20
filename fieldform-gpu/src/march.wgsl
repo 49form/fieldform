@@ -775,6 +775,13 @@ fn scene(p: vec3<f32>) -> f32 {
 // toward the light. Named because the one loop below counts both.
 const OCCLUSION_SAMPLES: u32 = 5u;
 const SHADOW_STEPS: u32 = 48u;
+// The turns before the samples, taken only at a pixel of a body that holds a written field
+// (`body_reads_short`): two readings close over the hit, a quarter and a half of the first
+// sample's height, whose rise over the gap is how fast the field's reading grows there.
+const RATE_TURNS: u32 = 2u;
+// The most a measured rate scales a reading by. Past it a field is flat beside its own
+// surface, and what would be scaled is its noise.
+const RATE_CAP: f32 = 64.0;
 
 // **The still's two readings about a hit, taken by one loop**: how open the surface is at `p`,
 // and how much of the key light reaches it. `x` is the first and `y` the second.
@@ -804,6 +811,19 @@ const SHADOW_STEPS: u32 = 48u;
 //
 // It starts a little off the surface along the normal. On the surface the field reads zero and
 // every ratio would be zero, shadowing everything by itself.
+//
+// **`measured`: the field's rate is read beside the hit and not taken from the camera.** The
+// camera's scale is one number for the part, worked out from what its blocks divide by. A
+// written field reads short by whatever its text makes it, which no block says: a sum of three
+// coordinates divided by five reads a third of the distance, and every open face of it was
+// occluded to black. So at a pixel of a body that holds one, two turns come first, reading
+// the field at two heights close over the hit, and the rise between them over the gap is the
+// rate the samples and the shadow's ratio are put back by -- the slope and not a reading over
+// its height, so that a hit a little off the surface costs it nothing. It stands in for the
+// camera's scale and for the seam's, both of which it has measured. A field that rises as a
+// distance does is scaled by one, and one that does not rise there at all is left to the
+// camera's scale as it was. Every other pixel begins past the two turns and reads what it
+// always did.
 fn open_and_lit(
     p: vec3<f32>,
     n: vec3<f32>,
@@ -812,21 +832,42 @@ fn open_and_lit(
     light: vec3<f32>,
     reach: f32,
     softness: f32,
+    measured: bool,
 ) -> vec2<f32> {
     // A divided field reads short everywhere, and the occlusion reads short as "material is
     // close" -- so without putting the divisor back a driven morph occludes itself to black.
     // See `Camera::value_scale`.
-    let scale = max(camera.occlusion.w, 1.0);
-    let open_scale = scale * seam;
+    var scale = max(camera.occlusion.w, 1.0);
+    var open_scale = scale * seam;
     var occluded = 0.0;
     var falloff = 1.0;
     let start = p + n * (reach * 0.004);
     var lit = 1.0;
     var t = reach * 0.004;
-    for (var i = 0u; i < OCCLUSION_SAMPLES + SHADOW_STEPS; i = i + 1u) {
-        let sampling = i < OCCLUSION_SAMPLES;
-        let h = radius * f32(i + 1u) / f32(OCCLUSION_SAMPLES);
-        let d = scene(select(start + light * t, p + n * h, sampling));
+    let gap = radius / f32(OCCLUSION_SAMPLES) * 0.25;
+    var low = 0.0;
+    for (var i = select(RATE_TURNS, 0u, measured); i < RATE_TURNS + OCCLUSION_SAMPLES + SHADOW_STEPS; i = i + 1u) {
+        let rating = i < RATE_TURNS;
+        let sampling = !rating && i < RATE_TURNS + OCCLUSION_SAMPLES;
+        // Which sample this turn is, from one; a rating turn's is not read.
+        let k = i + 1u - min(i, RATE_TURNS);
+        let h = select(radius * f32(k) / f32(OCCLUSION_SAMPLES), gap * f32(i + 1u), rating);
+        let d = scene(select(start + light * t, p + n * h, rating || sampling));
+        if rating {
+            if i == 0u {
+                low = d;
+                continue;
+            }
+            let rate = (d - low) / gap;
+            if rate >= 1.0 {
+                scale = 1.0;
+                open_scale = seam;
+            } else if rate > 1.0 / RATE_CAP && d < 1e29 {
+                scale = 1.0 / rate;
+                open_scale = scale;
+            }
+            continue;
+        }
         if sampling {
             occluded = occluded + (h - d * open_scale) * falloff;
             falloff = falloff * 0.7;
@@ -1346,11 +1387,14 @@ fn trace_primary(gid: vec3<u32>) -> Primary {
     let height = camera.frame.y;
     // The dispatch covers this band's rows only; `gid.y` counts from the band's first row.
     let row = gid.y + camera.band.x;
-    if gid.x >= width || gid.y >= camera.band.y || row >= height {
+    // And from the column a program that draws part of the frame begins at (`Camera.unit`):
+    // nought for a frame dispatched whole.
+    let column = gid.x + camera.unit.w;
+    if column >= width || gid.y >= camera.band.y || row >= height {
         return nothing;
     }
-    let pixel = vec2<u32>(gid.x, row);
-    let index = row * width + gid.x;
+    let pixel = vec2<u32>(column, row);
+    let index = row * width + column;
 
     // **The cull is a statement about the primary ray and nothing else.** It is loaded here and
     // cleared before every return below, and the occlusion and the shadow -- marched by `occlude`,
@@ -1377,15 +1421,35 @@ fn trace_primary(gid: vec3<u32>) -> Primary {
     // Where the ray leaves the scene's sphere, which is as far as a field plane is drawn: the
     // plane is shown as the disc the sphere cuts from it.
     var leave = far;
+    // **A part drawn by several programs: what an earlier one left at this pixel.** A part's
+    // surface along a ray is the nearest of its bodies', so a program that marches after
+    // another writes only a hit of its own that is nearer than the other's -- the union, taken
+    // here instead of in the fold. A tie is the earlier program's, as it is the earlier body's
+    // in the fold. `held` is that depth, or negative where nothing has hit.
+    //
+    // **The ray is not stopped at it.** It was, on the reasoning that nothing behind an earlier
+    // hit is this pixel's; but the march takes a long step and vouches for it by its next
+    // reading, and a long step from in front of this program's own surface lands past the limit
+    // as often as short of it, where the loop ends the ray as one that left the scene before the
+    // reading that would have withdrawn it. Nine lofts in front of one another lost every
+    // surface that stood before an earlier program's, forty in a hundred of their pixels.
+    let after = camera.unit.z != 0u;
+    var held = -1.0;
+    if after {
+        held = output[index].w;
+    }
     if camera.scene.w > 0.0 {
         let oc = origin - camera.scene.xyz;
         let b = dot(oc, dir);
         let c = dot(oc, oc) - camera.scene.w * camera.scene.w;
         let disc = b * b - c;
         if disc < 0.0 {
+            tile_live = false;
+            if after {
+                return nothing;
+            }
             output[index] = vec4<f32>(0.0, 0.0, 0.0, -1.0);
             owners[index] = 0xffffffffu;
-            tile_live = false;
             return Primary(true, false, index);
         }
         t = max(-b - sqrt(disc), 0.0);
@@ -1409,6 +1473,12 @@ fn trace_primary(gid: vec3<u32>) -> Primary {
     t = marched.t;
     let t_normal = marched.t_normal;
 
+    // What an earlier program left stands unless this ray stopped nearer.
+    if after && (!hit || (held >= 0.0 && t >= held)) {
+        tile_live = false;
+        return nothing;
+    }
+
     if marched.planar {
         // The field's reading where the normal would go, and an owner no body has: the lighting
         // pass paints it, and every dispatch that reads a normal passes it over.
@@ -1429,7 +1499,9 @@ fn trace_primary(gid: vec3<u32>) -> Primary {
     // composition is not written into this entry point once more to learn it. A section's cut
     // face still belongs to the body it cut, which is what makes a highlighted body stay
     // highlighted through a section.
-    owners[index] = marched.owner;
+    // Numbered among the part's bodies, which is the program's own number where the program
+    // is the part's one.
+    owners[index] = marched.owner + camera.unit.x;
     // **The hit's normal is `hit_normals`'s to read, in a dispatch of its own after this one**,
     // and what it needs of the march is left where the normal will go: where the march last
     // stood outside, which is where the normal is read (for every hit `settle` did not move, the
@@ -1497,15 +1569,23 @@ fn march(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn hit_normals(@builtin(global_invocation_id) gid: vec3<u32>) {
     let width = camera.frame.x;
     let height = camera.frame.y;
-    // The dispatch covers this band's rows only, as `march`'s does.
+    // The dispatch covers this band's rows only, and begins at the column `march`'s does.
     let row = gid.y + camera.band.x;
-    if gid.x >= width || gid.y >= camera.band.y || row >= height {
+    let column = gid.x + camera.unit.w;
+    if column >= width || gid.y >= camera.band.y || row >= height {
         return;
     }
-    let pixel = vec2<u32>(gid.x, row);
-    let index = row * width + gid.x;
+    let pixel = vec2<u32>(column, row);
+    let index = row * width + column;
     let found = output[index];
     if found.w < 0.0 || owners[index] == FIELD_PLANE {
+        return;
+    }
+    // A pixel another program's body owns is that program's to read: what is left here for
+    // its normal was left by its march, about its field. Every body is this program's where
+    // it is the part's one. The subtraction wraps for a body before this program's first,
+    // which is then past any count.
+    if owners[index] - camera.unit.x >= camera.unit.y {
         return;
     }
     let t = found.w;
@@ -1760,6 +1840,7 @@ fn occlude(
         camera.key_light.xyz,
         camera.occlusion.y,
         camera.occlusion.z,
+        body_reads_short(owners[index] - camera.unit.x),
     );
     extras[index] = pack2x16float(read);
 }

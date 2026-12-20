@@ -85,6 +85,7 @@ impl App {
                 references,
                 slots,
                 eye: Some(!read.hidden),
+                locked: None,
                 number: None,
                 status: status(why),
                 kind: crate::graph_view::model::Kind::Read(read.id),
@@ -109,6 +110,7 @@ impl App {
                 references: reads_from.into_iter().collect(),
                 slots: reads_from.into_iter().map(|id| (id, READS.to_string())).collect(),
                 eye: Some(!comb.hidden),
+                locked: None,
                 number: None,
                 status: status(why),
                 kind: crate::graph_view::model::Kind::Comb(comb.id),
@@ -132,6 +134,7 @@ impl App {
                 references: reads.into_iter().collect(),
                 slots: reads.into_iter().map(|r| (r, READS.to_string())).collect(),
                 eye: None,
+                locked: None,
                 number: None,
                 status: crate::graph_view::model::Status::Ok,
                 kind,
@@ -215,6 +218,10 @@ impl App {
         let outcome = self.graph_view.show(ui, &model, selected, height, &mut self.doc.graph_layout);
         for (op, args) in outcome.commands {
             self.dispatch(op, &args);
+        }
+        // The padlock on a node turns the lock over, as the one on its row does.
+        if let Some(id) = outcome.lock {
+            self.set_locked(id, !self.doc.is_locked(id));
         }
         if let Some(id) = outcome.eye {
             // A read's or a comb's eye is its own, not a body's visibility.

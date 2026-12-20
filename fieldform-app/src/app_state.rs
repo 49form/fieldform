@@ -194,6 +194,12 @@ pub(crate) struct ScriptState {
     /// What a run has tallied so far, kept across the frames a snapshot waits for. See
     /// [`App::drive_script`].
     pub(crate) tally: Option<ScriptTally>,
+    /// Whether a run's window has been brought back from minimised and the console told why:
+    /// said once a session, however often it is minimised again.
+    pub(crate) restored: bool,
+    /// Whether the window has drawn a frame: a window minimised before its first is not one to
+    /// restore. See `App::logic`.
+    pub(crate) drawn: bool,
 }
 
 /// The agent endpoint: whether one is published, who is listening, and the session attached to it.

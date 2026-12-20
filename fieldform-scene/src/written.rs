@@ -13,6 +13,7 @@
 //! rather than drawing nothing in its place.
 
 use crate::expression::{Expression, ParseError};
+use crate::graph::ParamRef;
 use crate::id::ParamId;
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +47,71 @@ impl WrittenClaim {
             "distance" | "exact" => Some(WrittenClaim::Distance),
             "bound" | "lower_bound" | "lowerbound" | "lower" => Some(WrittenClaim::LowerBound),
             _ => None,
+        }
+    }
+}
+
+/// What a written field's value is divided by, so that it never claims more room than there is.
+///
+/// **Measured unless somebody types one.** The divisor has to cover the steepest the text's
+/// value rises anywhere in its region, and a person reckoning that by hand has left it at one,
+/// reckoned it low, and divided the text by it where nothing could put it back: three documents
+/// wrong three ways. So the block measures it, whenever its text, a number its text reads or its
+/// region changes, and a typed number is an override for whoever knows better than the
+/// measurement -- which is a measurement and not a proof, so the verify action stays.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum WrittenDivisor {
+    /// The steepest slope the text reaches over its region, as the field crate measures it.
+    Measured,
+    /// A number somebody typed, or a parameter: taken as it stands.
+    Typed(ParamRef),
+}
+
+impl WrittenDivisor {
+    /// The word a file and the console write for the measured one.
+    pub const MEASURED: &'static str = "measured";
+
+    /// The reference behind a typed divisor; a measured one reads no parameter of its own.
+    pub fn typed(&self) -> Option<&ParamRef> {
+        match self {
+            WrittenDivisor::Measured => None,
+            WrittenDivisor::Typed(r) => Some(r),
+        }
+    }
+
+    /// [`Self::typed`], to change.
+    pub fn typed_mut(&mut self) -> Option<&mut ParamRef> {
+        match self {
+            WrittenDivisor::Measured => None,
+            WrittenDivisor::Typed(r) => Some(r),
+        }
+    }
+
+    /// Whether a typed word asks for the measured divisor: `measured`, or `auto`.
+    pub fn is_measured_word(word: &str) -> bool {
+        matches!(word.trim().to_ascii_lowercase().as_str(), "measured" | "auto")
+    }
+}
+
+// The measured one as its word and a typed one as the reference it always was, so a document
+// written before there was a choice reads as typed with nothing migrated.
+impl Serialize for WrittenDivisor {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            WrittenDivisor::Measured => serializer.serialize_str(Self::MEASURED),
+            WrittenDivisor::Typed(r) => r.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WrittenDivisor {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match value.as_str() {
+            Some(Self::MEASURED) => Ok(WrittenDivisor::Measured),
+            Some(other) => Err(D::Error::custom(format!("a divisor is a number or \"measured\", not {other:?}"))),
+            None => ParamRef::deserialize(value).map(WrittenDivisor::Typed).map_err(D::Error::custom),
         }
     }
 }
@@ -124,6 +190,23 @@ impl Written {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A measured divisor is one word in the file, and a typed one is the reference it was
+    /// before there was a choice, so a document written then reads as typed with nothing moved.
+    #[test]
+    fn a_measured_divisor_is_written_as_its_word_and_a_typed_one_as_it_always_was() {
+        let measured = serde_json::to_value(WrittenDivisor::Measured).unwrap();
+        assert_eq!(measured, serde_json::json!("measured"));
+        assert_eq!(serde_json::from_value::<WrittenDivisor>(measured).unwrap(), WrittenDivisor::Measured);
+        let typed = WrittenDivisor::Typed(ParamRef::Literal(2.5));
+        let written = serde_json::to_value(typed).unwrap();
+        assert_eq!(written, serde_json::to_value(ParamRef::Literal(2.5)).unwrap(), "exactly the reference's own shape");
+        assert_eq!(serde_json::from_value::<WrittenDivisor>(written).unwrap(), typed);
+        assert!(serde_json::from_value::<WrittenDivisor>(serde_json::json!("steepest")).is_err(), "no other word");
+        assert!(WrittenDivisor::Measured.typed().is_none() && typed.typed() == Some(&ParamRef::Literal(2.5)));
+        assert!(WrittenDivisor::is_measured_word(" Measured ") && WrittenDivisor::is_measured_word("auto"));
+        assert!(!WrittenDivisor::is_measured_word("2.5"));
+    }
 
     #[test]
     fn a_written_text_resolves_under_the_documents_names_and_says_where_it_cannot() {

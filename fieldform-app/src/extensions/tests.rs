@@ -40,7 +40,7 @@ fn written_ball() -> Document {
         text,
         frame: Frame::default(),
         size: [side, side, side],
-        divisor: ParamRef::Literal(1.0),
+        divisor: fieldform_scene::WrittenDivisor::Typed(ParamRef::Literal(1.0)),
         claim: WrittenClaim::Distance,
     };
     let mut graph = doc.parts[&part].graph.clone();

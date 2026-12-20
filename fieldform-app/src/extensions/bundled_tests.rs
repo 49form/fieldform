@@ -135,3 +135,55 @@ fn every_bundled_extension_verifies_at_its_defaults_and_at_each_input_s_extremes
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
+
+/// **Every bundled text keeps its claim when its block measures its own divisor** (backlog item
+/// 195). The files ship with divisors somebody typed, each worked out for its formula; this takes
+/// each written field at its defaults, has the block measure its divisor instead, and runs the
+/// same Verify: no overstatement, on thirty-three texts nobody wrote with the measurement in
+/// mind. The typed and the measured divisor and what each reads of the distance at the surface
+/// are printed, which is the table in the backlog item.
+#[test]
+fn every_bundled_text_keeps_its_claim_when_its_block_measures_its_divisor() {
+    let folder = super::library::bundled_folder().expect("the bundled folder is in the source tree");
+    let library = Library::scan(&[(Origin::Bundled, folder)]);
+    let rows: Vec<(String, Vec<String>, Vec<String>)> = BUNDLED
+        .par_iter()
+        .map(|(key, _)| {
+            let def = library.find(key).unwrap().definition.as_ref().unwrap();
+            let (doc, part) = inserted(def);
+            let graph = doc.parts[&part].graph.clone();
+            let mut written: Vec<NodeId> =
+                graph.nodes().filter(|(_, n)| matches!(n, Node::Expression { .. })).map(|(id, _)| id).collect();
+            written.sort();
+            let (mut lines, mut faults) = (Vec::new(), Vec::new());
+            for id in written {
+                let typed = measure_written(&doc, &graph, id).expect("measures").expect("a written field");
+                let mut measuring = graph.clone();
+                if let Some(Node::Expression { divisor, .. }) = measuring.node_mut(id) {
+                    *divisor = fieldform_scene::WrittenDivisor::Measured;
+                }
+                let v = measure_written(&doc, &measuring, id).expect("measures").expect("a written field");
+                let rate = |r: Option<(f64, f64)>| r.map_or("-".to_string(), |(middle, _)| format!("{middle:.2}"));
+                lines.push(format!(
+                    "{key}: typed {:.3} reads {}, measured {:.3} reads {}, overstates {:.1e} mm",
+                    typed.divisor,
+                    rate(typed.surface_rate),
+                    v.divisor,
+                    rate(v.surface_rate),
+                    v.overstatement
+                ));
+                if v.overstatement > 1e-9 {
+                    faults.push(format!("{key}: measured, a divisor of {:.3} overstates by {} mm", v.divisor, v.overstatement));
+                }
+            }
+            (key.to_string(), lines, faults)
+        })
+        .collect();
+    let mut faults = Vec::new();
+    for (_, lines, found) in rows {
+        lines.iter().for_each(|l| println!("{l}"));
+        faults.extend(found);
+    }
+    assert!(faults.is_empty(), "{}", faults.join("
+"));
+}

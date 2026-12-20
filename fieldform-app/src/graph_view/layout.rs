@@ -142,6 +142,7 @@ mod tests {
             references: refs.into_iter().map(id).collect(),
             slots: Vec::new(),
             eye: None,
+            locked: None,
             number: None,
             status: Default::default(),
             kind: crate::graph_view::model::Kind::Block,

@@ -1475,6 +1475,138 @@
         assert_eq!(again.source(), wanted);
     }
 
+    /// **A renderer built wanting a still has the still's pipelines without a still's asking.**
+    /// A document being opened is built so, and its finished picture then waits for no compile
+    /// of its own; an edit's renderer is built as it always was, and has none of them until a
+    /// still asks. The worker goes to whoever joins the compile workers, once.
+    #[test]
+    fn a_renderer_built_wanting_a_still_has_its_pipelines_made_beside_the_drafts() {
+        use fieldform_scene::{Graph, Node, ParamRef, Place};
+
+        let Some((gpus, _)) = devices_or_skip(1, "a still's pipelines made ahead of its asking") else {
+            return;
+        };
+        let gpu = &gpus[0];
+        let doc = fieldform_scene::Document::with_cage(fieldform_cage::Cage::cube_of(10.0));
+        let mut graph = Graph::empty();
+        graph.add(Node::Sphere { centre: Place::origin(), radius: ParamRef::Literal(7.0) });
+        let program = fieldform_gpu::generate(&doc, &graph).expect("a sphere generates");
+
+        let reach = nalgebra::Point3::new(10.0, 10.0, 10.0);
+        let mut camera = fieldform_gpu::Camera::framing((-reach, reach), 1.0);
+        camera.occlusion = Some(fieldform_gpu::Occlusion::for_scene(nalgebra::Vector3::new(0.3, 0.5, 0.8), 10.0));
+        let wants = fieldform_gpu::StillWants::of(&camera);
+        assert_eq!(wants, fieldform_gpu::StillWants { occlusion: true, catcher: false, reflections: false });
+
+        // As an edit's is built: nothing of the still's until a still asks. A shelf of its own
+        // each, since pipelines taken off a shelf bring their still's along.
+        let edited = fieldform_gpu::Renderer::with_shelf(
+            gpu.device.clone(),
+            gpu.queue.clone(),
+            &program,
+            &[],
+            &[],
+            &[],
+            &fieldform_gpu::PipelineShelf::default(),
+        )
+        .expect("the driver compiles a sphere");
+        assert!(!edited.still_pipelines_ready(&camera), "an edit's renderer has made nothing of a still's");
+
+        let kept = std::sync::Mutex::new(Vec::new());
+        let opened = fieldform_gpu::Renderer::with_shelf_wanting(
+            gpu.device.clone(),
+            gpu.queue.clone(),
+            &program,
+            &[],
+            &[],
+            &[],
+            &fieldform_gpu::PipelineShelf::default(),
+            wants,
+            &|worker| kept.lock().expect("the list of workers").push(worker),
+        )
+        .expect("the driver compiles a sphere");
+        let workers = std::mem::take(&mut *kept.lock().expect("the list of workers"));
+        assert_eq!(workers.len(), 1, "one worker, handed to whoever joins them");
+        for worker in workers {
+            worker.join().expect("the still's pipelines are made");
+        }
+        assert!(opened.still_pipelines_ready(&camera), "made without a still's asking");
+        assert!(opened.make_still_pipelines(&camera).is_none(), "and a still that asks finds nothing to make");
+    }
+
+    /// **A part the generator cuts is its units' to draw until its one program lands, and its
+    /// one program waits behind them.** Each unit is a program of its own, sent to the driver
+    /// first; the bodies are counted as they land and shown as their boxes until then; the
+    /// frame is drawn from the units once one has landed, with nothing else on screen; and the
+    /// one program, begun when the last unit's worker is done, takes the picture and lets the
+    /// units go. And a view whose first shader is with the driver is not stale: asked again
+    /// every frame, it rebuilt every frame for as long as the driver took.
+    #[test]
+    fn a_part_cut_into_units_is_theirs_to_draw_until_its_one_program_lands() {
+        use fieldform_scene::{BooleanOp, CoilSection, CoilSize, Document, Frame, Hand, Node, ParamRef};
+
+        let Some((gpus, _)) = devices_or_skip(1, "a part drawn from its units") else {
+            return;
+        };
+        let gpu = &gpus[0];
+        let lit = ParamRef::Literal;
+        let mut doc = Document::new();
+        let mut graph = Graph::empty();
+        // Three bodies, each a union of coils: dear enough by the generator's reckoning to be a
+        // unit each, and nothing the driver takes long over.
+        for body in 0..3 {
+            let coils = (0..10)
+                .map(|k| {
+                    graph
+                        .add(Node::Coil {
+                            frame: Frame::At {
+                                origin: [lit(60.0 * f64::from(body)), lit(12.0 * f64::from(k)), lit(0.0)],
+                                axis: [lit(0.0), lit(0.0), lit(1.0)],
+                            },
+                            diameter: lit(8.0),
+                            size: CoilSize::TurnsPitch { turns: lit(2.0), pitch: lit(3.0) },
+                            section: CoilSection::Square { wire: lit(1.0) },
+                            hand: Hand::Left,
+                        })
+                        .into()
+                })
+                .collect();
+            let id = graph.add(Node::Boolean { op: BooleanOp::Union, inputs: coils });
+            doc.created.insert(id, 1_700_000_000_000_000 + u64::from(body as u32) + 1);
+        }
+        assert_eq!(fieldform_gpu::units_of(&doc, &graph).len(), 3, "the part is cut a body a unit");
+
+        let mut view = TracedView::default();
+        view.rebuild(&gpu.device, &gpu.queue, &scene_of(&doc, &graph, &[]));
+        assert_eq!(view.error, None);
+        assert!(view.is_compiling().is_some(), "its one program is with the driver, or waiting to be");
+        let waiting = view.units_waiting().expect("and it is cut into units meanwhile");
+        assert_eq!((waiting.drawn, waiting.bodies, waiting.boxes.len()), (0, 3, 3), "none landed, a box a body");
+        assert!(!view.draws_from_units(), "nothing to draw from until one lands");
+        assert!(!view.is_stale(), "and nothing to rebuild while the driver has its first shader");
+
+        let began = Instant::now();
+        let waited = |what: &str| assert!(began.elapsed() < Duration::from_secs(300), "{what} within five minutes");
+        while view.units_waiting().is_some_and(|u| u.drawn < u.bodies) {
+            view.collect_units();
+            waited("every unit lands");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let landed = view.units_waiting().expect("the one program has not been taken in yet");
+        assert_eq!((landed.drawn, landed.boxes.len()), (3, 0), "every body drawn, no box left");
+        assert!(view.draws_from_units(), "the frame is the units'");
+        assert!(view.renderer.is_none(), "the one program is not what is drawn yet");
+
+        while !view.collect_compile() {
+            waited("the one program lands");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(view.error, None);
+        assert!(view.renderer.is_some(), "the one program draws the part from here");
+        assert!(view.units_waiting().is_none() && !view.draws_from_units(), "and its units are let go");
+        join_shader_workers();
+    }
+
     /// **A spine is read from the cubic through its joints only where its walk stopped short of
     /// the angle asked** (backlog item 165). Walked to the angle, a bend shows no joint and its
     /// legs cost a pattern of pipes a fifth less, so it is handed no marks; walked against a

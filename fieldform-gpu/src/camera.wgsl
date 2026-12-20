@@ -99,6 +99,16 @@ struct Camera {
     catcher_disc: vec4<f32>,
     catcher_look: vec4<f32>,
     catcher_lights: array<vec4<f32>, 10>,
+    // Which of a part's programs this one is, where the part is drawn by several, each a
+    // stretch of its bodies: x the number of this program's first body among the part's, which
+    // is added to the owner a pixel is written with; y how many bodies it draws, so the normal
+    // pass reads the pixels its own bodies own and no others; z one where another program has
+    // marched these pixels already this frame, so a pixel is written only where this ray stops
+    // nearer than what is there and a miss writes nothing; w the column its dispatch begins at,
+    // where it marches only the stretch of the frame its bodies can be seen in. Nought, every
+    // body, nought and nought for the one program of a whole part, which is then drawn exactly
+    // as it always was.
+    unit: vec4<u32>,
 }
 
 // **The owner a pixel is written with where its ray came to rest on a section's field plane**

@@ -284,6 +284,24 @@ impl Graph {
         Some(Graph { nodes, critical: Vec::new() })
     }
 
+    /// `roots` and everything they are built from, as a graph of its own, so they are its only
+    /// bodies: [`Self::subtree`] for several at once. A root that is not here is left out. Marks
+    /// are not carried, for the reason they are not there.
+    ///
+    /// What is read by two of the roots is in the graph once, and what is read by a root here
+    /// and by a body that is not is here whole: the graph is everything these bodies' fields are
+    /// made of and nothing they are not.
+    pub fn subtrees(&self, roots: &[NodeId]) -> Graph {
+        let mut ids = std::collections::HashSet::new();
+        for root in roots {
+            if self.nodes.contains_key(root) {
+                ids.extend(self.subtree_of(*root));
+            }
+        }
+        let nodes = ids.into_iter().filter_map(|id| self.nodes.get(&id).map(|node| (id, node.clone()))).collect();
+        Graph { nodes, critical: Vec::new() }
+    }
+
     /// `root` and everything it is built from, however far down: [`Self::subtree`] as ids.
     ///
     /// Through [`Node::inputs`], so what a block stands on, is aimed at or is driven by is part of

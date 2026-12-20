@@ -250,7 +250,10 @@ pub fn keys_of(node: &Node, n: &Names) -> Result<Written, String> {
             // several (backlog item 170) means the same with its breaks as spaces.
             keys.push(("text", text.source().lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")));
             keys.push(("size", triple(size, n)?));
-            keys.push(("divisor", value(divisor, n)?));
+            keys.push(("divisor", match divisor {
+                fieldform_scene::WrittenDivisor::Measured => fieldform_scene::WrittenDivisor::MEASURED.to_string(),
+                fieldform_scene::WrittenDivisor::Typed(r) => value(r, n)?,
+            }));
             keys.push(("claim", claim.word().to_string()));
             keys.push(("origin", origin));
             keys.push(("axis", axis));
@@ -1410,7 +1413,7 @@ mod tests {
                 text: fieldform_scene::Written::unparsed("x"),
                 frame: Frame::default(),
                 size: [one; 3],
-                divisor: one,
+                divisor: fieldform_scene::WrittenDivisor::Typed(one),
                 claim: fieldform_scene::WrittenClaim::LowerBound,
             },
             Node::Cuboid { .. } => Node::Cuboid { edge: Default::default(), centre: Place::origin(), size: [one; 3], turn: fieldform_scene::no_turn() },

@@ -5,6 +5,24 @@
 use crate::*;
 
 impl App {
+    /// What a still of the view as it stands will ask its renderer for: the three questions a
+    /// still's camera is made from (`traced::offscreen::still_frame`), asked before there is a
+    /// frame to ask them with. Read once, as a document is opened. A guess that is wrong costs
+    /// a compile begun for nothing, or one begun late as it always was, and no picture.
+    pub(crate) fn still_wants(&self) -> fieldform_gpu::StillWants {
+        let environment = self.view.environment;
+        let occlusion = self.view.idle_occlusion && self.view.quality.occlusion() && environment.wants_occlusion();
+        let catcher =
+            occlusion && self.view_lights().is_some_and(|rig| rig.plane.is_some() && !rig.points.is_empty());
+        let material =
+            self.doc.parts.get(&self.active_part).and_then(|p| p.material.clone()).unwrap_or_default();
+        let reflections = self.view.idle_reflections
+            && self.view.quality.reflections()
+            && environment.wants_reflections()
+            && fieldform_gpu::Reflections::for_material(&material, self.view.quality.still_frames()).is_some();
+        fieldform_gpu::StillWants { occlusion, catcher, reflections }
+    }
+
     /// Draws the composed field by evaluating it per pixel on the GPU.
     ///
     /// The expensive half — compiling the shader and baking the cage — happens only when
@@ -51,10 +69,36 @@ impl App {
         // The same for a shader the driver is still chewing on. Until it lands the viewport
         // keeps drawing the shape it had, which is why the wait is said out loud: what is on
         // screen is honest about the *old* document, and nothing else would explain that.
-        if self.traced.collect_compile() || self.traced.is_compiling().is_some() {
+        // The units first: a unit landing and the one program landing in one frame is the one
+        // program's picture.
+        let drawn_before = self.traced.units_waiting().map(|u| u.drawn);
+        let unit_landed = self.traced.collect_units();
+        // Said once at the first body and once at the last, for the log: it is the record of how
+        // long a part took to appear, and of how much sooner than its one shader.
+        if unit_landed
+            && let (Some(before), Some(u), Some(waited)) =
+                (drawn_before, self.traced.units_waiting(), self.traced.is_compiling())
+        {
+            let seconds = waited.as_secs_f32();
+            if u.drawn == u.bodies {
+                self.say(format!(
+                    "Every body is drawn, each from a shader of its own, {seconds:.1} s in; the part's one shader is still compiling."
+                ));
+            } else if before == 0 && !u.boxes.is_empty() {
+                self.say(format!(
+                    "The first of {} bodies is drawn {seconds:.1} s in; the rest follow as their shaders compile.",
+                    u.bodies
+                ));
+            }
+        }
+        if self.traced.collect_compile() || unit_landed || self.traced.is_compiling().is_some() {
             ui.ctx().request_repaint();
         }
-        if let Some(waited) = self.traced.compile_worth_saying() {
+        // Not while the part is drawn from its units, whose own lines say where it stands: what
+        // is drawn then is the shape itself, not the one before the change.
+        if let Some(waited) = self.traced.compile_worth_saying()
+            && self.traced.units_waiting().is_none_or(|u| u.drawn < u.bodies && u.boxes.is_empty())
+        {
             self.say(format!(
                 "The driver is still compiling this shape's shader ({:.0} s so far) — \
                  what is drawn is the shape before the change until it lands.",

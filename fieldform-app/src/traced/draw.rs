@@ -17,6 +17,11 @@ impl TracedView {
         render_state: &egui_wgpu::RenderState,
     ) {
         self.frame += 1;
+        // A part whose one program is still with the driver is drawn from its units, where it
+        // has them: see the `units` module.
+        if self.draws_from_units() {
+            return self.draw_units(ui, rect, view, render_state);
+        }
         let (Some(renderer), Some(program)) = (&self.renderer, &self.program) else {
             return;
         };

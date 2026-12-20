@@ -108,6 +108,9 @@ fn mesh_field_by(
     resolution: usize,
     crossings: Crossings,
 ) -> FieldMesh {
+    // A node that reads exactly nought is given the side it belongs to (item 189).
+    let sided = crate::sided_zeros::SidedZeros(field);
+    let field: &(dyn ScalarField + Sync) = &sided;
     let (lo, hi) = bounds;
     let extent = hi - lo;
     let longest = extent.x.max(extent.y).max(extent.z);

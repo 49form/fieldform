@@ -43,6 +43,7 @@
 use crate::patch::{Patch, DROPPED};
 use fieldform_cage::{Cage, CageError, FaceId, HalfEdgeId, QuadMesh, VertexId};
 use nalgebra::{Point3, Vector3};
+use rayon::prelude::*;
 use std::collections::HashMap;
 
 /// Default descent limit before snapping to the extraordinary vertex's exact limit position.
@@ -889,9 +890,35 @@ impl LimitSurface {
     /// domain. `levels` matches the vocabulary used elsewhere for cage subdivision depth, even
     /// though nothing here actually subdivides — the grid resolution it implies is what
     /// carries over.
+    ///
+    /// **Every sample is worked out before any is welded, a face a task.** The evaluation is
+    /// most of this function's time and no face's depends on another's, which is what
+    /// [`Self::prewarm`] is for. The welding that follows is the same walk it always was, face
+    /// by face in the mesh's own order, taking each sample from its face's table where it used
+    /// to ask for it: a shared edge's vertex is still the first face's reading of it, so the
+    /// tessellation is the one a single thread makes, to the bit
+    /// (`a_tessellation_is_the_same_on_one_thread_as_on_all`). What that costs is a shared
+    /// sample read once a face that touches it, a sixteenth more readings at level 5.
     pub fn tessellate(&mut self, levels: usize) -> Tessellation {
         self.prewarm();
         let n = 1usize << levels;
+        let faces: Vec<FaceId> = self.cage.face_ids().collect();
+        let sampled: Vec<Vec<(Point3<f64>, Vector3<f64>)>> = {
+            let surface: &LimitSurface = self;
+            faces
+                .par_iter()
+                .map(|&face| {
+                    let mut samples = Vec::with_capacity((n + 1) * (n + 1));
+                    for i in 0..=n {
+                        for j in 0..=n {
+                            let (u, v) = (i as f64 / n as f64, j as f64 / n as f64);
+                            samples.push(surface.evaluate_with_normal_ref(face, u, v).expect("prewarmed above"));
+                        }
+                    }
+                    samples
+                })
+                .collect()
+        };
 
         let mut positions = Vec::new();
         let mut normals = Vec::new();
@@ -921,28 +948,27 @@ impl LimitSurface {
         let mut crease_sums: HashMap<u32, Vector3<f64>> = HashMap::new();
         let mut crease_corner_normals: Vec<(u32, [Vector3<f64>; 3])> = Vec::new();
 
-        for face in self.cage.face_ids() {
+        for (&face, samples) in faces.iter().zip(&sampled) {
             let c = self.cage.face_vertices(face);
             let mut grid = vec![0u32; (n + 1) * (n + 1)];
 
             for i in 0..=n {
                 for j in 0..=n {
-                    let u = i as f64 / n as f64;
-                    let v = j as f64 / n as f64;
+                    // This face's own reading at this point of its grid: at a corner the
+                    // surface at `(0, 0)`, `(1, 0)`, `(1, 1)` or `(0, 1)`, as it was asked for.
+                    let sample = samples[i * (n + 1) + j];
 
                     let idx = match (i == 0, i == n, j == 0, j == n) {
-                        (true, _, true, _) => weld_corner(self, &mut positions, &mut normals, &mut corners_seen, face, c[0], 0.0, 0.0),
-                        (_, true, true, _) => weld_corner(self, &mut positions, &mut normals, &mut corners_seen, face, c[1], 1.0, 0.0),
-                        (_, true, _, true) => weld_corner(self, &mut positions, &mut normals, &mut corners_seen, face, c[2], 1.0, 1.0),
-                        (true, _, _, true) => weld_corner(self, &mut positions, &mut normals, &mut corners_seen, face, c[3], 0.0, 1.0),
-                        (_, _, true, _) => weld_edge(self, &mut positions, &mut normals, &mut edges_seen, face, c[0], c[1], i, n, u, v),
-                        (_, true, _, _) => weld_edge(self, &mut positions, &mut normals, &mut edges_seen, face, c[1], c[2], j, n, u, v),
-                        (_, _, _, true) => weld_edge(self, &mut positions, &mut normals, &mut edges_seen, face, c[3], c[2], i, n, u, v),
-                        (true, _, _, _) => weld_edge(self, &mut positions, &mut normals, &mut edges_seen, face, c[0], c[3], j, n, u, v),
+                        (true, _, true, _) => weld_corner(&mut positions, &mut normals, &mut corners_seen, c[0], sample),
+                        (_, true, true, _) => weld_corner(&mut positions, &mut normals, &mut corners_seen, c[1], sample),
+                        (_, true, _, true) => weld_corner(&mut positions, &mut normals, &mut corners_seen, c[2], sample),
+                        (true, _, _, true) => weld_corner(&mut positions, &mut normals, &mut corners_seen, c[3], sample),
+                        (_, _, true, _) => weld_edge(&mut positions, &mut normals, &mut edges_seen, c[0], c[1], i, n, sample),
+                        (_, true, _, _) => weld_edge(&mut positions, &mut normals, &mut edges_seen, c[1], c[2], j, n, sample),
+                        (_, _, _, true) => weld_edge(&mut positions, &mut normals, &mut edges_seen, c[3], c[2], i, n, sample),
+                        (true, _, _, _) => weld_edge(&mut positions, &mut normals, &mut edges_seen, c[0], c[3], j, n, sample),
                         _ => {
-                            let (p, nrm) = self
-                                .evaluate_with_normal_ref(face, u, v)
-                                .expect("prewarmed above");
+                            let (p, nrm) = sample;
                             let idx = positions.len() as u32;
                             positions.push(p);
                             normals.push(nrm);
@@ -975,9 +1001,7 @@ impl LimitSurface {
                         if !on_crease(i, j) {
                             continue;
                         }
-                        let (_, nrm) = self
-                            .evaluate_with_normal_ref(face, i as f64 / n as f64, j as f64 / n as f64)
-                            .expect("prewarmed above");
+                        let (_, nrm) = samples[i * (n + 1) + j];
                         own.insert(i * (n + 1) + j, nrm);
                         *crease_sums.entry(grid[i * (n + 1) + j]).or_insert_with(Vector3::zeros) += nrm;
                     }
@@ -1122,25 +1146,19 @@ pub struct Tessellation {
     pub crease_corner_normals: Vec<(u32, [Vector3<f64>; 3])>,
 }
 
-/// Resolves a face-grid corner to a global vertex index, evaluating and caching it once per
-/// original cage vertex regardless of how many faces touch it.
-#[allow(clippy::too_many_arguments)]
+/// Resolves a face-grid corner to a global vertex index: one for each original cage vertex
+/// however many faces touch it, placed by the reading of the first face to reach it, which is
+/// the `sample` that face hands in.
 fn weld_corner(
-    surface: &LimitSurface,
     positions: &mut Vec<Point3<f64>>,
     normals: &mut Vec<Vector3<f64>>,
     cache: &mut HashMap<usize, u32>,
-    face: FaceId,
     vertex: VertexId,
-    u: f64,
-    v: f64,
+    (p, n): (Point3<f64>, Vector3<f64>),
 ) -> u32 {
     if let Some(&idx) = cache.get(&vertex.index()) {
         return idx;
     }
-    let (p, n) = surface
-        .evaluate_with_normal_ref(face, u, v)
-        .expect("prewarmed above");
     let idx = positions.len() as u32;
     positions.push(p);
     normals.push(n);
@@ -1154,17 +1172,14 @@ fn weld_corner(
 /// resolve to the same vertex.
 #[allow(clippy::too_many_arguments)]
 fn weld_edge(
-    surface: &LimitSurface,
     positions: &mut Vec<Point3<f64>>,
     normals: &mut Vec<Vector3<f64>>,
     cache: &mut HashMap<(usize, usize, usize), u32>,
-    face: FaceId,
     start: VertexId,
     end: VertexId,
     k: usize,
     n: usize,
-    u: f64,
-    v: f64,
+    (p, nrm): (Point3<f64>, Vector3<f64>),
 ) -> u32 {
     let (lo, hi) = if start.index() < end.index() {
         (start.index(), end.index())
@@ -1176,9 +1191,6 @@ fn weld_edge(
     if let Some(&idx) = cache.get(&key) {
         return idx;
     }
-    let (p, nrm) = surface
-        .evaluate_with_normal_ref(face, u, v)
-        .expect("prewarmed above");
     let idx = positions.len() as u32;
     positions.push(p);
     normals.push(nrm);
@@ -1869,5 +1881,150 @@ mod tests {
              {varying} of {}",
             triangles.len()
         );
+    }
+
+    /// The welding as it stood before every sample was worked out ahead of it: each asked of the
+    /// surface as the walk reaches it, a shared one by the first face to reach it, and a crease's
+    /// own normals asked again for the sums. Positions, normals and triangles.
+    fn welded_as_it_is_reached(
+        surface: &mut LimitSurface,
+        levels: usize,
+    ) -> (Vec<Point3<f64>>, Vec<Vector3<f64>>, Vec<[u32; 3]>) {
+        surface.prewarm();
+        let surface: &LimitSurface = surface;
+        let n = 1usize << levels;
+        let (mut positions, mut normals, mut triangles) = (Vec::new(), Vec::new(), Vec::new());
+        let mut corners: HashMap<usize, u32> = HashMap::new();
+        let mut edges: HashMap<(usize, usize, usize), u32> = HashMap::new();
+        let mut crease_sums: HashMap<u32, Vector3<f64>> = HashMap::new();
+        for face in surface.cage.face_ids() {
+            let c = surface.cage.face_vertices(face);
+            let mut grid = vec![0u32; (n + 1) * (n + 1)];
+            for i in 0..=n {
+                for j in 0..=n {
+                    let (u, v) = (i as f64 / n as f64, j as f64 / n as f64);
+                    let mut asked = |u: f64, v: f64| {
+                        let (p, m) = surface.evaluate_with_normal_ref(face, u, v).expect("prewarmed");
+                        positions.push(p);
+                        normals.push(m);
+                        positions.len() as u32 - 1
+                    };
+                    let mut corner = |vertex: VertexId, u: f64, v: f64| match corners.get(&vertex.index()) {
+                        Some(&seen) => seen,
+                        None => {
+                            let made = asked(u, v);
+                            corners.insert(vertex.index(), made);
+                            made
+                        }
+                    };
+                    let idx = match (i == 0, i == n, j == 0, j == n) {
+                        (true, _, true, _) => corner(c[0], 0.0, 0.0),
+                        (_, true, true, _) => corner(c[1], 1.0, 0.0),
+                        (_, true, _, true) => corner(c[2], 1.0, 1.0),
+                        (true, _, _, true) => corner(c[3], 0.0, 1.0),
+                        (false, false, false, false) => asked(u, v),
+                        (_, _, bottom, _) => {
+                            let (start, end, k) = match (i == 0, i == n, bottom) {
+                                (_, _, true) => (c[0], c[1], i),
+                                (_, true, _) => (c[1], c[2], j),
+                                (true, _, _) => (c[0], c[3], j),
+                                _ => (c[3], c[2], i),
+                            };
+                            let (lo, hi) = (start.index().min(end.index()), start.index().max(end.index()));
+                            let key = (lo, hi, if start.index() == lo { k } else { n - k });
+                            match edges.get(&key) {
+                                Some(&seen) => seen,
+                                None => {
+                                    let made = asked(u, v);
+                                    edges.insert(key, made);
+                                    made
+                                }
+                            }
+                        }
+                    };
+                    grid[i * (n + 1) + j] = idx;
+                }
+            }
+            if surface.cage.has_creases() {
+                let mesh = &surface.cage;
+                for i in 0..=n {
+                    for j in 0..=n {
+                        let on_crease = match (i == 0, i == n, j == 0, j == n) {
+                            (true, _, true, _) => mesh.creases_at(c[0]) > 0,
+                            (_, true, true, _) => mesh.creases_at(c[1]) > 0,
+                            (_, true, _, true) => mesh.creases_at(c[2]) > 0,
+                            (true, _, _, true) => mesh.creases_at(c[3]) > 0,
+                            (_, _, true, _) => mesh.is_creased(c[0], c[1]),
+                            (_, true, _, _) => mesh.is_creased(c[1], c[2]),
+                            (_, _, _, true) => mesh.is_creased(c[3], c[2]),
+                            (true, _, _, _) => mesh.is_creased(c[0], c[3]),
+                            _ => false,
+                        };
+                        if on_crease {
+                            let (_, own) = surface
+                                .evaluate_with_normal_ref(face, i as f64 / n as f64, j as f64 / n as f64)
+                                .expect("prewarmed");
+                            *crease_sums.entry(grid[i * (n + 1) + j]).or_insert_with(Vector3::zeros) += own;
+                        }
+                    }
+                }
+            }
+            for i in 0..n {
+                for j in 0..n {
+                    let at = |i: usize, j: usize| grid[i * (n + 1) + j];
+                    triangles.push([at(i, j), at(i + 1, j), at(i + 1, j + 1)]);
+                    triangles.push([at(i, j), at(i + 1, j + 1), at(i, j + 1)]);
+                }
+            }
+        }
+        for (idx, sum) in crease_sums {
+            if let Some(m) = sum.try_normalize(1e-12) {
+                normals[idx as usize] = m;
+            }
+        }
+        (positions, normals, triangles)
+    }
+
+    /// **Working every sample out ahead of the weld moves nothing.** The tessellation is the one
+    /// the walk made when it asked for each sample as it reached it -- every vertex, every
+    /// normal and every triangle, to the bit -- on a cage whose every face is regular but those
+    /// at its corners, on one with irregular faces all over, and on one with every kind of
+    /// crease, where a sample's normal is its side's own and the welded one their bisector.
+    #[test]
+    fn a_tessellation_sampled_ahead_is_the_one_welded_as_it_is_reached() {
+        let cages = [
+            ("a cube", Cage::cube(), 3),
+            ("a cube divided once", subdivide(&Cage::cube_of(10.0)).unwrap(), 3),
+            ("every kind of crease", crate::crease_tests::every_kind_of_crease(), 2),
+        ];
+        for (name, cage, levels) in cages {
+            let (positions, normals, triangles) = welded_as_it_is_reached(&mut LimitSurface::new(&cage), levels);
+            let made = LimitSurface::new(&cage).tessellate(levels);
+            assert_eq!(made.triangles, triangles, "{name}: the triangles");
+            let bits = |v: &Vector3<f64>| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+            assert_eq!(made.positions.len(), positions.len(), "{name}: how many vertices");
+            for (k, (a, b)) in made.positions.iter().zip(&positions).enumerate() {
+                assert_eq!(bits(&a.coords), bits(&b.coords), "{name}: vertex {k}");
+            }
+            for (k, (a, b)) in made.normals.iter().zip(&normals).enumerate() {
+                assert_eq!(bits(a), bits(b), "{name}: normal {k}");
+            }
+        }
+    }
+
+    /// **And it is the same on one thread as on all of them**, everything it hands back.
+    #[test]
+    fn a_tessellation_is_the_same_on_one_thread_as_on_all() {
+        let cage = crate::crease_tests::every_kind_of_crease();
+        let alone = rayon::ThreadPoolBuilder::new().num_threads(1).build().expect("a pool of one");
+        let one = alone.install(|| LimitSurface::new(&cage).tessellate(3));
+        let all = LimitSurface::new(&cage).tessellate(3);
+        assert_eq!(one.positions, all.positions);
+        assert_eq!(one.normals, all.normals);
+        assert_eq!(one.triangles, all.triangles);
+        assert_eq!(one.triangle_faces, all.triangle_faces);
+        assert_eq!(one.triangle_uvs, all.triangle_uvs);
+        assert_eq!(one.triangle_gradients, all.triangle_gradients);
+        assert_eq!(one.crease_corner_normals, all.crease_corner_normals);
     }
 }

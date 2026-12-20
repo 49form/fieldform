@@ -857,21 +857,47 @@ fn decide(
 /// A vertex taken down the field's gradient onto the surface, and kept in its cell.
 ///
 /// Only for a cell at the floor whose solved vertex is off by more than the chord: anywhere else
-/// that cell would have been divided instead. Two Newton steps, as relaxation takes, and a crease
+/// that cell would have been divided instead. Newton steps kept in the cell, and a crease
 /// vertex is left where it is by construction, since one the solve put on the crease reads
 /// nought there and does not move.
-fn onto_surface(field: &(dyn ScalarField + Sync), mut v: Point3<f64>, cell: &Cell) -> Point3<f64> {
-    for _ in 0..2 {
+fn onto_surface(field: &(dyn ScalarField + Sync), v: Point3<f64>, cell: &Cell) -> Point3<f64> {
+    let into = |v: Point3<f64>| {
+        Point3::new(
+            v.x.clamp(cell.lo.x, cell.lo.x + cell.size),
+            v.y.clamp(cell.lo.y, cell.lo.y + cell.size),
+            v.z.clamp(cell.lo.z, cell.lo.z + cell.size),
+        )
+    };
+    // **Kept in the cell at every step, not once at the end.** Two free steps and a clamp after
+    // them left a drill point's apex vertex on the face of its cell 0.31 mm inside the material,
+    // a quarter of a floor cell, where the steps had gone out through that face: the triangles
+    // fanned round it faced into the part (backlog item 149). Clamped as it goes, a step that
+    // would leave slides along the face towards where the surface meets it, which the cell holds
+    // since its corners change sign. The best point any step reached is kept, so a step that
+    // reads worse never undoes one that read better.
+    let mut best = into(v);
+    let mut best_d = field.distance(best).abs();
+    let mut v = best;
+    for _ in 0..ONTO_SURFACE_STEPS {
         let d = field.distance(v);
+        if d.abs() < best_d {
+            (best, best_d) = (v, d.abs());
+        }
+        if d == 0.0 {
+            break;
+        }
         let n = crate::mesh::surface_normal(field, v, cell.size * 1e-3);
-        v -= n * d;
+        v = into(v - n * d);
     }
-    Point3::new(
-        v.x.clamp(cell.lo.x, cell.lo.x + cell.size),
-        v.y.clamp(cell.lo.y, cell.lo.y + cell.size),
-        v.z.clamp(cell.lo.z, cell.lo.z + cell.size),
-    )
+    if field.distance(v).abs() < best_d {
+        best = v;
+    }
+    best
 }
+
+/// How many clamped steps [`onto_surface`] may take: two reach the surface where it is inside
+/// the cell, as the free steps did, and the rest walk along a face where it is not.
+const ONTO_SURFACE_STEPS: usize = 8;
 
 /// Down to this depth a branch's eight children are built side by side, each on whichever core
 /// is free; below it they are built in turn.
@@ -1974,6 +2000,9 @@ pub(crate) fn mesh_field_adaptive_cancellable(
     tol: &MeshTolerance,
     cancel: &crate::Cancel,
 ) -> Option<FieldMesh> {
+    // A corner that reads exactly nought is given the side it belongs to (item 189).
+    let sided = crate::sided_zeros::SidedZeros(field);
+    let field: &(dyn ScalarField + Sync) = &sided;
     let held = cancel.used();
     let (tree, root) = build_cancellable(field, bounds, tol, cancel);
     let tree_bytes = cancel.used().saturating_sub(held);

@@ -58,7 +58,8 @@ const PROFILE_TOLERANCE_MM: f64 = 0.5;
 
 /// The still's one loop over the occlusion's samples and the shadow's steps, as `march.wgsl`
 /// writes it: what the variants that empty one half or both of it cut.
-const STILL_LOOP: &str = "for (var i = 0u; i < OCCLUSION_SAMPLES + SHADOW_STEPS; i = i + 1u) {";
+const STILL_LOOP: &str =
+    "for (var i = select(RATE_TURNS, 0u, measured); i < RATE_TURNS + OCCLUSION_SAMPLES + SHADOW_STEPS; i = i + 1u) {";
 
 /// The entry points a still's reflections are compiled from.
 const REFLECT_ENTRIES: [&str; 2] = ["reflect_march", "reflect_normals"];
@@ -805,11 +806,15 @@ fn main() {
                 // The still's one loop takes the occlusion's samples and then the shadow's steps:
                 // ended after the first, started past them, or never run. Its one reading of the
                 // scene is compiled either way; only `no_still_loop` leaves it unreachable.
-                "no_shadow" => cut(&mut program.source, STILL_LOOP, "for (var i = 0u; i < OCCLUSION_SAMPLES; i = i + 1u) {"),
+                "no_shadow" => cut(
+                    &mut program.source,
+                    STILL_LOOP,
+                    "for (var i = select(RATE_TURNS, 0u, measured); i < RATE_TURNS + OCCLUSION_SAMPLES; i = i + 1u) {",
+                ),
                 "no_occlusion" => cut(
                     &mut program.source,
                     STILL_LOOP,
-                    "for (var i = OCCLUSION_SAMPLES; i < OCCLUSION_SAMPLES + SHADOW_STEPS; i = i + 1u) {",
+                    "for (var i = RATE_TURNS + OCCLUSION_SAMPLES; i < RATE_TURNS + OCCLUSION_SAMPLES + SHADOW_STEPS; i = i + 1u) {",
                 ),
                 "no_still_loop" => cut(&mut program.source, STILL_LOOP, "for (var i = 0u; i < 0u; i = i + 1u) {"),
                 "" => {}

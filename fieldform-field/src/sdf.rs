@@ -11,6 +11,7 @@
 use crate::bvh::Bvh;
 use fieldform_cage::{Cage, CageError};
 use nalgebra::{Point3, Vector3};
+use rayon::prelude::*;
 use std::collections::HashMap;
 
 /// Result of a closest-point query.
@@ -218,22 +219,20 @@ impl MeshField {
         // Every edge used by exactly two triangles is what closed and manifold means here, and
         // one pass counts both failures at once: a count of one is a hole, and three or more is
         // a seam where sheets meet and "inside" stops being a single region.
-        let mut uses: HashMap<(u32, u32), usize> = HashMap::new();
-        for t in &triangles {
-            for k in 0..3 {
-                *uses.entry(edge_key(t[k], t[(k + 1) % 3])).or_insert(0) += 1;
-            }
-        }
-        // The lowest offending edge rather than whichever the hash happens to yield first, so
+        //
+        // Counted by sorting the edges, so every use of one lies in a run: a table from edge to
+        // count was three million entries filed one at a time for a million triangles, where
+        // the sort is shared out over every thread.
+        let mut uses: Vec<(u32, u32)> =
+            triangles.par_iter().flat_map_iter(|t| (0..3).map(move |k| edge_key(t[k], t[(k + 1) % 3]))).collect();
+        uses.par_sort_unstable();
+        // The lowest offending edge rather than whichever a table happens to yield first, so
         // the same bad file names the same edge every time it is opened. An error a user is
-        // going to quote back has to be reproducible.
-        if let Some((&edge, &count)) = uses
-            .iter()
-            .filter(|&(_, &c)| c != 2)
-            .min_by_key(|(e, _)| **e)
-        {
-            return Err(MeshError::NotClosed { edge, uses: count });
+        // going to quote back has to be reproducible. The runs are in order, so it is the first.
+        if let Some(run) = uses.chunk_by(|a, b| a == b).find(|run| run.len() != 2) {
+            return Err(MeshError::NotClosed { edge: run[0], uses: run.len() });
         }
+        drop(uses);
 
         // Placeholder normals: `from_triangles` computes the angle-weighted pseudonormals it
         // needs for the sign test anyway. They are the right answer for the *sign*, and they
@@ -315,8 +314,12 @@ impl MeshField {
         };
 
         let cos_crease = CREASE_ANGLE_DEG.to_radians().cos();
+        // A triangle's three are its own business: each reads the faces round its corners and
+        // writes nothing another reads, so they are worked out on every thread. Eighteen arc
+        // cosines a triangle, which on one thread was most of what an imported mesh's field
+        // took to build (`fieldform-field/examples/field_build_cost.rs`).
         self.triangles
-            .iter()
+            .par_iter()
             .enumerate()
             .map(|(i, t)| {
                 let own = self.face_normals[i];
@@ -346,7 +349,7 @@ impl MeshField {
         triangles: Vec<[u32; 3]>,
     ) -> Self {
         let face_normals: Vec<Vector3<f64>> = triangles
-            .iter()
+            .par_iter()
             .map(|t| {
                 let a = positions[t[0] as usize];
                 let b = positions[t[1] as usize];
@@ -363,29 +366,50 @@ impl MeshField {
             })
             .collect();
 
+        // **What each corner adds to its vertex, worked out on every thread; the adding, in the
+        // triangles' own order on one.** The weight is two directions made unit and an arc
+        // cosine a corner, three million of them for a million triangles, and no corner's
+        // depends on another's. The sums are another matter: a sum of floats is the order it
+        // was taken in, so they are taken in the order they always were and come to the same
+        // bits (`a_field_built_on_one_thread_is_the_field_built_on_all`).
+        let weighed: Vec<[Vector3<f64>; 3]> = triangles
+            .par_iter()
+            .zip(face_normals.par_iter())
+            .map(|(t, n)| {
+                std::array::from_fn(|k| {
+                    let cur = t[k];
+                    let prev = t[(k + 2) % 3];
+                    let next = t[(k + 1) % 3];
+
+                    // Weight each incident face normal by the angle it subtends at this
+                    // vertex — the specific weighting that makes the resulting pseudonormal
+                    // valid for inside/outside tests.
+                    let p = positions[cur as usize];
+                    let e0 = (positions[next as usize] - p).try_normalize(1e-12);
+                    let e1 = (positions[prev as usize] - p).try_normalize(1e-12);
+                    // A repeated vertex has no direction to subtend an angle between, so it
+                    // weighs nothing rather than poisoning the sum.
+                    let angle = match (e0, e1) {
+                        (Some(e0), Some(e1)) => e0.dot(&e1).clamp(-1.0, 1.0).acos(),
+                        _ => 0.0,
+                    };
+                    n * angle
+                })
+            })
+            .collect();
+
         let mut vertex_pseudonormals = vec![Vector3::zeros(); positions.len()];
-        let mut edge_pseudonormals: HashMap<(u32, u32), Vector3<f64>> = HashMap::new();
+        // Room for every edge of a closed mesh at once, three to two triangles, so the table is
+        // not grown and re-filed a dozen times on the way to a million and a half entries.
+        let mut edge_pseudonormals: HashMap<(u32, u32), Vector3<f64>> =
+            HashMap::with_capacity(triangles.len() * 3 / 2 + 1);
 
         for (i, t) in triangles.iter().enumerate() {
             let n = face_normals[i];
             for k in 0..3 {
                 let cur = t[k];
-                let prev = t[(k + 2) % 3];
                 let next = t[(k + 1) % 3];
-
-                // Weight each incident face normal by the angle it subtends at this
-                // vertex — the specific weighting that makes the resulting pseudonormal
-                // valid for inside/outside tests.
-                let p = positions[cur as usize];
-                let e0 = (positions[next as usize] - p).try_normalize(1e-12);
-                let e1 = (positions[prev as usize] - p).try_normalize(1e-12);
-                // A repeated vertex has no direction to subtend an angle between, so it
-                // weighs nothing rather than poisoning the sum.
-                let angle = match (e0, e1) {
-                    (Some(e0), Some(e1)) => e0.dot(&e1).clamp(-1.0, 1.0).acos(),
-                    _ => 0.0,
-                };
-                vertex_pseudonormals[cur as usize] += n * angle;
+                vertex_pseudonormals[cur as usize] += weighed[i][k];
 
                 // Edge pseudonormal: the sum of both adjacent faces' normals. Keyed
                 // undirected so both triangles sharing the edge accumulate into one entry.
@@ -642,22 +666,41 @@ impl MeshField {
         } else {
             self.corner_normals.iter().enumerate().map(|(t, c)| (t as u32, c)).collect()
         };
-        // Each triangle's side of each of its edges: the normals it gives the lesser end and the
+        // **Every side of every edge, sorted by edge, so an edge's two lie together.** Which of
+        // `corners` and which of its three, rather than the normals themselves: sixteen bytes a
+        // side to sort where the normals are forty-eight. This was a table from each edge to a
+        // list of its sides, a list allocated an edge, and for an import -- whose every triangle
+        // has corner normals -- that was a million and more small lists made one at a time: most
+        // of a second in a million triangles' field, on one thread
+        // (`fieldform-field/examples/field_build_cost.rs`). The test below reads an edge's two
+        // sides alike whichever comes first, so the order within a pair is no part of the answer.
+        let mut sides: Vec<((u32, u32), u32, u8)> = corners
+            .par_iter()
+            .enumerate()
+            .flat_map_iter(|(at, (t, _))| {
+                let tri = self.triangles[*t as usize];
+                (0..3u8).map(move |k| (edge_key(tri[k as usize], tri[(k as usize + 1) % 3]), at as u32, k))
+            })
+            .collect();
+        sides.par_sort_unstable();
+        // A triangle's side of one of its edges: the normals it gives the lesser end and the
         // greater.
-        let mut sides: HashMap<(u32, u32), Vec<(Vector3<f64>, Vector3<f64>)>> = HashMap::new();
-        for (t, corners) in corners {
+        let side = |&(_, at, k): &((u32, u32), u32, u8)| {
+            let (t, normals) = corners[at as usize];
             let tri = self.triangles[t as usize];
-            for k in 0..3 {
-                let (i, j) = (tri[k], tri[(k + 1) % 3]);
-                let (ni, nj) = (corners[k], corners[(k + 1) % 3]);
-                sides.entry(edge_key(i, j)).or_default().push(if i < j { (ni, nj) } else { (nj, ni) });
-            }
-        }
+            let k = k as usize;
+            let (i, j) = (tri[k], tri[(k + 1) % 3]);
+            let (ni, nj) = (normals[k], normals[(k + 1) % 3]);
+            if i < j { (ni, nj) } else { (nj, ni) }
+        };
         let differ = |a: Vector3<f64>, b: Vector3<f64>| a.dot(&b) < 1.0 - 1e-9;
         sides
-            .into_iter()
-            .filter_map(|(key, two)| match two.as_slice() {
-                [one, other] if differ(one.0, other.0) && differ(one.1, other.1) => Some(key),
+            .chunk_by(|a, b| a.0 == b.0)
+            .filter_map(|edge| match edge {
+                [one, other] => {
+                    let (one, other) = (side(one), side(other));
+                    (differ(one.0, other.0) && differ(one.1, other.1)).then_some(edge[0].0)
+                }
                 _ => None,
             })
             .collect()
@@ -763,6 +806,67 @@ mod tests {
 
     fn cube_field() -> CageField {
         CageField::from_cage(&Cage::cube(), 3).unwrap()
+    }
+
+    /// **Sharing the corners' weights out moves no sum.** Each vertex's pseudonormal is the one
+    /// the single loop made, which weighed a corner and added it in the same breath: the same
+    /// weights, added in the same order, to the bit.
+    #[test]
+    fn a_vertex_normal_summed_from_weights_worked_out_apart_is_the_one_loop_made() {
+        let field = CageField::from_cage(&Cage::cube_of(1000.0), 4).unwrap();
+        let mut expected = vec![Vector3::zeros(); field.positions.len()];
+        for (i, t) in field.triangles.iter().enumerate() {
+            let n = field.face_normals[i];
+            for k in 0..3 {
+                let (cur, prev, next) = (t[k], t[(k + 2) % 3], t[(k + 1) % 3]);
+                let p = field.positions[cur as usize];
+                let e0 = (field.positions[next as usize] - p).try_normalize(1e-12);
+                let e1 = (field.positions[prev as usize] - p).try_normalize(1e-12);
+                let angle = match (e0, e1) {
+                    (Some(e0), Some(e1)) => e0.dot(&e1).clamp(-1.0, 1.0).acos(),
+                    _ => 0.0,
+                };
+                expected[cur as usize] += n * angle;
+            }
+        }
+        for n in &mut expected {
+            let len = n.norm();
+            if len > 1e-12 {
+                *n /= len;
+            }
+        }
+        let bits = |v: &Vector3<f64>| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+        for (k, (made, loop_made)) in field.vertex_pseudonormals.iter().zip(&expected).enumerate() {
+            assert_eq!(bits(made), bits(loop_made), "vertex {k}");
+        }
+    }
+
+    /// **A field built on one thread is the field built on all of them**: its surface, its
+    /// normals for shading and for the sign, every edge's, and the search tree's order.
+    #[test]
+    fn a_field_built_on_one_thread_is_the_field_built_on_all() {
+        let cage = fieldform_subd::subdivide_n(&Cage::cube_of(1000.0), 2).unwrap();
+        let alone = rayon::ThreadPoolBuilder::new().num_threads(1).build().expect("a pool of one");
+        // Each let go before the next is made, so the second tessellates for itself and is not
+        // handed the first's.
+        let one = alone.install(|| CageField::from_cage(&cage, 4).unwrap());
+        let (positions, triangles, shading, sign, edges, order) = (
+            one.positions.clone(),
+            one.triangles.clone(),
+            one.shading_normals.clone(),
+            one.vertex_pseudonormals.clone(),
+            one.edge_pseudonormals.clone(),
+            one.bvh.order().to_vec(),
+        );
+        drop(one);
+        let all = CageField::from_cage(&cage, 4).unwrap();
+        assert!(all.triangles.len() > 8192, "large enough that the tree's halves are shared out");
+        assert_eq!(all.positions, positions);
+        assert_eq!(all.triangles, triangles);
+        assert_eq!(all.shading_normals, shading);
+        assert_eq!(all.vertex_pseudonormals, sign);
+        assert_eq!(all.edge_pseudonormals, edges);
+        assert_eq!(all.bvh.order(), &order[..]);
     }
 
     /// Asked together, a cage's distance and normal are the two it gives when asked apart: the
@@ -1291,6 +1395,81 @@ mod tests {
             }
         }
         out
+    }
+
+    /// The creases as they were found before the sides were sorted: a table from each edge to a
+    /// list of its sides, filled a triangle at a time.
+    fn creases_by_a_table_of_lists(field: &MeshField) -> std::collections::HashSet<(u32, u32)> {
+        let corners: Vec<(u32, &[Vector3<f64>; 3])> = if field.corner_normals.is_empty() {
+            field.crease_corners.iter().map(|(t, c)| (*t, c)).collect()
+        } else {
+            field.corner_normals.iter().enumerate().map(|(t, c)| (t as u32, c)).collect()
+        };
+        let mut sides: HashMap<(u32, u32), Vec<(Vector3<f64>, Vector3<f64>)>> = HashMap::new();
+        for (t, corners) in corners {
+            let tri = field.triangles[t as usize];
+            for k in 0..3 {
+                let (i, j) = (tri[k], tri[(k + 1) % 3]);
+                let (ni, nj) = (corners[k], corners[(k + 1) % 3]);
+                sides.entry(edge_key(i, j)).or_default().push(if i < j { (ni, nj) } else { (nj, ni) });
+            }
+        }
+        let differ = |a: Vector3<f64>, b: Vector3<f64>| a.dot(&b) < 1.0 - 1e-9;
+        sides
+            .into_iter()
+            .filter_map(|(key, two)| match two.as_slice() {
+                [one, other] if differ(one.0, other.0) && differ(one.1, other.1) => Some(key),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// **Sorting the sides finds the creases the table of lists found**: on an import with a
+    /// crease along every edge of a box, on one that is a curved surface with none, and on
+    /// cages creased round a face and where three creases meet.
+    #[test]
+    fn the_creases_found_by_sorting_are_the_ones_a_table_of_lists_found() {
+        let (positions, triangles) = box_mesh(5.0);
+        let boxed = MeshField::from_mesh(positions, triangles).expect("a closed box");
+        assert!(!boxed.crease_keys.is_empty(), "a box has creases");
+        let curved = fieldform_subd::LimitSurface::new(&Cage::cube_of(100.0)).tessellate(4);
+        let curved = MeshField::from_mesh(curved.positions, curved.triangles).expect("closed");
+        let cubed = MeshField::from_cage(&creased_cube(100.0), 4).expect("a creased cube bakes");
+        assert!(!cubed.crease_keys.is_empty(), "a creased cube has creases");
+        let (leg, _, _) = creased_table_leg();
+        let leg = MeshField::from_cage(&leg, 3).expect("the leg bakes");
+        for (name, field) in [("a box", &boxed), ("a curved import", &curved), ("a creased cube", &cubed), ("a leg", &leg)] {
+            assert_eq!(field.crease_keys, creases_by_a_table_of_lists(field), "{name}");
+        }
+    }
+
+    /// **And the edge an open or a seamed mesh is refused for is the one a count in a table
+    /// named**: the lowest that is not used twice, with how often it is used.
+    #[test]
+    fn a_mesh_refused_names_the_lowest_edge_not_used_twice_and_its_uses() {
+        let (positions, closed) = box_mesh(5.0);
+        let mut holed = closed.clone();
+        holed.pop();
+        let mut finned = closed.clone();
+        finned.push([0, 1, 2]);
+        finned.push([0, 2, 1]);
+        finned.push([2, 1, 0]);
+        for triangles in [holed, finned] {
+            let mut uses: HashMap<(u32, u32), usize> = HashMap::new();
+            for t in &triangles {
+                for k in 0..3 {
+                    *uses.entry(edge_key(t[k], t[(k + 1) % 3])).or_insert(0) += 1;
+                }
+            }
+            let (&edge, &count) =
+                uses.iter().filter(|&(_, &c)| c != 2).min_by_key(|(e, _)| **e).expect("an edge not used twice");
+            match MeshField::from_mesh(positions.clone(), triangles) {
+                Err(MeshError::NotClosed { edge: named, uses: counted }) => {
+                    assert_eq!((named, counted), (edge, count));
+                }
+                other => panic!("refused as not closed, not {:?}", other.err()),
+            }
+        }
     }
 
     /// An open mesh is refused rather than answered, because the sign it would produce is

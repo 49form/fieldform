@@ -993,7 +993,7 @@ fn build() -> Vec<Command> {
         op("create.expression", "expression", "Expression").menu(CREATE, 1).aliases(&["written field", "formula", "write"])
             .hint("A field written as arithmetic over x, y, z — `sqrt(x*x + y*y + z*z) - radius` is a \
                    sphere. Angles in degrees; no vectors, no conditionals; the block carries a region, \
-                   a divisor and a claim, and Verify measures the claim."),
+                   a divisor it measures unless one is typed, and a claim that Verify measures."),
         // Below the submenus, each being one thing rather than a family.
         op("create.cage", "cage", "Cage").menu(CREATE, 2)
             .aliases(&["subd", "control mesh"])

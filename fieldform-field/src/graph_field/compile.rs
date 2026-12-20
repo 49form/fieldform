@@ -1158,11 +1158,19 @@ pub(crate) enum Op {
     Boolean {
         op: BooleanOp,
         inputs: Vec<usize>,
+        /// Whether two of a union's operands may meet, so that a face they share could lie
+        /// buried inside it: then the union is a bound and not a distance (item 113, option 3).
+        /// Asked of the graph at compile time by [`crate::union_operands_meet`], the same call
+        /// the panel's walk makes, since the ops hold no box. `false` for every other boolean.
+        operands_meet: bool,
     },
     Blend {
         op: BooleanOp,
         a: usize,
         b: usize,
+        /// [`Op::Boolean`]'s, for the block this join is part of. Read only when the radius is
+        /// nought: a rounding join is a bound whatever its operands do.
+        operands_meet: bool,
         /// The reach, which may follow a ramp: a fillet larger at one end of a seam than the
         /// other is this number varying through space (the round chamfer spec §9.1).
         radius: Amount,
@@ -1293,6 +1301,9 @@ pub(crate) enum Op {
         exponent: f64,
         /// As [`Op::Blend`]'s: nought unless the part has critical marks.
         taper: f64,
+        /// Whether two of the copies kept may meet, so that a face they share could lie buried
+        /// in the fold: [`Op::Boolean`]'s `operands_meet`, for a union of copies.
+        copies_meet: bool,
     },
     /// Another op, reflected in the plane through `at` with unit normal `normal`, and joined
     /// to itself when `join`.
@@ -2010,8 +2021,20 @@ impl GraphField {
                     for (slot, side) in sides.iter_mut().zip(size) {
                         *slot = resolve(side).ok_or(CompileError::UnresolvedRadius)?;
                     }
-                    let k = resolve(divisor).ok_or(CompileError::UnresolvedRadius)?;
-                    let field = crate::WrittenField::new(expression, values, k, Vector3::new(sides[0], sides[1], sides[2]), *claim)
+                    let region = Vector3::new(sides[0], sides[1], sides[2]);
+                    // Typed, the number as it stands; measured, the steepest the text rises over
+                    // this region with these numbers -- the one measurement the shader's slot
+                    // and the shading's scale read too (`written_divisor`).
+                    let k = match divisor {
+                        fieldform_scene::WrittenDivisor::Typed(r) => resolve(r).ok_or(CompileError::UnresolvedRadius)?,
+                        fieldform_scene::WrittenDivisor::Measured => {
+                            if region.iter().any(|s| !(*s > 0.0) || !s.is_finite()) {
+                                return Err(CompileError::Written("the region needs a size over nought on every axis".into()));
+                            }
+                            crate::measured_divisor(&expression, &values, region)
+                        }
+                    };
+                    let field = crate::WrittenField::new(expression, values, k, region, *claim)
                         .map_err(CompileError::Written)?;
                     let leaf: std::sync::Arc<dyn ScalarField + Send + Sync> = std::sync::Arc::new(field);
                     if frame.is_default() {
@@ -2644,6 +2667,7 @@ impl GraphField {
                     Op::Boolean {
                         op: *op,
                         inputs: inputs.iter().map(|i| slot[i]).collect(),
+                        operands_meet: crate::union_operands_meet(document, graph, *id),
                     }
                 }
                 Node::Blend { op, inputs, fillet } => {
@@ -2697,10 +2721,12 @@ impl GraphField {
                     // that with the third, and on. Every step is the same join -- one radius,
                     // one divisor, one taper -- so a list of two compiles to exactly the one op
                     // it always did, and a longer one to what nesting it by hand gave.
+                    let operands_meet = crate::union_operands_meet(document, graph, *id);
                     let join = |a: usize, b: usize| Op::Blend {
                         op: *op,
                         a,
                         b,
+                        operands_meet,
                         radius,
                         exponent: fillet.exponent(),
                         taper: taper_ratio(document, graph, *id),
@@ -2975,6 +3001,7 @@ impl GraphField {
                         radius,
                         exponent: fillet.exponent(),
                         taper: taper_ratio(document, graph, *id),
+                        copies_meet: crate::union_operands_meet(document, graph, *id),
                     }
                 }
                 Node::Mirror { input, frame, join } => {
@@ -3061,6 +3088,7 @@ impl GraphField {
                     Op::Boolean {
                         op: BooleanOp::Difference,
                         inputs: vec![body, cavity],
+                        operands_meet: false,
                     }
                 }
                 // Lowered above, unless it is incomplete, and those were passed over at the top of
@@ -3243,7 +3271,12 @@ impl GraphField {
         let output = if let [only] = folded[..] {
             only
         } else {
-            ops.push(Op::Boolean { op: BooleanOp::Union, inputs: folded });
+            // Bodies that meet bury the face they share as a union of blocks does, and the
+            // part's field says so the same way (item 113, option 3).
+            let operands_meet = super::resolve::boxes_may_meet(
+                bodies.iter().map(|(id, _)| super::graph_extent(document, graph, *id)),
+            );
+            ops.push(Op::Boolean { op: BooleanOp::Union, inputs: folded, operands_meet });
             ops.len() - 1
         };
         // The critical surfaces, each as the field of its own subtree. Only when something is
@@ -3371,7 +3404,7 @@ impl GraphField {
             }
             // A loop, which is the whole point: the same `min` a nest of pairs would have
             // computed, without a stack frame per operand.
-            Op::Boolean { op, inputs } => {
+            Op::Boolean { op, inputs, .. } => {
                 let mut values = inputs.iter().map(|i| self.eval_in(*i, p, gap));
                 let first = values.next().unwrap_or(f64::INFINITY);
                 match op {
@@ -3391,6 +3424,7 @@ impl GraphField {
                 taper,
                 divisor,
                 second,
+                operands_meet: _,
             } => {
                 let da = self.eval_in(*a, p, gap);
                 let db = self.eval_in(*b, p, gap);
@@ -3468,7 +3502,7 @@ impl GraphField {
             // The instances whose cells could hold the nearest material, which for a body
             // that fits its own pitch is three of them however many there are. See
             // `Op::Pattern::reach` for why that is the whole answer and not a shortcut.
-            Op::Pattern { input, inverse, fold, reach, excluded, left_out, radius, exponent, taper } => {
+            Op::Pattern { input, inverse, fold, reach, excluded, left_out, radius, exponent, taper, .. } => {
                 let n = inverse.len() as isize;
                 let mut best = f64::INFINITY;
                 // **The n-ary smooth minimum, accumulated, not a pairwise fold.**
@@ -3599,7 +3633,7 @@ impl GraphField {
             // unless a subtracted one's complement is farther — whose gradient is the
             // negation of its own outward normal, since the composed value there is `-d`.
             // Ties go to the earlier operand, as a pair's went to its first.
-            Op::Boolean { op, inputs } => {
+            Op::Boolean { op, inputs, .. } => {
                 let (first, rest) = inputs.split_first()?;
                 let mut chosen = *first;
                 let mut best = self.eval_in(*first, p, gap);
@@ -3791,12 +3825,13 @@ impl GraphField {
     /// since neither `min`, `max`, negation nor a blend can recover a distance from a value
     /// that never was one.
     ///
-    /// Booleans over true distance fields stay [`Normalization::Distance`]. They do
-    /// underestimate near a crease — `min` inside a concave join, `max` outside a convex
-    /// one — but that is inherent to composing distance fields, is local and bounded, and long
-    /// predates this distinction. Treating it as equivalent to a lattice's global 40% shortfall
-    /// would refuse `blend(union(a, b), c)`, which is ordinary modelling that has always
-    /// worked.
+    /// Booleans over true distance fields stay [`Normalization::Distance`] **while a union's
+    /// operands stand apart**. They do underestimate near a crease — `min` inside a concave
+    /// join, `max` outside a convex one — and that is local, bounded and inherent to composing
+    /// distance fields. A union whose operands meet is different in kind: a face they share is
+    /// buried in the solid and reads nought where the solid is deep, so it is a bound (item 113,
+    /// option 3, `Op::Boolean::operands_meet`). Since blends against a bound are reported rather
+    /// than refused, `blend(union(a, b), c)` still builds; its panel says `≈ approximate`.
     fn normalization_at(&self, index: usize) -> Normalization {
         normalization_of(&self.ops, index)
     }
@@ -3908,7 +3943,7 @@ impl GraphField {
             return *already;
         }
         let op = match &self.ops[index] {
-            Op::Boolean { op, inputs } => {
+            Op::Boolean { op, inputs, operands_meet } => {
                 let ranges: Vec<(f64, f64)> =
                     inputs.iter().map(|i| self.interval_at(*i, lo, hi)).collect();
                 // **What cannot be the answer anywhere in this box.** A union takes the least, so
@@ -3938,7 +3973,7 @@ impl GraphField {
                     .iter()
                     .map(|n| self.copy_pruned(inputs[*n], lo, hi, out, moved))
                     .collect();
-                Op::Boolean { op: *op, inputs: kept }
+                Op::Boolean { op: *op, inputs: kept, operands_meet: *operands_meet }
             }
             other => {
                 let mut copy = other.clone();
@@ -3973,7 +4008,7 @@ impl GraphField {
                 let v = self.eval_in(index, centre, self.gap_at(centre));
                 (v - reach, v + reach)
             }
-            Op::Boolean { op, inputs } => {
+            Op::Boolean { op, inputs, .. } => {
                 let mut ranges = inputs.iter().map(|i| self.interval_at(*i, lo, hi));
                 let first = ranges.next().unwrap_or((f64::INFINITY, f64::INFINITY));
                 match op {
@@ -4002,6 +4037,7 @@ impl GraphField {
                 taper,
                 divisor,
                 second,
+                operands_meet: _,
             } => {
                 // **Bounded at the full radius, tapered or not.** The slack below grows with
                 // `k` and the upper end does not depend on it, so the interval at `k` encloses
@@ -4134,7 +4170,7 @@ impl GraphField {
             //
             // Each instance any point of the box looks at, that is ([`Fold::near_box`]): the
             // rest are further from every point of it than these are, and bound nothing.
-            Op::Pattern { input, inverse, fold, excluded, left_out, radius, reach, exponent, taper } => {
+            Op::Pattern { input, inverse, fold, excluded, left_out, radius, reach, exponent, taper, .. } => {
                 let (mut least_lo, mut least_hi) = (f64::INFINITY, f64::INFINITY);
                 let near = if every_copy() {
                     Near::All
@@ -4253,13 +4289,14 @@ impl GraphField {
     }
 
     /// The radius of the smallest round leaf whose surface may pass through the box, carried
-    /// through every op that moves a point rigidly or scales it, and given up on -- `None`, the
-    /// claim of a field that declares nothing -- by every op that bends space or moves the
-    /// surface off its leaf's: a twist, a pull, an offset, a lattice.
+    /// through every op that moves a point rigidly or scales it, through an offset by the most it
+    /// moves the surface, and through a twist or a pull where each stretches a length little;
+    /// given up on -- `None`, the claim of a field that declares nothing -- by a lattice, which
+    /// says its own `feature_size`, and by a ramp, whose value is a number and not a surface.
     ///
     /// Giving up is the safe answer. It asks the mesher for nothing more than it did before
     /// this existed, which is a hole it may miss, never a cell it divides for nothing.
-    fn detail_at(&self, index: usize, lo: Point3<f64>, hi: Point3<f64>) -> Option<f64> {
+    fn detail_at(&self, index: usize, lo: Point3<f64>, hi: Point3<f64>, cut: bool) -> Option<f64> {
         let least = |a: Option<f64>, b: Option<f64>| match (a, b) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -4282,12 +4319,25 @@ impl GraphField {
             (l, h)
         };
         match &self.ops[index] {
-            Op::Leaf(field) => field.detail_within(lo, hi),
+            // A leaf a difference cuts with also says how thin it is, which is the gap it leaves
+            // (`ScalarField::hollow_within`); a body never does.
+            Op::Leaf(field) => {
+                let own = field.detail_within(lo, hi);
+                if cut { least(own, field.hollow_within(lo, hi)) } else { own }
+            }
+            // A difference's first input is what is kept, so it keeps the walk's own sense, and
+            // every other is a cutter -- whose own cutters, a difference inside a tool, are
+            // material again.
+            Op::Boolean { op: BooleanOp::Difference, inputs, .. } => inputs
+                .iter()
+                .enumerate()
+                .map(|(k, i)| self.detail_at(*i, lo, hi, if k == 0 { cut } else { !cut }))
+                .fold(None, least),
             Op::Boolean { inputs, .. } => {
-                inputs.iter().map(|i| self.detail_at(*i, lo, hi)).fold(None, least)
+                inputs.iter().map(|i| self.detail_at(*i, lo, hi, cut)).fold(None, least)
             }
             Op::Blend { a, b, .. } | Op::Morph { a, b, .. } => {
-                least(self.detail_at(*a, lo, hi), self.detail_at(*b, lo, hi))
+                least(self.detail_at(*a, lo, hi, cut), self.detail_at(*b, lo, hi, cut))
             }
             // Of the copies any point of the box looks at, as the bound over it is: a copy whose
             // surface passes through the box is the nearest thing to the points it passes
@@ -4305,27 +4355,99 @@ impl GraphField {
                     }
                     let m = &inverse[i];
                     let (l, h) = bounds_of(&|p| m * p);
-                    finest = least(finest, self.detail_at(*input, l, h));
+                    finest = least(finest, self.detail_at(*input, l, h, cut));
                 });
                 finest
             }
             Op::Mirror { input, at, normal, join, .. } => {
                 let (l, h) = bounds_of(&|p| reflect(p, *at, *normal));
-                let reflected = self.detail_at(*input, l, h);
-                if *join { least(reflected, self.detail_at(*input, lo, hi)) } else { reflected }
+                let reflected = self.detail_at(*input, l, h, cut);
+                if *join { least(reflected, self.detail_at(*input, lo, hi, cut)) } else { reflected }
             }
             Op::Transform { input, rotation, translation, scale } => {
                 let (l, h) = bounds_of(&|p| to_local(p, rotation, translation, *scale));
-                self.detail_at(*input, l, h).map(|r| r * scale)
+                self.detail_at(*input, l, h, cut).map(|r| r * scale)
             }
             Op::Scale { input, factors, s_min } => {
-                self.detail_at(*input, squeeze(lo, factors), squeeze(hi, factors)).map(|r| r * s_min)
+                self.detail_at(*input, squeeze(lo, factors), squeeze(hi, factors), cut).map(|r| r * s_min)
             }
-            Op::Lattice { .. }
-            | Op::Offset { .. }
-            | Op::Ramp { .. }
-            | Op::Twist { .. }
-            | Op::Attract { .. } => None,
+            // **A fixed offset moves every surface of its input by the same amount** (backlog item
+            // 151), so the round thing that passes through the box is one of the input's whose
+            // surface passes within the amount of it, and its radius changes by the amount: a pin
+            // grows by an outward offset and a hole shrinks, and inward the other way round. Which
+            // it is the walk cannot tell, so it says the smaller, and only where that is no less
+            // than half the radius -- past it a hole may have closed or a pin gone, and dividing
+            // cells to a sliver of a radius for a feature that may have grown is a cost for nothing.
+            //
+            // A driven offset moves it by no more than the larger end of its ramp's range, since a
+            // ramp holds its output between its two ends whatever it reads.
+            Op::Offset { input, distance, .. } => {
+                let most = match distance {
+                    Amount::Fixed(d) => d.abs(),
+                    Amount::Driven(at) => match self.ops[*at] {
+                        Op::Ramp { out_min, out_span, .. } => out_min.abs().max((out_min + out_span).abs()),
+                        _ => return None,
+                    },
+                };
+                let g = Vector3::repeat(most);
+                self.detail_at(*input, lo - g, hi + g, cut).and_then(|r| (most <= 0.5 * r).then_some(r - most))
+            }
+            // **A twist is a rotation about its axis at each height**, so where it turns little
+            // across the box the input's round things pass through the box unwound through the
+            // angles its heights reach -- every corner turned by both ends of that range, and the
+            // arc between grown by its sagitta. Its radius is read short by the stretch the
+            // winding can put on a length. Given up where the box turns past half a radian or the
+            // stretch passes two, where neither bound is worth having.
+            Op::Twist { input, radians_per_mm, stretch, axis, at } => {
+                if *stretch > 2.0 {
+                    return None;
+                }
+                let corners: Vec<Point3<f64>> = (0..8)
+                    .map(|i| {
+                        Point3::new(
+                            if i & 1 == 0 { lo.x } else { hi.x },
+                            if i & 2 == 0 { lo.y } else { hi.y },
+                            if i & 4 == 0 { lo.z } else { hi.z },
+                        )
+                    })
+                    .collect();
+                let heights = corners.iter().map(|c| c[*axis] - at[*axis]);
+                let (z0, z1) = heights.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), z| (a.min(z), b.max(z)));
+                let (a0, a1) = (-radians_per_mm * z0, -radians_per_mm * z1);
+                let turn = (a1 - a0).abs();
+                if turn > 0.5 {
+                    return None;
+                }
+                let mut l = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+                let mut h = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+                let mut furthest: f64 = 0.0;
+                for c in &corners {
+                    let mut off = c - at;
+                    off[*axis] = 0.0;
+                    furthest = furthest.max(off.norm());
+                    for angle in [a0, a1] {
+                        let q = turn_about(*c, angle, *axis, *at);
+                        for k in 0..3 {
+                            l[k] = l[k].min(q[k]);
+                            h[k] = h[k].max(q[k]);
+                        }
+                    }
+                }
+                let g = Vector3::repeat(furthest * (1.0 - (0.5 * turn).cos()));
+                self.detail_at(*input, l - g, h + g, cut).map(|r| r / stretch)
+            }
+            // **A pull moves a point no further than its largest pull**, so the input's round
+            // things that can reach the box are those in the box grown by that much, and the
+            // stretch it divides by is what it can put on a length, as a twist's is. Given up
+            // where the warp may fold, which is no bound at all, and where the stretch passes two.
+            Op::Attract { input, strength, falloff, stretch, .. } => {
+                if crate::attract::folds(*strength) || *stretch > 2.0 {
+                    return None;
+                }
+                let g = Vector3::repeat(crate::attract::max_pull(*strength, *falloff));
+                self.detail_at(*input, lo - g, hi + g, cut).map(|r| r / stretch)
+            }
+            Op::Lattice { .. } | Op::Ramp { .. } => None,
         }
     }
 
@@ -4395,7 +4517,7 @@ impl ScalarField for GraphField {
     }
 
     fn detail_within(&self, lo: Point3<f64>, hi: Point3<f64>) -> Option<f64> {
-        self.detail_at(self.output, lo, hi)
+        self.detail_at(self.output, lo, hi, false)
     }
 
     /// The smallest any leaf declares. A boolean or a blend can only cut a leaf's features
@@ -4445,6 +4567,22 @@ fn unwind(p: Point3<f64>, radians_per_mm: f64, axis: usize, at: Point3<f64>) -> 
         _ => turned,
     };
     world + at.coords
+}
+
+/// `p` turned through `angle` about the world axis `axis` through `at`: [`unwind`] at a fixed
+/// angle rather than the one its own height gives, for bounding a box through a twist.
+fn turn_about(p: Point3<f64>, angle: f64, axis: usize, at: Point3<f64>) -> Point3<f64> {
+    let d = p - at.coords;
+    let (i, j) = match axis {
+        0 => (1, 2),
+        1 => (2, 0),
+        _ => (0, 1),
+    };
+    let (s, c) = angle.sin_cos();
+    let mut q = d;
+    q[i] = d[i] * c - d[j] * s;
+    q[j] = d[i] * s + d[j] * c;
+    q + at.coords
 }
 
 /// A point reflected in the plane through `at` with unit `normal`.

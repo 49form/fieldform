@@ -21,7 +21,14 @@
 //! triangles. Queries descend nearest-child-first and prune any node whose box is already
 //! farther than the best hit so far, which is what turns a linear scan into a logarithmic one.
 
+use std::collections::HashMap;
+
 use nalgebra::Point3;
+use rayon::prelude::*;
+
+/// A subtree over fewer triangles than this is built by the thread that has it. A task handed
+/// to another thread costs more than the few thousand comparisons it would share out.
+const SHARED_ABOVE: usize = 4096;
 
 /// Triangles per leaf. Small enough that a leaf scan is cheap, large enough that the tree
 /// does not become mostly pointer-chasing.
@@ -86,10 +93,18 @@ pub(crate) struct Bvh {
 
 impl Bvh {
     /// Builds a hierarchy over the given triangles.
+    ///
+    /// **On every thread, and the same tree as one thread builds.** The two halves of a split
+    /// share nothing, so they are built side by side; and how many nodes a subtree comes to
+    /// depends only on how many triangles it is over, so every node's place is known before any
+    /// is built and each half writes straight into its own stretch of the one list. A tree is
+    /// built for every cage and every imported mesh each time its field is, on the interface's
+    /// thread, and on one thread it was 218 ms of a million triangles
+    /// (`fieldform-field/examples/field_build_cost.rs`).
     pub(crate) fn build(positions: &[Point3<f64>], triangles: &[[u32; 3]]) -> Self {
         let mut order: Vec<u32> = (0..triangles.len() as u32).collect();
         let centroids: Vec<Point3<f64>> = triangles
-            .iter()
+            .par_iter()
             .map(|t| {
                 let a = positions[t[0] as usize].coords;
                 let b = positions[t[1] as usize].coords;
@@ -100,15 +115,11 @@ impl Bvh {
 
         let mut nodes = Vec::new();
         if !order.is_empty() {
-            build_node(
-                positions,
-                triangles,
-                &centroids,
-                &mut order,
-                0,
-                triangles.len(),
-                &mut nodes,
-            );
+            let mut sizes = HashMap::new();
+            let whole = subtree_nodes(order.len(), &mut sizes);
+            let unbuilt = Node { bounds: Aabb::empty(), first: 0, count: 0, right: 0 };
+            nodes = vec![unbuilt; whole];
+            build_node(positions, triangles, &centroids, &mut order, 0, &mut nodes, 0, &sizes);
         }
         Self { nodes, order }
     }
@@ -295,41 +306,58 @@ impl Bvh {
     }
 }
 
-/// Builds one node over `order[start..end]`, appending it and its children to `nodes`.
-/// Returns the new node's index.
+/// How many nodes the tree over `count` triangles has: itself, and its two halves' where it is
+/// split. Every size a tree of `count` comes to is left in `sizes`, a couple a level, which is
+/// what [`build_node`] reads to know where each half's nodes go before it builds them.
+fn subtree_nodes(count: usize, sizes: &mut HashMap<usize, usize>) -> usize {
+    if count <= LEAF_SIZE {
+        return 1;
+    }
+    if let Some(&known) = sizes.get(&count) {
+        return known;
+    }
+    let nodes = 1 + subtree_nodes(count / 2, sizes) + subtree_nodes(count - count / 2, sizes);
+    sizes.insert(count, nodes);
+    nodes
+}
+
+/// Builds the subtree over `order`, which is the whole order's `start..start + order.len()`,
+/// into `nodes`, which is exactly as long as the subtree is and begins at `index` of the whole
+/// list: the node itself first, then its left half's, then its right's.
+#[allow(clippy::too_many_arguments)]
 fn build_node(
     positions: &[Point3<f64>],
     triangles: &[[u32; 3]],
     centroids: &[Point3<f64>],
     order: &mut [u32],
     start: usize,
-    end: usize,
-    nodes: &mut Vec<Node>,
-) -> u32 {
+    nodes: &mut [Node],
+    index: u32,
+    sizes: &HashMap<usize, usize>,
+) {
     let mut bounds = Aabb::empty();
-    for &tri in &order[start..end] {
+    for &tri in order.iter() {
         for &v in &triangles[tri as usize] {
             bounds.add(positions[v as usize]);
         }
     }
 
-    let index = nodes.len() as u32;
-    let count = end - start;
+    let count = order.len();
 
     if count <= LEAF_SIZE {
-        nodes.push(Node {
+        nodes[0] = Node {
             bounds,
             first: start as u32,
             count: count as u32,
             right: 0,
-        });
-        return index;
+        };
+        return;
     }
 
     // Split along whichever axis the centroids spread over most: splitting a flat direction
     // leaves both children with nearly the parent's box and prunes nothing.
     let mut centroid_bounds = Aabb::empty();
-    for &tri in &order[start..end] {
+    for &tri in order.iter() {
         centroid_bounds.add(centroids[tri as usize]);
     }
     let extent = centroid_bounds.hi - centroid_bounds.lo;
@@ -341,30 +369,122 @@ fn build_node(
         2
     };
 
-    let mid = start + count / 2;
-    order[start..end].select_nth_unstable_by(count / 2, |a, b| {
+    let half = count / 2;
+    order.select_nth_unstable_by(half, |a, b| {
         let ca = centroids[*a as usize][axis];
         let cb = centroids[*b as usize][axis];
         ca.partial_cmp(&cb).unwrap_or(std::cmp::Ordering::Equal)
     });
 
-    // Reserve this node's slot before building children, so the index is stable.
-    nodes.push(Node {
-        bounds,
-        first: 0,
-        count: 0,
-        right: 0,
-    });
-    let left = build_node(positions, triangles, centroids, order, start, mid, nodes);
-    let right = build_node(positions, triangles, centroids, order, mid, end, nodes);
-    nodes[index as usize].first = left;
-    nodes[index as usize].right = right;
-    index
+    // The left half's nodes follow this one, and the right half's follow those.
+    let left_nodes = if half <= LEAF_SIZE { 1 } else { sizes[&half] };
+    let (left, right) = (index + 1, index + 1 + left_nodes as u32);
+    let (this, below) = nodes.split_at_mut(1);
+    this[0] = Node { bounds, first: left, count: 0, right };
+    let (left_nodes, right_nodes) = below.split_at_mut(left_nodes);
+    let (left_order, right_order) = order.split_at_mut(half);
+    if count >= SHARED_ABOVE {
+        rayon::join(
+            || build_node(positions, triangles, centroids, left_order, start, left_nodes, left, sizes),
+            || build_node(positions, triangles, centroids, right_order, start + half, right_nodes, right, sizes),
+        );
+    } else {
+        build_node(positions, triangles, centroids, left_order, start, left_nodes, left, sizes);
+        build_node(positions, triangles, centroids, right_order, start + half, right_nodes, right, sizes);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The build as it was before it was shared out: one thread, each node appended as it is
+    /// reached. Kept as what [`Bvh::build`] is held to.
+    fn appended(
+        positions: &[Point3<f64>],
+        triangles: &[[u32; 3]],
+        centroids: &[Point3<f64>],
+        order: &mut [u32],
+        start: usize,
+        end: usize,
+        nodes: &mut Vec<Node>,
+    ) -> u32 {
+        let mut bounds = Aabb::empty();
+        for &tri in &order[start..end] {
+            for &v in &triangles[tri as usize] {
+                bounds.add(positions[v as usize]);
+            }
+        }
+        let index = nodes.len() as u32;
+        let count = end - start;
+        if count <= LEAF_SIZE {
+            nodes.push(Node { bounds, first: start as u32, count: count as u32, right: 0 });
+            return index;
+        }
+        let mut centroid_bounds = Aabb::empty();
+        for &tri in &order[start..end] {
+            centroid_bounds.add(centroids[tri as usize]);
+        }
+        let extent = centroid_bounds.hi - centroid_bounds.lo;
+        let axis = if extent.x >= extent.y && extent.x >= extent.z {
+            0
+        } else if extent.y >= extent.z {
+            1
+        } else {
+            2
+        };
+        let mid = start + count / 2;
+        order[start..end].select_nth_unstable_by(count / 2, |a, b| {
+            let ca = centroids[*a as usize][axis];
+            let cb = centroids[*b as usize][axis];
+            ca.partial_cmp(&cb).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        nodes.push(Node { bounds, first: 0, count: 0, right: 0 });
+        let left = appended(positions, triangles, centroids, order, start, mid, nodes);
+        let right = appended(positions, triangles, centroids, order, mid, end, nodes);
+        nodes[index as usize].first = left;
+        nodes[index as usize].right = right;
+        index
+    }
+
+    /// **Sharing the build out moves nothing.** Every node in the same place with the same box
+    /// and the same children, and the triangles in the same order, as the build on one thread
+    /// that appends each node as it reaches it -- at sizes either side of where the halves
+    /// start to be shared, and at ones that split unevenly all the way down.
+    #[test]
+    fn the_tree_built_on_every_thread_is_the_tree_one_thread_appends() {
+        for n in [1, 2, 3, 7, 12, 33, 46, 80, 131] {
+            let (mut positions, triangles) = grid(n);
+            // Off the plane and off the lattice, so no axis is flat and few centroids tie.
+            for (k, p) in positions.iter_mut().enumerate() {
+                let k = k as f64;
+                *p += nalgebra::Vector3::new((k * 0.731).sin() * 0.3, (k * 1.37).cos() * 0.3, (k * 0.211).sin() * 4.0);
+            }
+            let built = Bvh::build(&positions, &triangles);
+
+            let centroids: Vec<Point3<f64>> = triangles
+                .iter()
+                .map(|t| {
+                    let [a, b, c] = t.map(|v| positions[v as usize].coords);
+                    Point3::from((a + b + c) / 3.0)
+                })
+                .collect();
+            let mut order: Vec<u32> = (0..triangles.len() as u32).collect();
+            let mut nodes = Vec::new();
+            appended(&positions, &triangles, &centroids, &mut order, 0, triangles.len(), &mut nodes);
+
+            assert_eq!(built.order, order, "{} triangles: the order", triangles.len());
+            assert_eq!(built.nodes.len(), nodes.len(), "{} triangles: how many nodes", triangles.len());
+            for (k, (a, b)) in built.nodes.iter().zip(&nodes).enumerate() {
+                assert_eq!(
+                    (a.first, a.count, a.right, a.bounds.lo, a.bounds.hi),
+                    (b.first, b.count, b.right, b.bounds.lo, b.bounds.hi),
+                    "{} triangles: node {k}",
+                    triangles.len(),
+                );
+            }
+        }
+    }
 
     /// A grid of triangles in the z = 0 plane, so the nearest one to any point is knowable.
     fn grid(n: usize) -> (Vec<Point3<f64>>, Vec<[u32; 3]>) {

@@ -1053,6 +1053,98 @@ fn mirror_bound_across_plane(
     Some((least, most))
 }
 
+/// Whether a union's operands may meet, so that a face they share could lie buried inside it.
+///
+/// **A hard union is an exact distance only where its operands stand apart** (item 113, the
+/// owner's ruling of 2026-12-06 for its option 3). Outside every operand `min` is the distance to
+/// the nearest, which is the union's; inside one that stands clear of the rest, the others read
+/// above nought and `min` is that one's depth, which is the union's too. Where two meet, a face
+/// they share is a sheet of nought inside the solid -- nought where the solid is deep -- and a
+/// blend reads magnitudes, so it rounds into that face.
+///
+/// Asked of a boolean union, a blend union of radius nought and a hard pattern's copies, the ways
+/// solids are joined by hand; a joined mirror asks [`mirror_reaches_its_plane`], which reads the
+/// plane rather than two boxes. `false` for anything else: a join that rounds fills the face it
+/// would have buried (and is a bound for its own reason), and an intersection's or a
+/// difference's `max` reads the nearer of two boundaries, which buries nothing.
+///
+/// **Decided from boxes, so it errs the safe way**, as the mirror's question does. Boxes that
+/// meet do not prove the solids meet, and then this costs an `≈ approximate` mark a fillet did
+/// not need; most unions overlap on purpose, so most are marked. The error that would matter --
+/// an exact claim over solids that do meet -- needs two boxes apart round solids that touch,
+/// and a box that encloses its solid cannot produce it.
+pub fn union_operands_meet(document: &Document, graph: &Graph, id: NodeId) -> bool {
+    use fieldform_scene::{BooleanOp, Node};
+    // Hard as the compiler reads it: a radius that resolves to nought or less. One that does not
+    // resolve, or follows a ramp, rounds somewhere.
+    let hard = |fillet: &fieldform_scene::Fillet| {
+        fillet.radius.driver().is_none() && document.resolve(&fillet.radius).is_some_and(|k| k <= 0.0)
+    };
+    match graph.node(id) {
+        Some(Node::Boolean { op: BooleanOp::Union, inputs }) => {
+            boxes_may_meet(inputs.iter().map(|slot| operand_extent(document, graph, slot)))
+        }
+        Some(Node::Blend { op: BooleanOp::Union, inputs, fillet }) if hard(fillet) => {
+            boxes_may_meet(inputs.iter().map(|slot| operand_extent(document, graph, slot)))
+        }
+        Some(Node::Pattern { input, fillet, .. }) if hard(fillet) => {
+            // A layout that will not resolve is refused at compile time, and proves no gap.
+            let Ok(layout) = crate::PatternLayout::of(document, graph, id) else {
+                return true;
+            };
+            let body = operand_extent(document, graph, input);
+            // The copies the block keeps, as the field folds them: a copy left out meets nothing.
+            boxes_may_meet((0..layout.total).filter(|i| !layout.excluded[*i as usize]).map(|i| {
+                let place = layout.placement(i);
+                body.placed(|p| place * p)
+            }))
+        }
+        _ => false,
+    }
+}
+
+/// Whether any two of these solids could meet, judged by boxes that enclose them.
+///
+/// **Touching counts.** Two boxes that share only a face meet, because two solids that share a
+/// face is the case this is asked for. An unbounded solid meets anything else that is there; an
+/// empty one meets nothing; a box that is not a number proves nothing apart. Sorted along x and
+/// swept, so a long list costs its length and its overlaps rather than every pair.
+pub(crate) fn boxes_may_meet(extents: impl IntoIterator<Item = crate::Extent>) -> bool {
+    let mut boxes: Vec<(Point3<f64>, Point3<f64>)> = Vec::new();
+    let mut unbounded = 0usize;
+    for extent in extents {
+        match extent {
+            crate::Extent::Empty => {}
+            crate::Extent::Unbounded => unbounded += 1,
+            crate::Extent::Bounded { lo, hi } => {
+                if lo.coords.iter().chain(hi.coords.iter()).all(|c| c.is_finite()) {
+                    boxes.push((lo, hi));
+                } else {
+                    unbounded += 1;
+                }
+            }
+        }
+    }
+    if unbounded > 0 {
+        return unbounded + boxes.len() > 1;
+    }
+    boxes.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    for (i, (lo, hi)) in boxes.iter().enumerate() {
+        for (other_lo, other_hi) in &boxes[i + 1..] {
+            // Every box after this one starts at or past it along x, so the first to start past
+            // its far side ends the search.
+            if other_lo.x > hi.x {
+                break;
+            }
+            if other_lo.y <= hi.y && lo.y <= other_hi.y && other_lo.z <= hi.z && lo.z <= other_hi.z
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Where `curve` is a fraction `at` of the way along **by arc length**, and the frame there:
 /// `+Z` the way the curve runs, and `+X` carried from the start by the rotation-minimising frame
 /// (backlog item 85, the plane placement spec §2–§3).

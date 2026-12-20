@@ -197,7 +197,7 @@ fn every_kind_with_every_edge() -> Vec<Case> {
             text: fieldform_scene::Written::unparsed("x"),
             frame: Frame::From { node: o },
             size: [driven(s), lit(20.0), lit(20.0)],
-            divisor: driven(k),
+            divisor: fieldform_scene::WrittenDivisor::Typed(driven(k)),
             claim: fieldform_scene::WrittenClaim::LowerBound,
         },
         vec![s, k, o],

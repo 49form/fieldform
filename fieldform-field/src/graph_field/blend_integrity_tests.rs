@@ -313,16 +313,21 @@
             assert!(deviation > 0.2, "{continuity:?}: the blend reads like a distance on the corner's diagonal ({deviation})");
             assert!(deviation < 0.5, "{continuity:?}: further off unit than two square gradients averaged ({deviation})");
         }
-        let mut graph = Graph::empty();
-        let a = slab(&mut graph, -40.0, 10.0);
-        let b = slab(&mut graph, -10.0, 40.0);
-        graph.add(Node::Blend {
-            op: BooleanOp::Union,
-            inputs: vec![a.into(), b.into()],
-            fillet: Fillet { radius: lit(0.0), continuity: Continuity::G1, second: None },
-        });
-        let hard = GraphField::compile_graph(&Document::new(), &graph, 1e-3).expect("compiles");
-        assert_eq!(hard.normalization(), Normalization::Distance, "a radius of nought is a hard boolean of two distances");
+        // A radius of nought is a hard boolean, and claims what one does: a distance over two
+        // distances that stand apart, and a bound over two that meet, whose shared face it buries
+        // (item 113, option 3).
+        for (far, expected) in [(-10.0, Normalization::LowerBound), (5.0, Normalization::Distance)] {
+            let mut graph = Graph::empty();
+            let a = slab(&mut graph, -40.0, 0.0);
+            let b = slab(&mut graph, far, 40.0);
+            graph.add(Node::Blend {
+                op: BooleanOp::Union,
+                inputs: vec![a.into(), b.into()],
+                fillet: Fillet { radius: lit(0.0), continuity: Continuity::G1, second: None },
+            });
+            let hard = GraphField::compile_graph(&Document::new(), &graph, 1e-3).expect("compiles");
+            assert_eq!(hard.normalization(), expected, "a hard boolean of slabs from {far}");
+        }
     }
 
     /// **Option B as the spec words it would have been wrong here**, which is why it was not

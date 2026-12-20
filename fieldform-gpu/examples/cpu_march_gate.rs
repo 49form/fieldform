@@ -129,6 +129,46 @@ fn spread(count: usize, pitch: f64, radius: f64) -> Graph {
     graph
 }
 
+/// Lone bodies apart: a sphere each, which the part's fold walks as one run where it gives
+/// every other scene here a function a body. So this is the scene that holds the run's walk to
+/// the fold's own two duties: asking the tile's mask of each member, and naming the owner.
+///
+/// **After a joined pair, made first**, so the run starts at the mask's second bit and not its
+/// first; and seventy of them, so it crosses from the mask's first word into its third. The
+/// walk reads the mask a word at a time and trims the first word and the last to the run's own
+/// bits (`body_run_kept` in the generator), and a run of fewer than thirty-two from bit nought
+/// exercises neither trim. Stamped as the application stamps a block, since the fold's order
+/// is the order of making and an unstamped pair would fall wherever its id did.
+fn lone_after_a_pair(count: usize, pitch: f64, radius: f64) -> (Document, Graph) {
+    let mut document = Document::new();
+    let mut graph = Graph::empty();
+    let mut made = 0u64;
+    let mut stamp = |document: &mut Document, id: NodeId| {
+        made += 1;
+        document.created.insert(id, 1_700_000_000_000_000 + made);
+    };
+    let pair: Vec<_> = (0..2)
+        .map(|j| {
+            graph.add(Node::Sphere {
+                centre: Place::At([lit(-pitch + j as f64 * radius), lit(0.0), lit(0.0)]),
+                radius: lit(radius),
+            })
+        })
+        .collect();
+    let joined = graph.add(Node::Boolean { op: BooleanOp::Union, inputs: pair.into_iter().map(Into::into).collect() });
+    stamp(&mut document, joined);
+    let side = (count as f64).cbrt().ceil() as usize;
+    for k in 0..count {
+        let (x, y, z) = (k % side, (k / side) % side, k / (side * side));
+        let id = graph.add(Node::Sphere {
+            centre: Place::At([lit(x as f64 * pitch), lit(y as f64 * pitch), lit(z as f64 * pitch)]),
+            radius: lit(radius * (1.0 + 0.005 * k as f64)),
+        });
+        stamp(&mut document, id);
+    }
+    (document, graph)
+}
+
 /// Thin shells apart: the geometry the fault was found in.
 fn shells(count: usize, pitch: f64, radius: f64, wall: f64) -> Graph {
     let mut graph = Graph::empty();
@@ -471,6 +511,10 @@ fn main() {
 
     let mut scenes: Vec<(String, Document, Graph)> = vec![
         ("10 spread spheres".to_string(), Document::new(), spread(10, 40.0, 10.0)),
+        {
+            let (document, graph) = lone_after_a_pair(70, 40.0, 10.0);
+            ("a joined pair, then 70 lone spheres in one run".to_string(), document, graph)
+        },
         ("20 thin shells, 1 mm".to_string(), Document::new(), shells(20, 40.0, 10.0, 1.0)),
         ("8 shells, 2 mm on 100 mm, 300 apart".to_string(), Document::new(), shells(8, 300.0, 50.0, 2.0)),
         ("8 lattice cubes".to_string(), Document::new(), lattice_assembly(8)),

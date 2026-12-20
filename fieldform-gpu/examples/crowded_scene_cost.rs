@@ -7,11 +7,20 @@
 //! plain ones; and one pattern of the same count, which is one body and the control. Every
 //! column is taken the way the application takes it:
 //!
+//! **And three arrangements of bodies that are not plain primitives**, asked for by name
+//! (`FIELDFORM_CROWDED_ARRANGEMENTS=pipes,extrudes,meshes`) and left out of the default table,
+//! whose rows are a series with the baseline's: a bent pipe a body, a rectangle extruded a
+//! body, and an imported mesh a body, which is what an assembly read from a file is. Each has a
+//! curve or a bake of its own, handed to the renderer as the application hands it.
+//!
 //! - **generate**, the WGSL the part's graph becomes, and how many characters it is;
 //! - **compile**, the driver's, with the source salted so its cache keyed on the compiled bytes
 //!   cannot answer, then the same source again, which is what reopening a document costs; and
 //!   the still's own `occlude` entry, which the application compiles when a still first asks;
-//! - **draft**, a frame at 720 and at the ladder's floor of 240, no occlusion, the least of five;
+//! - **draft**, a frame at 720 and at the ladder's floor of 240, no occlusion, the least of five,
+//!   after a third of a second of marching to bring the card's clocks up (since 2026-12-06:
+//!   tables before then read the floor's frames off a card the compile had left idle, and some
+//!   of their 240 figures are dearer than the 720 beside them for that reason alone);
 //! - **still**, the first frame of a 1920 by 1080 still with occlusion and its shadow, drawn in
 //!   bands of rows as the application draws one, each band sized from the draft's cost so no
 //!   submission nears the two seconds after which Windows resets the driver;
@@ -55,12 +64,20 @@ use fieldform_gpu::{
     Studio,
 };
 use fieldform_scene::{
-    BooleanOp, CellMap, Continuity, Document, Fillet, Frame, Graph, LatticeCell, LatticePhase,
-    Material, Node, NodeId, ParamRef, PatternKind, PatternOptions, PatternSecond, Place,
+    BooleanOp, CellMap, Continuity, Curve, CurveId, Document, Fillet, Frame, Graph, LatticeCell,
+    LatticePhase, Material, Node, NodeId, ParamRef, PatternKind, PatternOptions, PatternSecond,
+    Place,
 };
 use nalgebra::Point3;
 
 const RADIUS_MM: f64 = 10.0;
+/// How finely a spine is walked and a profile baked, from the application's traced view.
+const SPINE_DEGREES: f64 = 1.0;
+const TOLERANCE_MM: f64 = 0.5;
+/// The cells a mesh is baked at along its longest side, and the band kept exact, in cells.
+const MESH_BAKE_CELLS: usize = 32;
+/// How long the card is marched before a row's frames are timed.
+const WARM_SECONDS: f64 = 0.3;
 /// Three radii between centres: apart, not touching.
 const PITCH_MM: f64 = RADIUS_MM * 3.0;
 /// The viewport's own numbers, from the application's traced view.
@@ -301,8 +318,147 @@ fn rows_and_columns(count: usize) -> (usize, usize) {
     (count / a.max(1), a.max(1))
 }
 
-/// The scene: its graph and the box it lies in.
-fn scene(arrangement: &str, count: usize) -> (Graph, (Point3<f64>, Point3<f64>)) {
+/// What a program's bindings are handed: each curve walked or baked as the application's traced
+/// view does it, and each imported mesh baked from its own triangles.
+fn bindings(
+    doc: &Document,
+    graph: &Graph,
+    program: &fieldform_gpu::ShaderProgram,
+) -> (Vec<Arc<fieldform_gpu::BakedField>>, Vec<(Vec<Point3<f64>>, Option<fieldform_field::BakedProfile>)>) {
+    let bakes = program
+        .baked
+        .iter()
+        .map(|leaf| match leaf {
+            fieldform_gpu::BakedLeaf::Mesh(id) => {
+                let data = &doc.meshes[id];
+                let positions: Vec<Point3<f64>> = data.positions.iter().map(|p| Point3::new(p[0], p[1], p[2])).collect();
+                let lo = positions.iter().fold(Point3::new(f64::MAX, f64::MAX, f64::MAX), |lo, p| lo.inf(p));
+                let hi = positions.iter().fold(Point3::new(f64::MIN, f64::MIN, f64::MIN), |hi, p| hi.sup(p));
+                // A twentieth wider than the mesh, as a bake's box is.
+                let pad = (hi - lo) * 0.05;
+                let cell = (hi - lo).max() * 1.1 / MESH_BAKE_CELLS as f64;
+                let field = fieldform_field::MeshField::from_mesh(positions, data.triangles.clone()).expect("the mesh is closed");
+                Arc::new(fieldform_gpu::BakedField::new(&field, (lo - pad, hi + pad), MESH_BAKE_CELLS, cell * 3.0))
+            }
+            other => panic!("this table bakes meshes, not {other:?}"),
+        })
+        .collect();
+    let floor = match fieldform_field::part_extent(doc, graph) {
+        fieldform_field::Extent::Bounded { lo, hi } => ((hi - lo).norm() * 1e-5).max(1e-4),
+        _ => 1e-4,
+    };
+    let curves = program
+        .curves
+        .iter()
+        .map(|use_of| match *use_of {
+            fieldform_gpu::CurveUse::Spine(id) => (doc.curves[&id].tessellate_to_angle(SPINE_DEGREES, floor), None),
+            fieldform_gpu::CurveUse::Corners(id) => {
+                let curve = &doc.curves[&id];
+                (fieldform_field::corner_polyline(curve, &curve.tessellate_to_angle(SPINE_DEGREES, floor)), None)
+            }
+            // Flattened into its block's own frame with its narrow band baked, which is what the
+            // application uploads: the polyline alone would be the walk the bake replaces.
+            fieldform_gpu::CurveUse::Profile(node) => {
+                let Some(Node::Extrude { outline, sweep, .. }) = graph.node(node) else {
+                    unreachable!("every profile here belongs to an extrude");
+                };
+                let world = fieldform_field::profile_loop_turning(
+                    doc,
+                    outline.curve().expect("a block that names its curve"),
+                    SPINE_DEGREES,
+                    sweep.source(),
+                )
+                .expect("a closed loop")
+                .points;
+                let (origin, normal) = fieldform_field::plane_of(&world).expect("planar");
+                let rotation = fieldform_field::rotation_from_z(normal);
+                let into = move |p: Point3<f64>| Point3::from(rotation.inverse_transform_vector(&(p.coords - origin.coords)));
+                let built = fieldform_field::Profile::in_plane(&world, into, TOLERANCE_MM).expect("planar");
+                let points: Vec<Point3<f64>> = built.points().iter().map(|p| Point3::new(p.x, p.y, 0.0)).collect();
+                let reads = fieldform_field::profile_reads_out_to(doc, graph, node);
+                let (lo, hi) = built.bounds();
+                let bake = fieldform_field::bake_cells((hi - lo).max(), TOLERANCE_MM, reads)
+                    .map(|cells| built.baked(cells, reads))
+                    .and_then(|p| p.bake().cloned());
+                (points, bake)
+            }
+            other => panic!("this table walks spines and profiles, not {other:?}"),
+        })
+        .collect();
+    (bakes, curves)
+}
+
+/// The scene: its document, its graph and the box it lies in.
+fn scene(arrangement: &str, count: usize) -> (Document, Graph, (Point3<f64>, Point3<f64>)) {
+    let (doc, graph, bounds) = match arrangement {
+        "pipes" | "extrudes" | "meshes" => leaves(arrangement, count),
+        _ => {
+            let (graph, bounds) = primitives(arrangement, count);
+            (Document::new(), graph, bounds)
+        }
+    };
+    (doc, graph, bounds)
+}
+
+/// A body a place that is not a plain primitive, each within a sphere's reach of its place so
+/// the rows sit in the box a row of spheres does: a bent pipe, a rectangle extruded, or an
+/// octahedron brought in as a mesh.
+fn leaves(arrangement: &str, count: usize) -> (Document, Graph, (Point3<f64>, Point3<f64>)) {
+    let mut doc = Document::new();
+    let mut graph = Graph::empty();
+    let places = grid(count);
+    for at in &places {
+        let p = |x: f64, y: f64, z: f64| Point3::new(at.x + x, at.y + y, at.z + z);
+        match arrangement {
+            "pipes" => {
+                let id = CurveId::new();
+                doc.curves.insert(
+                    id,
+                    Curve::polyline(id, "spine", vec![p(-7.0, -3.0, -2.0), p(-2.0, 3.0, 1.0), p(3.0, -2.0, 3.0), p(7.0, 3.0, -1.0)], false)
+                        .expect("a bent line"),
+                );
+                graph.add(Node::Pipe { curve: id.into(), radius: lit(2.5) });
+            }
+            "extrudes" => {
+                let id = CurveId::new();
+                doc.curves.insert(
+                    id,
+                    Curve::polyline(id, "outline", vec![p(-7.0, -4.0, -4.0), p(7.0, -4.0, -4.0), p(7.0, 4.0, -4.0), p(-7.0, 4.0, -4.0)], true)
+                        .expect("a rectangle"),
+                );
+                graph.add(Node::Extrude {
+                    rims: Default::default(),
+                    outline: fieldform_scene::Outline::closed(id),
+                    sweep: fieldform_scene::Sweep::Normal,
+                    height: lit(8.0),
+                    start: lit(0.0),
+                    sides: fieldform_scene::Sides::One,
+                    draft: lit(0.0),
+                    corners: Default::default(),
+                });
+            }
+            _ => {
+                let r = RADIUS_MM * 0.9;
+                let c = [at.x, at.y, at.z];
+                let v = |x: f64, y: f64, z: f64| [c[0] + x * r, c[1] + y * r, c[2] + z * r];
+                let id = doc.add_mesh(fieldform_scene::MeshData {
+                    name: "octahedron".into(),
+                    positions: vec![v(1.0, 0.0, 0.0), v(-1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, -1.0, 0.0), v(0.0, 0.0, 1.0), v(0.0, 0.0, -1.0)],
+                    triangles: vec![[0, 2, 4], [2, 1, 4], [1, 3, 4], [3, 0, 4], [2, 0, 5], [1, 2, 5], [3, 1, 5], [0, 3, 5]],
+                    tolerance_mm: None,
+                    open_edges: 0,
+                    source: None,
+                    edges: Vec::new(),
+                });
+                graph.add(Node::Mesh(id));
+            }
+        }
+    }
+    (doc, graph, bounds_of(&places))
+}
+
+/// The four arrangements of plain spheres: the graph and the box it lies in.
+fn primitives(arrangement: &str, count: usize) -> (Graph, (Point3<f64>, Point3<f64>)) {
     let mut graph = Graph::empty();
     match arrangement {
         "spread" | "cluster" => {
@@ -349,7 +505,7 @@ fn scene(arrangement: &str, count: usize) -> (Graph, (Point3<f64>, Point3<f64>))
                 (0..a).flat_map(|i| (0..b).map(move |j| Point3::new(i as f64 * PITCH_MM, j as f64 * PITCH_MM, 0.0))).collect();
             (graph, bounds_of(&places))
         }
-        other => panic!("no arrangement named {other}: spread, cluster, lattice or pattern"),
+        other => panic!("no arrangement named {other}: spread, cluster, lattice, pattern, pipes, extrudes or meshes"),
     }
 }
 
@@ -410,13 +566,12 @@ fn main() {
         .max(1);
 
     let mut timeline = Timeline::start(sampling);
-    let doc = Document::new();
     let maps = EnvironmentMaps::bake(&Studio::default(), BakeSettings::default());
 
     // The device, made once from the smallest scene, so every row's compile is its pipeline's
     // alone and not the adapter's start-up.
-    let (first_graph, first_bounds) = scene("spread", 1);
-    let first = generate(&doc, &first_graph).expect("a sphere generates");
+    let (first_doc, first_graph, first_bounds) = scene("spread", 1);
+    let first = generate(&first_doc, &first_graph).expect("a sphere generates");
     let base = match pollster::block_on(Renderer::new(&first, &[], &[], &[], 32, 1.0)) {
         Ok(r) => r,
         Err(e) => {
@@ -476,9 +631,9 @@ fn main() {
     print!("{table}");
 
     for (a_index, arrangement) in arrangements.iter().enumerate() {
-        for &count in &counts {
+        for (c_index, &count) in counts.iter().enumerate() {
             let label = format!("{arrangement} {count}");
-            let (graph, bounds) = scene(arrangement, count);
+            let (doc, graph, bounds) = scene(arrangement, count);
             let before_row = allocator(&device);
 
             let (mut program, gen_ms) = timeline.phase(format!("{label}: generate"), || {
@@ -488,19 +643,27 @@ fn main() {
             });
             let chars = program.source.len();
             // An addition the optimiser cannot fold, too small for any reading to notice.
-            let salt = run_salt * 1000 + a_index as u64 * 600 + count as u64;
+            //
+            // **A whole number under 2^24, so that it is the number the shader holds.** The salt
+            // was the run's, a thousand times over, plus the count: nine digits, of which a
+            // 32-bit float keeps seven, so two rows four bodies apart held one constant. That
+            // went unseen while a row's text changed with its count; with a run of bodies walked
+            // the text does not, and a row of eight came back from the driver's cache in 72 ms
+            // on the strength of the row of four before it.
+            let salt = (run_salt % 2048) * 8192 + a_index as u64 * 256 + c_index as u64 + 1;
             let salted = format!("    let d = field(p) + {:.1}e-30;", salt as f64);
             assert_eq!(program.source.matches("    let d = field(p);").count(), 1, "the march reads the field once");
             program.source = program.source.replace("    let d = field(p);", &salted);
+            let (bakes, curves) = bindings(&doc, &graph, &program);
 
             let (renderer, compile_ms) = timeline.phase(format!("{label}: compile, salted"), || {
                 let t = Instant::now();
-                let r = Renderer::with_device(device.clone(), queue.clone(), &program, &[], &[], &[]).expect("the renderer builds");
+                let r = Renderer::with_device(device.clone(), queue.clone(), &program, &bakes, &curves, &[]).expect("the renderer builds");
                 (r, t.elapsed().as_secs_f64() * 1e3)
             });
             let cached_ms = timeline.phase(format!("{label}: compile, cached"), || {
                 let t = Instant::now();
-                let again = Renderer::with_device(device.clone(), queue.clone(), &program, &[], &[], &[]).expect("the renderer builds again");
+                let again = Renderer::with_device(device.clone(), queue.clone(), &program, &bakes, &curves, &[]).expect("the renderer builds again");
                 let ms = t.elapsed().as_secs_f64() * 1e3;
                 drop(again);
                 ms
@@ -530,6 +693,24 @@ fn main() {
                 let _ = shading.costs();
                 ms
             };
+            // **The card is brought up to speed first.** A row's compile is seconds of the
+            // processor's time with the card idle, and its clocks come down in that time and
+            // answer only to a full queue: the floor's frames, light as they are, were then read
+            // off a card half asleep, and a 240-pixel frame of meshes read dearer than its own
+            // 720 (31 ms against 13). A third of a second of the 720 frame, as the application's
+            // own warm-up march is, and discarded.
+            timeline.phase(format!("{label}: warm"), || {
+                let (w, h) = DRAFT;
+                let mut camera = Camera::framing(bounds, w as f64 / h as f64);
+                camera.value_scale = value_scale;
+                let look = Look::studio(Material::default(), camera.forward, camera.right, camera.up);
+                let began = Instant::now();
+                while began.elapsed().as_secs_f64() < WARM_SECONDS {
+                    renderer.present(&mut shading, &camera, w, h, budget, &look, 0).expect("the warm-up presents");
+                    device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU finishes");
+                    let _ = shading.costs();
+                }
+            });
             // The floor first, so the two sets the targets keep are 720 and 1080 when the row ends.
             let draft_240 = timeline.phase(format!("{label}: draft 240"), || draft(FLOOR, &mut shading));
             let draft_720 = timeline.phase(format!("{label}: draft 720"), || draft(DRAFT, &mut shading));

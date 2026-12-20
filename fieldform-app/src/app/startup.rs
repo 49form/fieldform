@@ -319,6 +319,8 @@ impl App {
             scripting: ScriptState {
                 script: Script::from_command_line(),
                 running: false,
+                restored: false,
+                drawn: false,
                 expect_results: Vec::new(),
                 tally: None,
             },

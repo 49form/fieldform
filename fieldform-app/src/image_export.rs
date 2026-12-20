@@ -753,7 +753,7 @@ impl App {
                     traced::ImageOutcome::Rgba8(image)
                 };
                 match self.with_triangles(traced, &request) {
-                    Ok(outcome) => self.start_encoding(outcome, None),
+                    Ok(outcome) => self.start_encoding(ctx, outcome, None),
                     Err(why) => {
                         self.pending_snap = None;
                         self.image_failed(request.block, request.silent, why);
@@ -766,7 +766,7 @@ impl App {
                     let (width, height) = request.size(viewport);
                     let backdrop = self.backdrop_alone(&request, width, height);
                     match self.with_triangles(backdrop, &request) {
-                        Ok(outcome) => self.start_encoding(outcome, None),
+                        Ok(outcome) => self.start_encoding(ctx, outcome, None),
                         Err(why) => {
                             self.pending_snap = None;
                             self.image_failed(request.block, request.silent, why);
@@ -813,7 +813,7 @@ impl App {
                     Some(traced::ImageStep::Done(outcome, cost)) => {
                         let request = snap.request.clone();
                         match self.with_triangles(outcome, &request) {
-                            Ok(outcome) => self.start_encoding(outcome, Some(cost)),
+                            Ok(outcome) => self.start_encoding(ctx, outcome, Some(cost)),
                             Err(why) => {
                                 self.pending_snap = None;
                                 self.image_failed(request.block, request.silent, why);
@@ -850,13 +850,22 @@ impl App {
 
     /// Hands a finished picture to a worker to encode and write, and moves the snapshot to its
     /// last stage. The interface never waits on a PNG's compression.
-    fn start_encoding(&mut self, outcome: traced::ImageOutcome, cost: Option<traced::ImageCost>) {
+    ///
+    /// **The worker asks for the frame that collects its result**, and one is asked for here.
+    /// The stage that hands a picture over asked for no frame of its own, and a view that has
+    /// settled draws nothing until something changes: a run by script asks for one while a
+    /// picture is in flight and a picture saved by hand had nothing that was bound to, so the
+    /// file could be written and the line that says so wait for the pointer to move.
+    fn start_encoding(&mut self, ctx: &egui::Context, outcome: traced::ImageOutcome, cost: Option<traced::ImageCost>) {
         let document = self.document_name();
         let Some(snap) = &mut self.pending_snap else { return };
         let request = snap.request.clone();
         let started = snap.started;
         let (tx, rx) = mpsc::channel();
         snap.stage = SnapStage::Encoding(rx);
+        let wake = ctx.clone();
+        // And one now, so a result that is ready before this frame ends is not left either.
+        ctx.request_repaint();
         std::thread::Builder::new()
             .name("image-export".into())
             .spawn(move || {
@@ -869,6 +878,7 @@ impl App {
                     cost,
                 });
                 let _ = tx.send(result);
+                wake.request_repaint();
             })
             .expect("a thread for the encoder");
     }

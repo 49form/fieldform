@@ -184,6 +184,120 @@ pub fn thinness(
     })
 }
 
+/// How much of a mesh's surface lies on a wall thinner than a given thickness, and where the
+/// thinnest of it is.
+///
+/// **What a tessellation says about its own knife edges.** A wall thinner than the mesher's
+/// smallest cell is seen only where a grid corner happens to fall inside it, so it is meshed as a
+/// row of islands, and its last stretch not at all. No pass after the mesher can mend that, since
+/// what is missing is surface; what can be done is to say where it is and how much, so a finer
+/// detail can be chosen for it. Area rather than a count of vertices, because the mesher packs
+/// its vertices most densely exactly there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThinSurface {
+    /// The thickness asked about, in millimetres.
+    pub below_mm: f64,
+    /// The area of the mesh on walls thinner than `below_mm`, in square millimetres.
+    pub area_below_mm2: f64,
+    /// The whole mesh's area, in square millimetres.
+    pub area_mm2: f64,
+    /// The thinnest wall any vertex stands on, in millimetres; `below_mm` or more where none is
+    /// thinner.
+    pub thinnest_mm: f64,
+    /// Where that vertex is.
+    pub thinnest_at: Point3<f64>,
+}
+
+impl ThinSurface {
+    /// The share of the surface on a wall too thin, between 0 and 1.
+    pub fn fraction(&self) -> f64 {
+        if self.area_mm2 > 0.0 { self.area_below_mm2 / self.area_mm2 } else { 0.0 }
+    }
+
+    /// Whether any of the surface is on a wall too thin.
+    pub fn any(&self) -> bool {
+        self.area_below_mm2 > 0.0
+    }
+}
+
+/// [`ThinSurface`] for `mesh`, asking at every vertex whether the wall under it is thinner than
+/// `below_mm`; each vertex stands for a third of every triangle it is a corner of.
+///
+/// **The wall is how far the inward normal runs before it leaves the solid**, not the deepest
+/// the walk reaches as [`half_thickness`] reads it. That reading is the distance to the nearest
+/// surface, and beside a convex edge the nearest surface is the other face: a vertex a tenth of
+/// a millimetre from a box's edge read a wall two tenths thick, so every sharp edge of every part
+/// read as a knife, a strip of half the threshold each side. Along the normal from there the ray
+/// runs parallel to the other face and stays inside, which is the answer wanted. Only the sign is
+/// read, which a field that only bounds its distance gives exactly.
+///
+/// Eight samples to `below_mm`, the first exit narrowed by halving. A wall thinner than a sample's
+/// stride is out at the first sample, so is not stepped over.
+///
+/// It sees only where the mesh is. The stretch of a knife the mesher left unmeshed has no vertex
+/// to ask, so the area is what was meshed of it, and reads short of the whole by that stretch.
+pub fn thin_surface(
+    field: &(dyn ScalarField + Sync),
+    mesh: &FieldMesh,
+    below_mm: f64,
+) -> Option<ThinSurface> {
+    if mesh.positions.is_empty() || mesh.triangles.is_empty() || !(below_mm > 0.0) {
+        return None;
+    }
+    let thick: Vec<f64> = mesh
+        .positions
+        .par_iter()
+        .zip(mesh.normals.par_iter())
+        .map(|(p, n)| through_wall(field, *p, *n, below_mm))
+        .collect();
+    let mut area_mm2 = 0.0;
+    let mut area_below_mm2 = 0.0;
+    for t in &mesh.triangles {
+        let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
+        let area = (b - a).cross(&(c - a)).norm() * 0.5;
+        area_mm2 += area;
+        let thin = t.iter().filter(|&&i| thick[i as usize] < below_mm).count();
+        area_below_mm2 += area * thin as f64 / 3.0;
+    }
+    let (thinnest_mm, at) = thick
+        .iter()
+        .copied()
+        .enumerate()
+        .fold((f64::INFINITY, 0usize), |best, (i, t)| if t < best.0 { (t, i) } else { best });
+    Some(ThinSurface {
+        below_mm,
+        area_below_mm2,
+        area_mm2,
+        thinnest_mm: thinnest_mm.min(below_mm),
+        thinnest_at: mesh.positions[at],
+    })
+}
+
+/// How far from `p` along `-outward` the solid ends, up to `limit`; `limit` where it does not
+/// end that soon.
+fn through_wall(field: &dyn ScalarField, p: Point3<f64>, outward: Vector3<f64>, limit: f64) -> f64 {
+    const SAMPLES: usize = 8;
+    const HALVINGS: usize = 8;
+    let outside = |t: f64| field.distance(p - outward * t) > 0.0;
+    let stride = limit / SAMPLES as f64;
+    for k in 1..=SAMPLES {
+        let t = stride * k as f64;
+        if outside(t) {
+            let (mut lo, mut hi) = (t - stride, t);
+            for _ in 0..HALVINGS {
+                let mid = 0.5 * (lo + hi);
+                if outside(mid) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            return hi;
+        }
+    }
+    limit
+}
+
 /// The most grid corners an anchored measurement samples: the mesher holds a value for every
 /// one, so this is 320 MB of `f64`. A 40 mm body measures at h = 1/8 mm inside it; finer than
 /// that is [`Anchored::TooFine`] until a narrow-band sampler exists.
@@ -480,6 +594,61 @@ mod tests {
             assert!(read <= thickness + 1e-12, "a {thickness} mm wall read thicker, {read}");
             assert!(thickness - read < 1e-3, "a {thickness} mm wall read {read}");
         }
+    }
+
+    /// **A ball and a box have no surface on a thin wall, and a plate under the floor is thin
+    /// where it is thin.** The two controls are the two ways the first versions failed: walked
+    /// half the threshold deep, every thick wall read the threshold itself and a ball read 100 %
+    /// thin; read by depth rather than by the ray, a strip beside each of a box's edges read as a
+    /// knife. And a plate half of whose faces are thin says that half, by area.
+    #[test]
+    fn a_ball_and_a_box_have_no_thin_surface_and_a_plate_under_the_floor_is_thin_where_it_is_thin() {
+        struct Block;
+        impl ScalarField for Block {
+            fn distance(&self, p: Point3<f64>) -> f64 {
+                let q = p.coords.abs() - Vector3::new(4.0, 3.0, 2.0);
+                q.sup(&Vector3::zeros()).norm() + q.max().min(0.0)
+            }
+        }
+        let bounds = (Point3::new(-5.0, -5.0, -5.0), Point3::new(5.0, 5.0, 5.0));
+        let block = thin_surface(&Block, &mesh_field(&Block, bounds, 100), 1.0).expect("a box meshes");
+        assert!(!block.any(), "a box read {:.2}% thin, at {:?}", block.fraction() * 100.0, block.thinnest_at);
+
+        struct Ball;
+        impl ScalarField for Ball {
+            fn distance(&self, p: Point3<f64>) -> f64 {
+                p.coords.norm() - 5.0
+            }
+        }
+        let bounds = (Point3::new(-6.0, -6.0, -6.0), Point3::new(6.0, 6.0, 6.0));
+        let mesh = mesh_field(&Ball, bounds, 48);
+        let ball = thin_surface(&Ball, &mesh, 0.5).expect("a ball meshes");
+        assert!(!ball.any(), "a 10 mm ball read {:.2}% thin", ball.fraction() * 100.0);
+        assert_eq!(ball.thinnest_mm, 0.5, "a wall past the threshold reads the threshold");
+
+        // A plate 0.2 mm thick for x < 0 and 4 mm thick for x > 0, 8 by 8 mm. Nearly all its
+        // area is the two broad faces, half of them on the thin side; asked at 1 mm.
+        struct Step;
+        impl ScalarField for Step {
+            fn distance(&self, p: Point3<f64>) -> f64 {
+                let half = if p.x < 0.0 { 0.1 } else { 2.0 };
+                (p.z.abs() - half).max(p.x.abs() - 4.0).max(p.y.abs() - 4.0)
+            }
+            fn normalization(&self) -> crate::Normalization {
+                crate::Normalization::LowerBound
+            }
+        }
+        let bounds = (Point3::new(-5.0, -5.0, -3.0), Point3::new(5.0, 5.0, 3.0));
+        let mesh = mesh_field(&Step, bounds, 200);
+        let step = thin_surface(&Step, &mesh, 1.0).expect("the plate meshes");
+        let thin_faces = 2.0 * 4.0 * 8.0;
+        let all = step.area_mm2;
+        assert!(
+            (step.area_below_mm2 - thin_faces).abs() < 0.15 * thin_faces,
+            "{:.1} mm2 of {all:.1} read thin, where the thin side's faces are {thin_faces}",
+            step.area_below_mm2
+        );
+        assert!(step.thinnest_mm < 0.3 && step.thinnest_at.x < 0.0, "{step:?}");
     }
 
     /// A wedge is thin at its edge and thick at its back, and the report finds the edge.

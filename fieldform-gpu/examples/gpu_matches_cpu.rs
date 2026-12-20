@@ -206,6 +206,7 @@ fn tolerance_of(scene: Scene) -> f64 {
         | Scene::ThinRib
         | Scene::ThinCut
         | Scene::SpokedRibs
+        | Scene::RibBodies
         | Scene::ThinRevolved
         | Scene::ThinRevolvedAcross
         | Scene::ThinRevolvedWedge
@@ -277,6 +278,7 @@ fn main() {
         Scene::ProtectedBore,
         Scene::PipeOnly,
         Scene::ImportedMesh,
+        Scene::MeshBodies,
         Scene::TwoBodies,
         Scene::Primitives,
         Scene::RoundedBoxCut,
@@ -362,15 +364,19 @@ fn main() {
         Scene::ThinLoftedOpenSquare,
         Scene::ThinSweptScaled,
         Scene::SpokedPipes,
+        Scene::PipeBodies,
         Scene::BlendedSpokedPipes,
         Scene::TaperedSpokedPipes,
         Scene::BlendedTaperedSpokedPipes,
         Scene::DrilledBlock,
         Scene::PrimitiveRuns,
+        Scene::BodyRuns,
         Scene::BlendedPrimitiveRuns,
         Scene::BlendedCapsuleFrame,
         Scene::SpokedBlades,
+        Scene::BladeBodies,
         Scene::SpokedRibs,
+        Scene::RibBodies,
         Scene::ThinBaked,
         Scene::ThinTubeBaked,
         Scene::ThinCutBaked,
@@ -379,6 +385,7 @@ fn main() {
         Scene::ThinRevolvedAcross,
         Scene::ThinRevolvedWedge,
         Scene::RevolvedWedge,
+        Scene::MirroredWedge,
         Scene::ThinSwept,
         Scene::ThinRevolvedBaked,
         Scene::ThinRevolvedAcrossBaked,
@@ -443,8 +450,26 @@ fn main() {
             .collect();
 
         let bounds = bake_bounds();
-        let baked: Vec<(&(dyn fieldform_field::ScalarField + Sync), _)> =
-            cage_fields.iter().map(|f| (f.as_ref(), bounds)).collect();
+        let baked: Vec<(&(dyn fieldform_field::ScalarField + Sync), _)> = cage_fields
+            .iter()
+            .zip(&program.baked)
+            .map(|(f, leaf)| {
+                // A box of its own for each mesh of the scene that has several, a seventh wider
+                // than the mesh as the one box is than the cage (`Scene::MeshBodies` says why).
+                let own = match (scene, leaf) {
+                    (Scene::MeshBodies, fieldform_gpu::BakedLeaf::Mesh(id)) => {
+                        let at: Vec<Point3<f64>> =
+                            doc.meshes[id].positions.iter().map(|p| Point3::new(p[0], p[1], p[2])).collect();
+                        let lo = at.iter().fold(Point3::new(f64::MAX, f64::MAX, f64::MAX), |lo, p| lo.inf(p));
+                        let hi = at.iter().fold(Point3::new(f64::MIN, f64::MIN, f64::MIN), |hi, p| hi.sup(p));
+                        let pad = (hi - lo) * 0.075;
+                        (lo - pad, hi + pad)
+                    }
+                    _ => bounds,
+                };
+                (f.as_ref(), own)
+            })
+            .collect();
         // **Baked the way the field bakes**, at the same tolerance, because otherwise this
         // measurement would be reporting a difference in method rather than a mistake: a
         // profile answered from a grid on one side and from its boundary on the other differs
@@ -727,6 +752,76 @@ fn main() {
             .collect();
         renderer.set_params(&values);
 
+        // **`FIELDFORM_GATE_UNITS=1` draws every scene of two bodies or more from its units, a
+        // body a unit**, and holds that picture to the field. A part cut into units is what the
+        // application draws while the part's one program is with the driver, each unit's program
+        // generated from its own bodies alone and the frame the nearest hit of them all
+        // (`render_units`); a test holds that to the one program's frame on one part, and this
+        // holds it to the field on every part here. Cut finer than the application ever cuts,
+        // which gathers light bodies together, so every body's own program is drawn. A unit
+        // reads the bakes and curves made ready for the part, found by leaf and by use as the
+        // application finds them; a part with a unit that follows a surface is left to its one
+        // program, as the application leaves it.
+        let unit_arm = std::env::var_os("FIELDFORM_GATE_UNITS").is_some();
+        let bodies = doc.folded_bodies(&graph);
+        let cut: Option<Vec<(Renderer, Option<(Point3<f64>, Point3<f64>)>)>> = (unit_arm && bodies.len() >= 2)
+            .then(|| {
+                let (device, queue) = (renderer.device().clone(), renderer.queue().clone());
+                let band = (bounds.1 - bounds.0).norm() * 0.15;
+                let bakes: Vec<std::sync::Arc<fieldform_gpu::BakedField>> = baked
+                    .iter()
+                    .map(|(field, bounds)| std::sync::Arc::new(fieldform_gpu::BakedField::new(*field, *bounds, 128, band)))
+                    .collect();
+                bodies
+                    .iter()
+                    .map(|body| {
+                        let own = fieldform_gpu::unit_graph(&graph, &fieldform_gpu::Unit { bodies: vec![*body], estimate_s: 0.0 });
+                        let unit = fieldform_gpu::generate_with(&doc, &own, cpu.morph_divisors())
+                            .expect("a unit's graph generates a shader");
+                        if !unit.surfaces.is_empty() {
+                            return None;
+                        }
+                        let own_bakes: Vec<_> = unit
+                            .baked
+                            .iter()
+                            .map(|leaf| bakes[program.baked.iter().position(|l| l == leaf).expect("the part bakes the leaf")].clone())
+                            .collect();
+                        let own_curves: Vec<_> = unit
+                            .curves
+                            .iter()
+                            .map(|use_of| curves[program.curves.iter().position(|c| c == use_of).expect("the part binds the curve")].clone())
+                            .collect();
+                        let drawn = Renderer::with_device(device.clone(), queue.clone(), &unit, &own_bakes, &own_curves, &[])
+                            .expect("a unit's renderer builds");
+                        let values: Vec<f32> = unit
+                            .params
+                            .iter()
+                            .map(|p| match p {
+                                ParamRef::Literal(v) => *v as f32,
+                                ParamRef::Named(id) => doc.parameter_value(*id).expect("a named parameter of the scene has a value") as f32,
+                                ParamRef::Field(_) => unreachable!("a driven parameter is not a slot"),
+                            })
+                            .collect();
+                        drawn.set_params(&values);
+                        Some((drawn, fieldform_field::part_extent(&doc, &own).as_box()))
+                    })
+                    .collect()
+            })
+            .flatten();
+        let units: Vec<fieldform_gpu::DrawnUnit> = cut
+            .iter()
+            .flatten()
+            .enumerate()
+            .map(|(k, (renderer, bounds))| fieldform_gpu::DrawnUnit { renderer, first_body: k as u32, bodies: 1, bounds: *bounds })
+            .collect();
+        if unit_arm {
+            match (bodies.len(), units.len()) {
+                (0 | 1, _) => println!("  one body: nothing to cut"),
+                (_, 0) => println!("  a body follows a surface: left to its one program"),
+                (_, n) => println!("  drawn from {n} units, a body a unit"),
+            }
+        }
+
         // Swept around the model rather than rendered from one angle. The artefact this is
         // chasing appears in "certain views" and comes and goes as the camera tumbles, so a
         // single viewpoint is exactly the test that would miss it.
@@ -776,9 +871,12 @@ fn main() {
                     width as f64 / height as f64,
                 );
                 camera.exact_finish = exact_finish;
-                let hits = renderer
-                    .render(&camera, width, height, 512)
-                    .expect("the render succeeds");
+                let hits = if units.is_empty() {
+                    renderer.render(&camera, width, height, 512)
+                } else {
+                    fieldform_gpu::render_units(&units, &camera, width, height, 512)
+                }
+                .expect("the render succeeds");
                 let (worst, hit_count, at, signed) = residual(&cpu, &camera, &hits, width, height);
                 if worst > worst_angle.1 {
                     worst_angle = (yaw.to_degrees(), worst, hit_count as f64);
@@ -975,6 +1073,20 @@ enum Scene {
     /// distance to its triangles and the shader reads from its bake, as it reads a cage's. The
     /// one kind of leaf no other scene here holds, so the bake's other path went unchecked.
     ImportedMesh,
+    /// **Five imported meshes, each a body of its own, and a ball made between two of them** --
+    /// what an assembly read from a file is, and the part's fold walking its baked leaves as
+    /// runs (`body_runs`): three, the ball with a function of its own, then two.
+    ///
+    /// Each mesh is baked in a box of its own, as the application bakes one, where every other
+    /// scene here bakes in the one box: the walk passes over a member whose box is no nearer
+    /// than what it holds (`sample_baked_within`), and with one box for all it would never pass
+    /// over anything. Two of the meshes overlap, so which of them a pixel belongs to is the
+    /// fold's own minimum and not the tile's doing; each is a different size, so a walk reading
+    /// the wrong binding draws a different solid.
+    ///
+    /// Three arms, as the rows of primitives have: as it is, `FIELDFORM_NO_TILE_CULL=1`, and
+    /// `FIELDFORM_NO_BODY_LOOP=1`.
+    MeshBodies,
     /// A cube with a sphere cut out of it, and no cage or curve anywhere.
     ///
     /// The closed-form leaves: exact everywhere, and the only nodes whose whole definition is
@@ -1430,6 +1542,30 @@ enum Scene {
     /// Every member differs from its neighbours in size, so a walk that read the wrong stride
     /// or started its table in the wrong place draws a different solid rather than the same one.
     PrimitiveRuns,
+    /// **Rows of the six primitives, every member a body of its own** -- the part's fold
+    /// walking a run of each shape (`body_runs`), with a joined pair of balls between two of
+    /// the rows as a body that keeps its function.
+    ///
+    /// Stamped in the order they are made, as the application stamps a block, so each row is
+    /// its bodies side by side in the fold and the pair stands between the third row and the
+    /// fourth: a walk that counted its bodies from the wrong number, or started its table in
+    /// the wrong place, gives a pixel to another body or draws a different solid. **The rows
+    /// are four, five, six and seven long**, because the walk of a program that does not cull
+    /// takes its members four at a time and then one at a time, and a row of four never reaches
+    /// the second loop.
+    ///
+    /// Three arms, which must read alike: as it is, where the walk reads the tile's mask a word
+    /// at a time; `FIELDFORM_NO_TILE_CULL=1`, the walk by fours; and `FIELDFORM_NO_BODY_LOOP=1`,
+    /// a function a body.
+    BodyRuns,
+    /// **Nine pipes on their own spokes, each a body of its own, and a ball made after the
+    /// fifth** -- the part's fold walking its pipes as runs (`BodyRunKind::Pipes`): five, the
+    /// ball with a function of its own, then four, whose spines start at the sixth binding.
+    ///
+    /// Bent, each differently and each a different radius, as the unioned spokes are and for
+    /// their reason: a walk that read the wrong spine or the wrong slot puts a pipe where a
+    /// correct one never goes. The same three arms as the rows of primitives.
+    PipeBodies,
     /// **The same rows, each four joined by one blend, and a row of cylinders besides** -- the
     /// chain's walk of every shape (`capsule_blend_run` and its five neighbours).
     ///
@@ -1456,6 +1592,15 @@ enum Scene {
     /// `first + k` would turn the fan by a step and produce *the same union*: a wrong loop nothing
     /// could see. Different lengths, widths and heights break that symmetry.
     SpokedBlades,
+    /// **Nine blades on their own spokes, each a body of its own, and a ball made after the
+    /// fifth** -- the part's fold walking its extrudes as runs (`BodyRunKind::Extrudes`): five,
+    /// the ball with a function of its own, then four, whose profiles start at the sixth
+    /// binding.
+    ///
+    /// No two alike in length, width, height or where they start, and every other one
+    /// extruded both ways, so a walk reading a neighbour's slots or a neighbour's profile
+    /// draws a blade that is not there. The same three arms as the rows of primitives.
+    BladeBodies,
     /// **Four thin blades on their own spokes, in one union** — the shape
     /// `wall_extrude_run_distance` walks, and the third kind of run.
     ///
@@ -1467,6 +1612,15 @@ enum Scene {
     /// others', one is taken both ways about its plane, and one is a closed loop. A member
     /// wearing its neighbour's chain, edges or numbers is then a different solid.
     SpokedRibs,
+    /// **Seven thin blades on their own spokes, each a body of its own, and a ball made after
+    /// the fourth** -- the part's fold walking its thin extrudes as runs (`BodyRunKind::Walls`):
+    /// four, the ball with a function of its own, then three, whose walls start at the
+    /// thirteenth binding.
+    ///
+    /// The unioned ribs' own variety and for its reason: a band to the left, to the right and
+    /// about its line, round ends and square, a kink either way, one a closed loop and one
+    /// extruded both ways. The same three arms as the rows of primitives.
+    RibBodies,
     /// The first thin scene again, at a tolerance coarse enough that the wall answers from a
     /// grid of its own distance.
     ///
@@ -1502,6 +1656,10 @@ enum Scene {
     /// The rectangle a thick revolve turns into a tube, turned 200 degrees one way: a wedge
     /// past a half turn, where which cap is nearer changes along the way round.
     RevolvedWedge,
+    /// That rectangle turned a quarter and mirrored, joined, in the half-plane it starts from:
+    /// built as one revolve turned a quarter each way (backlog item 113), so the shader has to
+    /// read side two of a revolve the rewrite wrote and not the mirror it replaced.
+    MirroredWedge,
     /// **The spec's acceptance case** (the outline wall spec section 7): a square-ended wall
     /// to the left of an S with one sharp corner, carried along a spine that bends in two
     /// planes. An open section, which a sweep could not take at all, with every awkward thing
@@ -1828,6 +1986,7 @@ impl Scene {
             Scene::Difference => "cage minus pipe",
             Scene::PipeOnly => "pipe alone",
             Scene::ImportedMesh => "an imported mesh alone",
+            Scene::MeshBodies => "five imported meshes, each a body, and a ball between",
             Scene::TwoBodies => "cage and pipe, unjoined",
             Scene::Primitives => "box minus sphere",
             Scene::RoundedBoxCut => "box minus sphere, the box's edges rounded at G1",
@@ -1965,12 +2124,16 @@ impl Scene {
             }
             Scene::DrilledBlock => "a block drilled with five holes in one difference",
             Scene::PrimitiveRuns => "four each of five primitives, each four a union",
+            Scene::BodyRuns => "rows of six primitives, every one a body of its own",
+            Scene::PipeBodies => "nine pipes on their own spokes, each a body, and a ball between",
             Scene::BlendedPrimitiveRuns => "four each of six primitives, each four one blend",
             Scene::BlendedCapsuleFrame => {
                 "a mirrored frame of capsules, two runs in one blend between a ball and a ring"
             }
             Scene::SpokedBlades => "four blades on spokes, in one union",
+            Scene::BladeBodies => "nine blades on spokes, each a body, and a ball between",
             Scene::SpokedRibs => "four thin blades on spokes, in one union",
+            Scene::RibBodies => "seven thin blades on spokes, each a body, and a ball between",
             Scene::ThinBaked => "a thin extrude answered from a baked grid",
             Scene::ThinTubeBaked => "a thin extrude about a loop, answered from a baked grid",
             Scene::ThinCutBaked => "a thin extrude from a baked grid, cut out of a block",
@@ -1979,6 +2142,7 @@ impl Scene {
             Scene::ThinRevolvedAcross => "a thin revolve whose band crosses its axis",
             Scene::ThinRevolvedWedge => "a thin revolve turned 135 degrees two ways",
             Scene::RevolvedWedge => "a rectangle revolved 200 degrees into a tube section",
+            Scene::MirroredWedge => "a revolved quarter mirrored in the plane it starts from",
             Scene::ThinSwept => "a thin open S swept along a curve bending in two planes",
             Scene::ThinRevolvedBaked => "the thin revolve, answered from a baked grid",
             Scene::ThinRevolvedAcrossBaked => "the thin revolve across its axis, from a baked grid",
@@ -2074,6 +2238,42 @@ impl Scene {
             });
             let mut graph = Graph::empty();
             graph.add(Node::Mesh(id));
+            return (doc, graph, Vec::new());
+        }
+        if matches!(self, Scene::MeshBodies) {
+            let mut doc = Document::new();
+            let mut graph = Graph::empty();
+            // Each body stamped with the order it is made in, so the fold's order is the order
+            // written.
+            let stamp = |doc: &mut Document, id: NodeId, made: u64| {
+                doc.created.insert(id, 1_700_000_000_000_000 + made);
+            };
+            // An octahedron about `c` out to `r`, wound outward, as an importer leaves a mesh.
+            let octahedron = |doc: &mut Document, graph: &mut Graph, made: u64, c: [f64; 3], r: f64| {
+                let v = |x: f64, y: f64, z: f64| [(c[0] + x * r) * CAGE_MM, (c[1] + y * r) * CAGE_MM, (c[2] + z * r) * CAGE_MM];
+                let id = doc.add_mesh(fieldform_scene::MeshData {
+                    name: "octahedron".into(),
+                    positions: vec![v(1.0, 0.0, 0.0), v(-1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, -1.0, 0.0), v(0.0, 0.0, 1.0), v(0.0, 0.0, -1.0)],
+                    triangles: vec![[0, 2, 4], [2, 1, 4], [1, 3, 4], [3, 0, 4], [2, 0, 5], [1, 2, 5], [3, 1, 5], [0, 3, 5]],
+                    tolerance_mm: None,
+                    open_edges: 0,
+                    source: None,
+                    edges: Vec::new(),
+                });
+                let body = graph.add(Node::Mesh(id));
+                stamp(doc, body, made);
+            };
+            // The first two overlap.
+            octahedron(&mut doc, &mut graph, 1, [-0.28, -0.15, 0.0], 0.16);
+            octahedron(&mut doc, &mut graph, 2, [-0.06, -0.12, 0.05], 0.14);
+            octahedron(&mut doc, &mut graph, 3, [0.22, -0.2, -0.05], 0.12);
+            let ball = graph.add(Node::Sphere {
+                centre: fieldform_scene::Place::At([ParamRef::Literal(0.0), ParamRef::Literal(0.2 * CAGE_MM), ParamRef::Literal(0.0)]),
+                radius: ParamRef::Literal(0.1 * CAGE_MM),
+            });
+            stamp(&mut doc, ball, 4);
+            octahedron(&mut doc, &mut graph, 5, [-0.25, 0.25, 0.0], 0.13);
+            octahedron(&mut doc, &mut graph, 6, [0.28, 0.2, 0.05], 0.15);
             return (doc, graph, Vec::new());
         }
         {
@@ -2403,7 +2603,7 @@ impl Scene {
 
         // **Runs of primitives**: a drilled block, and four of each other shape. A graph of their
         // own, as the many-way booleans have.
-        if matches!(self, Scene::DrilledBlock | Scene::PrimitiveRuns) {
+        if matches!(self, Scene::DrilledBlock | Scene::PrimitiveRuns | Scene::BodyRuns) {
             let mut graph = Graph::empty();
             let at = |x: f64, y: f64, z: f64| {
                 fieldform_scene::Place::At([
@@ -2441,6 +2641,51 @@ impl Scene {
                     );
                 }
                 graph.add(Node::Boolean { op: BooleanOp::Difference, inputs });
+            } else if matches!(self, Scene::BodyRuns) {
+                // Each body stamped as it is made, so the fold's order is the order written.
+                let mut doc = Document::new();
+                let mut made = 0u64;
+                let mut body = |doc: &mut Document, graph: &mut Graph, node: Node| -> NodeId {
+                    let id = graph.add(node);
+                    made += 1;
+                    doc.created.insert(id, 1_700_000_000_000_000 + made);
+                    id
+                };
+                for (row, y) in [-0.45, -0.27, -0.09, 0.09, 0.27, 0.45].into_iter().enumerate() {
+                    // Four, five, six, seven, four and five to a row.
+                    for k in 0..(4 + row as u32 % 4) {
+                        let x = -0.45 + 0.15 * f64::from(k);
+                        let s = 0.035 + 0.006 * f64::from(k);
+                        let ends = fieldform_scene::Ends::between(at(x, y, -0.05 - 0.01 * f64::from(k)), at(x + 0.03, y, 0.08));
+                        let node = match row {
+                            0 => Node::Cone { edge: Default::default(), ends, base_radius: mm(s), top_radius: mm(0.3 * s) },
+                            1 => Node::Capsule { ends, start_radius: mm(s * 0.8), end_radius: mm(s * 0.5) },
+                            2 => Node::Sphere { centre: at(x, y, 0.02 * f64::from(k)), radius: mm(s) },
+                            3 => Node::Cuboid {
+                                edge: Default::default(),
+                                centre: at(x, y, 0.0),
+                                size: [mm(s * 1.6), mm(s * 1.2), mm(s * (1.0 + 0.3 * f64::from(k)))],
+                                turn: fieldform_scene::no_turn(),
+                            },
+                            4 => Node::Torus {
+                                centre: at(x, y, 0.0),
+                                major_radius: mm(s),
+                                minor_radius: mm(0.25 * s),
+                                turn: fieldform_scene::no_turn(),
+                            },
+                            _ => Node::Cylinder { edge: Default::default(), ends, radius: mm(s * 0.7) },
+                        };
+                        body(&mut doc, &mut graph, node);
+                    }
+                    // Between the balls and the boxes, a body that is no primitive: two balls
+                    // joined, standing above the rows so it overlaps neither run.
+                    if row == 2 {
+                        let a = graph.add(Node::Sphere { centre: at(-0.02, 0.0, 0.25), radius: mm(0.035) });
+                        let b = graph.add(Node::Sphere { centre: at(0.02, 0.0, 0.27), radius: mm(0.03) });
+                        body(&mut doc, &mut graph, Node::Boolean { op: BooleanOp::Union, inputs: vec![a.into(), b.into()] });
+                    }
+                }
+                return (doc, graph, Vec::new());
             } else {
                 let mut rows = Vec::new();
                 for (row, y) in [-0.4, -0.2, 0.0, 0.2, 0.4].into_iter().enumerate() {
@@ -2473,6 +2718,49 @@ impl Scene {
                 graph.add(Node::Boolean { op: BooleanOp::Union, inputs: rows });
             }
             return (doc, graph, Vec::new());
+        }
+
+        // **Pipes as bodies**: nine on their own spokes and a ball after the fifth, nothing
+        // joining any of them.
+        if matches!(self, Scene::PipeBodies) {
+            let mut graph = Graph::empty();
+            let mut points = Vec::new();
+            // Each body stamped with the order it is made in, so the fold's order is the order
+            // written.
+            let stamp = |doc: &mut Document, id: NodeId, made: u64| {
+                doc.created.insert(id, 1_700_000_000_000_000 + made);
+            };
+            for i in 0..9u32 {
+                let turn = std::f64::consts::TAU * f64::from(i) / 9.0;
+                let (c, sn) = (turn.cos(), turn.sin());
+                let id = CurveId::new();
+                let at = |r: f64, z: f64| Point3::new(r * c * CAGE_MM, r * sn * CAGE_MM, z * CAGE_MM);
+                let spoke = Curve::polyline(
+                    id,
+                    "spoke",
+                    vec![
+                        at(0.12, 0.015 * f64::from(i)),
+                        at(0.28, 0.1 - 0.02 * f64::from(i)),
+                        at(0.46, -0.04 + 0.012 * f64::from(i)),
+                    ],
+                    false,
+                )
+                .expect("a bent line");
+                points.push(spoke.tessellate(TOLERANCE_MM));
+                doc.curves.insert(id, spoke);
+                let pipe = graph.add(Node::Pipe {
+                    curve: id.into(),
+                    radius: ParamRef::Literal((0.022 + 0.003 * f64::from(i)) * CAGE_MM),
+                });
+                // The ball is the sixth thing made.
+                stamp(&mut doc, pipe, u64::from(i) + if i < 5 { 1 } else { 2 });
+            }
+            let ball = graph.add(Node::Sphere {
+                centre: fieldform_scene::Place::At([ParamRef::Literal(0.0); 3]),
+                radius: ParamRef::Literal(0.08 * CAGE_MM),
+            });
+            stamp(&mut doc, ball, 6);
+            return (doc, graph, points);
         }
 
         // **A run**: four pipes on their own spokes, each read by the union alone, which is what
@@ -2573,6 +2861,63 @@ impl Scene {
             return (doc, graph, points);
         }
 
+        // **Blades as bodies**: nine on their own spokes and a ball after the fifth, nothing
+        // joining any of them.
+        if matches!(self, Scene::BladeBodies) {
+            let mut graph = Graph::empty();
+            let mut flats = Vec::new();
+            // Each body stamped with the order it is made in, so the fold's order is the order
+            // written.
+            let stamp = |doc: &mut Document, id: NodeId, made: u64| {
+                doc.created.insert(id, 1_700_000_000_000_000 + made);
+            };
+            for i in 0..9u32 {
+                let k = f64::from(i);
+                let turn = std::f64::consts::TAU * k / 9.0;
+                let (c, sn) = (turn.cos(), turn.sin());
+                let (inner, outer) = (0.12 * CAGE_MM, (0.30 + 0.018 * k) * CAGE_MM);
+                let half = (0.018 + 0.003 * k) * CAGE_MM;
+                let at = |r: f64, w: f64| Point3::new(r * c - w * sn, r * sn + w * c, 0.0);
+                let id = CurveId::new();
+                let blade = Curve::polyline(
+                    id,
+                    "blade",
+                    vec![at(inner, -half), at(outer, -half), at(outer, half), at(inner, half)],
+                    true,
+                )
+                .expect("a rectangle");
+                // Pre-flattened into the blade's own frame, as every profile here is handed back.
+                let world = blade.tessellate(TOLERANCE_MM);
+                let (origin, normal) = fieldform_field::plane_of(&world).expect("planar");
+                let rotation = fieldform_field::rotation_from_z(normal);
+                let into = move |p: Point3<f64>| {
+                    Point3::from(rotation.inverse_transform_vector(&(p.coords - origin.coords)))
+                };
+                let flat =
+                    fieldform_field::Profile::in_plane(&world, into, TOLERANCE_MM).expect("planar");
+                flats.push(flat.points().iter().map(|p| Point3::new(p.x, p.y, 0.0)).collect::<Vec<_>>());
+                doc.curves.insert(id, blade);
+                let body = graph.add(Node::Extrude {
+                    rims: Default::default(),
+                    outline: fieldform_scene::Outline::closed(id),
+                    sweep: fieldform_scene::Sweep::Normal,
+                    height: ParamRef::Literal((0.06 + 0.015 * k) * CAGE_MM),
+                    start: ParamRef::Literal(0.004 * k * CAGE_MM),
+                    sides: if i % 2 == 0 { fieldform_scene::Sides::One } else { fieldform_scene::Sides::Symmetric },
+                    draft: ParamRef::Literal(0.0),
+                    corners: Default::default(),
+                });
+                // The ball is the sixth thing made.
+                stamp(&mut doc, body, u64::from(i) + if i < 5 { 1 } else { 2 });
+            }
+            let ball = graph.add(Node::Sphere {
+                centre: fieldform_scene::Place::At([ParamRef::Literal(0.0); 3]),
+                radius: ParamRef::Literal(0.08 * CAGE_MM),
+            });
+            stamp(&mut doc, ball, 6);
+            return (doc, graph, flats);
+        }
+
         // **A run of the other kind**: four blades on their own spokes, extruded in Z and
         // unioned, which is what `extrude_run_distance` walks. Its own branch for the same reason
         // the pipes' is — a profile is a graph with no cage node in it.
@@ -2629,6 +2974,68 @@ impl Scene {
             }
             graph.add(Node::Boolean { op: BooleanOp::Union, inputs: ids.into_iter().map(Into::into).collect() });
             return (doc, graph, flats);
+        }
+
+        // **Thin blades as bodies**: seven on their own spokes and a ball after the fourth,
+        // nothing joining any of them.
+        if matches!(self, Scene::RibBodies) {
+            use fieldform_scene::{Outline, WallEnds, WallSide};
+            let mut graph = Graph::empty();
+            let stamp = |doc: &mut Document, id: NodeId, made: u64| {
+                doc.created.insert(id, 1_700_000_000_000_000 + made);
+            };
+            let each = [
+                (WallSide::Centre, WallEnds::Square),
+                (WallSide::Left, WallEnds::Round),
+                (WallSide::Right, WallEnds::Round),
+                (WallSide::Left, WallEnds::Square),
+                (WallSide::Centre, WallEnds::Round),
+                (WallSide::Right, WallEnds::Square),
+                (WallSide::Left, WallEnds::Round),
+            ];
+            for (i, (side, ends)) in each.into_iter().enumerate() {
+                let k = i as f64;
+                let turn = std::f64::consts::TAU * k / 7.0;
+                let (c, sn) = (turn.cos(), turn.sin());
+                let (inner, outer) = (0.14 * CAGE_MM, (0.34 + 0.02 * k) * CAGE_MM);
+                let at = |r: f64, w: f64| Point3::new(r * c - w * sn, r * sn + w * c, 0.0);
+                let id = CurveId::new();
+                let rib = if i == 3 {
+                    // A loop, so one member of a run is read through the closed branch.
+                    let half = 0.03 * CAGE_MM;
+                    Curve::polyline(id, "rib", vec![at(inner, -half), at(outer, -half), at(outer, half), at(inner, half)], true)
+                } else {
+                    // A kink part-way out, to one side or the other.
+                    let kink = (0.025 + 0.004 * k) * CAGE_MM * if i % 2 == 1 { 1.0 } else { -1.0 };
+                    Curve::polyline(id, "rib", vec![at(inner, 0.0), at(0.5 * (inner + outer), kink), at(outer, 0.0)], false)
+                }
+                .expect("a polyline");
+                doc.curves.insert(id, rib);
+                let body = graph.add(Node::Extrude {
+                    rims: Default::default(),
+                    outline: Outline::Wall {
+                        curve: id.into(),
+                        thickness: ParamRef::Literal((0.016 + 0.003 * k) * CAGE_MM),
+                        side,
+                        ends,
+                    },
+                    sweep: fieldform_scene::Sweep::Normal,
+                    height: ParamRef::Literal((0.08 + 0.02 * k) * CAGE_MM),
+                    start: ParamRef::Literal(0.0),
+                    sides: fieldform_scene::Sides::symmetric_if(i == 2),
+                    draft: ParamRef::Literal(0.0),
+                    corners: Default::default(),
+                });
+                // The ball is the fifth thing made.
+                stamp(&mut doc, body, i as u64 + if i < 4 { 1 } else { 2 });
+            }
+            let ball = graph.add(Node::Sphere {
+                centre: fieldform_scene::Place::At([ParamRef::Literal(0.0); 3]),
+                radius: ParamRef::Literal(0.09 * CAGE_MM),
+            });
+            stamp(&mut doc, ball, 5);
+            // Three places a member for its wall's polylines, which the harness builds itself.
+            return (doc, graph, vec![Vec::new(); 21]);
         }
 
         // **A run of the third kind**: four thin blades, which is what
@@ -2842,7 +3249,8 @@ impl Scene {
             | Scene::TwoSidedBegun
             | Scene::Revolved
             | Scene::RevolvedSolid
-            | Scene::RevolvedWedge) {
+            | Scene::RevolvedWedge
+            | Scene::MirroredWedge) {
             let profile = CurveId::new();
             let h = 0.30 * CAGE_MM;
             let straight =
@@ -2976,12 +3384,24 @@ impl Scene {
                 // All the way round, or two hundred degrees of it: past a half turn, so which
                 // cap is nearer changes along the way round outside the wedge.
                 let wedge = matches!(self, Scene::RevolvedWedge);
-                graph.add(Node::Revolve { rims: Default::default(),
+                let mirrored = matches!(self, Scene::MirroredWedge);
+                let revolve = graph.add(Node::Revolve { rims: Default::default(),
                     outline: fieldform_scene::Outline::closed(profile),
                     frame,
-                    angle: ParamRef::Literal(if wedge { 200.0 } else { 360.0 }),
+                    angle: ParamRef::Literal(if wedge { 200.0 } else if mirrored { 90.0 } else { 360.0 }),
                     sides: fieldform_scene::AngleSides::One,
                 });
+                if mirrored {
+                    // In y = 0, which holds the half-plane the section is drawn in.
+                    graph.add(Node::Mirror {
+                        input: revolve.into(),
+                        frame: fieldform_scene::Frame::At {
+                            origin: [ParamRef::Literal(0.0); 3],
+                            axis: [ParamRef::Literal(0.0), ParamRef::Literal(1.0), ParamRef::Literal(0.0)],
+                        },
+                        join: true,
+                    });
+                }
             }
             // The profile flattened into its own frame, which is what the shader is handed.
             // Built through `Profile` rather than by repeating the arithmetic, for the same
@@ -3006,7 +3426,11 @@ impl Scene {
                 fieldform_field::Profile::in_plane(&world, into, 1e-3).expect("planar")
             } else {
                 // All the way round unless the scene is the wedge, as the node above says.
-                fieldform_field::Profile::about_axis(&world, into, !matches!(self, Scene::RevolvedWedge))
+                fieldform_field::Profile::about_axis(
+                    &world,
+                    into,
+                    !matches!(self, Scene::RevolvedWedge | Scene::MirroredWedge),
+                )
                     .expect("clear of the axis")
             };
             let spine: Vec<Point3<f64>> = flat
@@ -4521,7 +4945,7 @@ impl Scene {
                 text: written,
                 frame: fieldform_scene::Frame::default(),
                 size: [side, side, side],
-                divisor: lit(divisor),
+                divisor: fieldform_scene::WrittenDivisor::Typed(lit(divisor)),
                 claim: fieldform_scene::WrittenClaim::LowerBound,
             });
             return (doc, graph, Vec::new());
@@ -5233,15 +5657,19 @@ impl Scene {
         match self {
             // Returned above with a graph of its own, so it never reaches this pipe or this cage.
             Scene::SpokedPipes
+            | Scene::PipeBodies
             | Scene::BlendedSpokedPipes
             | Scene::TaperedSpokedPipes
             | Scene::BlendedTaperedSpokedPipes
             | Scene::DrilledBlock
             | Scene::PrimitiveRuns
+            | Scene::BodyRuns
             | Scene::BlendedPrimitiveRuns
             | Scene::BlendedCapsuleFrame
             | Scene::SpokedBlades
+            | Scene::BladeBodies
             | Scene::SpokedRibs
+            | Scene::RibBodies
             // Each returned its twin's document before anything here was built.
             | Scene::ThinBaked
             | Scene::ThinTubeBaked
@@ -5255,6 +5683,7 @@ impl Scene {
             | Scene::ThinRevolvedAcross
             | Scene::ThinRevolvedWedge
             | Scene::RevolvedWedge
+            | Scene::MirroredWedge
             | Scene::ThinSwept
             | Scene::ThinSweptScaled
             | Scene::SharpDraft
@@ -5262,6 +5691,7 @@ impl Scene {
             | Scene::DraftedTailBaked
             | Scene::DraftedWallSweep
             | Scene::ImportedMesh
+            | Scene::MeshBodies
             | Scene::CageOnly
             | Scene::CreasedCage
             | Scene::ConformalInfill

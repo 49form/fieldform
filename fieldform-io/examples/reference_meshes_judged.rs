@@ -18,7 +18,11 @@
 //! `TRUTH=1` judges against the part compiled at a hundredth of the chord instead of the field
 //! the mesh was made from. `AS_MESHED=1` leaves out the shape pass, which is how a fault the mesher makes is told apart
 //! from one a pass after it makes; `FOLDS=1` counts every triangle facing into the part, not the
-//! judge's sample, and groups them by 10 mm box with the thinnest and longest of each.
+//! judge's sample, and groups them by 10 mm box with the thinnest and longest of each;
+//! `FOLD_DETAIL=1` adds each one's corners' and middle's readings in chords and its normal against
+//! the field's gradient there, and `NEAR=x,y,z,r` lists every triangle with a corner within `r` of
+//! the point. `WHERE=1` also prints the box the part is meshed in, and `CLUSTERS=1` each vertex
+//! more than three chords off.
 
 use std::time::Instant;
 
@@ -65,6 +69,9 @@ fn main() {
                     }
                 }
             };
+            if std::env::var_os("WHERE").is_some() {
+                println!("    box {:?} to {:?}", lo.coords.as_slice(), hi.coords.as_slice());
+            }
             let only = std::env::var("DETAILS").unwrap_or_default();
             for detail in [MeshDetail::Coarse, MeshDetail::Normal, MeshDetail::Full] {
                 if !only.is_empty() && !only.contains(detail.label()) {
@@ -182,9 +189,39 @@ fn main() {
                             let corners =
                                 t.map(|i| mesh.normals[i as usize].dot(&g)).into_iter().fold(1.0_f64, f64::min);
                             folds.push((n.norm() / (longest * longest), longest / chord, corners, middle));
+                            if std::env::var_os("FOLD_DETAIL").is_some() {
+                                let d = |p: Point3<f64>| fieldform_field::ScalarField::distance(&field, p) / chord;
+                                let un = n.normalize();
+                                println!(
+                                    "      at {:?}: corners read {:+.2} {:+.2} {:+.2}, middle {:+.2}; normal·grad at corners {:+.2} {:+.2} {:+.2}, middle {:+.2}; edges {:.1} {:.1} {:.1}",
+                                    middle.coords.map(|v| (v * 100.0).round() / 100.0).as_slice(),
+                                    d(a), d(b), d(c), d(middle),
+                                    un.dot(&gradient(a)), un.dot(&gradient(b)), un.dot(&gradient(c)), un.dot(&g),
+                                    (b - a).norm() / chord, (c - b).norm() / chord, (a - c).norm() / chord,
+                                );
+                            }
                         }
                     }
                     println!("    {} facing in over every triangle", folds.len());
+                    // `NEAR=x,y,z,r`: every triangle with a corner within `r` of the point, its
+                    // corners and its unit normal, for drawing a fold by hand.
+                    if let Ok(near) = std::env::var("NEAR") {
+                        let v: Vec<f64> = near.split(',').map(|s| s.parse().unwrap()).collect();
+                        let (c, r) = (Point3::new(v[0], v[1], v[2]), v[3]);
+                        for t in &mesh.triangles {
+                            let ps = t.map(|i| mesh.positions[i as usize]);
+                            if ps.iter().any(|p| (p - c).norm() < r) {
+                                let n = (ps[1] - ps[0]).cross(&(ps[2] - ps[0])).normalize();
+                                let rel = ps.map(|p| (p - c).map(|x| (x * 1000.0).round() / 1000.0));
+                                println!(
+                                    "      tri {:?} {:?} {:?} n {:+.2} {:+.2} {:+.2}",
+                                    t, rel[0].as_slice(), rel[1].as_slice(), n.x, n.y, n.z
+                                );
+                                let _ = rel[2];
+                                println!("        third {:?}", rel[2].as_slice());
+                            }
+                        }
+                    }
                     let mut boxes: std::collections::BTreeMap<[i64; 3], (usize, f64, f64, f64)> = Default::default();
                     for (aspect, long, corners, at) in &folds {
                         let k = [(at.x / 10.0).floor() as i64, (at.y / 10.0).floor() as i64, (at.z / 10.0).floor() as i64];
@@ -210,6 +247,7 @@ fn main() {
                         let p = *p;
                         let d = fieldform_field::ScalarField::distance(&field, p);
                         if d.abs() > 3.0 * chord {
+                            println!("    vertex {:?} reads {:+.4} mm", p.coords.as_slice(), d);
                             let k = [(p.x / 10.0).floor() as i64, (p.y / 10.0).floor() as i64, (p.z / 10.0).floor() as i64];
                             let e = boxes.entry(k).or_default();
                             if d < 0.0 { e.0 += 1 } else { e.1 += 1 }

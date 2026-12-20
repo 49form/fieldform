@@ -52,6 +52,18 @@ A "where and which way" is a frame; blocks that take one take it the same way. L
 procedural: nothing is stored, and a beam lattice on a rectangular map reports a true distance where
 a minimal surface does not. Grade a lattice by driving its wall, density or strut with a ramp.
 
+## Written fields
+
+`expression text="…" size=…` is a body written as arithmetic over `x`, `y`, `z`. Its value is divided
+by a **divisor** so it never claims more room than there is, and the block measures that divisor
+itself (`divisor=measured`, which is what a block gets when the key is left out). Do not reckon a
+slope by hand and do not divide the text by one: write the formula to rise one millimetre a
+millimetre where its surface is, leave the divisor measured, and keep the region (`size=`) close
+round the shape, since the divisor covers the steepest place anywhere in it. A written field is not
+finished until `check` says nothing of it: `expression_overstates` means rays pass through it, and
+`expression_reads_short` means blends, offsets and shells on it come out larger than typed, with
+the place the formula is steepest named so it can be rewritten.
+
 ## What refuses, and why
 
 - An unknown key is refused by name, with the keys the verb does read.
@@ -69,7 +81,9 @@ a minimal surface does not. Grade a lattice by driving its wall, density or stru
 `measure` gives volume, area, centroid and bounds with the resolution it was computed at. `sample`
 gives the field's value at points (negative inside, positive outside, in millimetres where the
 distance is true). `check` lists empty slots, unresolved parameters, hidden bodies, ingredients
-drawn beside the block that reads them, and approximate blends. `snapshot` returns a picture of the
+drawn beside the block that reads them, and approximate blends, and, as `thin_surface`, a
+Tessellate block whose last mesh has surface on walls thinner than its smallest cell, where the
+mesh may fray: a finer detail meshes them. `snapshot` returns a picture of the
 document as it stands, so it waits for a shader the driver is still compiling, which can take many
 seconds on a large part; `session_info` reports that as `compiling`. Use `expect target=… volume=…
 tol=…` inside a `run` to make a line fail unless the result matches a closed form; the examples do

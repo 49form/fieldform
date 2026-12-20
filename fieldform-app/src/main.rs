@@ -812,17 +812,42 @@ impl eframe::App for App {
         traced::join_shader_workers();
     }
 
-    /// Answers the agent while the window is minimised.
+    /// Answers the agent while the window is minimised, and brings a run by script its window
+    /// back.
     ///
     /// **A minimised window gets no `ui` pass**, and `ui` is where [`App::drive_agent`] runs, so a
     /// host whose window was minimised answered nothing: a call sat until the client gave up, with
     /// the process alive and idle. eframe still runs this hook when the window is hidden and a
     /// repaint is asked for, and the agent's listener asks for one with every call. While the
     /// window is shown it does nothing, so the order the frame keeps for everything else stands.
+    ///
+    /// **And a script's lines run in `ui` too**, with every picture it waits for drawn there. A
+    /// run whose window was minimised part way stopped where it was, for good, the process idle
+    /// and nothing said: the last frame had asked for another, the next pass was this hook alone,
+    /// and nothing asked again. A run needs frames, so its window is restored and the run goes
+    /// on; said once, since a window coming back unasked wants a reason.
+    ///
+    /// **Only a window that has drawn a frame.** One minimised before its first is not
+    /// restored from here: the interface's own first textures were made on a pass that painted
+    /// nothing, and the first frame after a restore then updates a texture that was never
+    /// allocated, which the windowing layer answers by panicking. Its run is driven from here
+    /// instead, as the agent is: every line that needs no picture runs, and a line that waits
+    /// for one is refused when its wait runs out, by name, where it used to wait for good.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.agent_link.window_hidden = ctx.input(|i| i.viewport().minimized == Some(true));
         if self.agent_link.window_hidden {
             self.drive_agent();
+            if self.scripting.script.is_some() && self.scripting.drawn {
+                if !self.scripting.restored {
+                    self.scripting.restored = true;
+                    self.say("The window was minimised, and a minimised window draws no frames: restored, so the run can go on");
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.request_repaint();
+            } else if self.scripting.script.is_some() {
+                self.drive_snap(ctx);
+                self.drive_script(ctx);
+            }
         }
     }
 
@@ -933,6 +958,7 @@ impl eframe::App for App {
         // The whole frame's CPU time, for the perf line: what the interface itself costs,
         // separately from what the trace does.
         let frame_started = std::time::Instant::now();
+        self.scripting.drawn = true;
         // First, before this frame asks anything of a GPU that may be gone: a loss found by
         // egui's own submit is answered here, before the next paint uploads anything, and one
         // found on a worker by whichever of this and the call at the end comes first.

@@ -2198,6 +2198,23 @@ fn an_imported_mesh_measures_the_volume_it_encloses_before_and_after_a_save() {
     let _ = std::fs::remove_file(&saved);
 }
 
+/// **Opening a document takes the splash down.** It is over everything the viewport draws until
+/// a click in the viewport or a change to the part, and an open was neither: the document was
+/// drawn under the wordmark until somebody clicked on it.
+#[test]
+fn opening_a_document_takes_the_splash_down() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("sphere radius=10 'ball'");
+    let saved = std::env::temp_dir().join(format!("fieldform-splash-{}.fform", std::process::id()));
+    app.run_command(&format!("saveas file=\"{}\"", saved.to_string_lossy().replace('\\', "/")));
+    app.run_command("new");
+    app.splash_shown = true;
+    app.run_command(&format!("open file=\"{}\"", saved.to_string_lossy().replace('\\', "/")));
+    assert!(!app.splash_shown, "the opened document is what is on show: {}", last_said(&app));
+    let _ = std::fs::remove_file(&saved);
+}
+
 /// **An import line's `as=` and `unit=` are that line's**: they read the file the way it says and
 /// leave the dialog's settings as they were, so the next line that says neither reads the
 /// session's -- a cage, in metres, at start -- and not whatever the line before it typed.
@@ -5170,6 +5187,27 @@ fn reads_and_combs_are_nodes_of_the_graph_wired_from_what_they_read() {
     assert_eq!(wired(Kind::Comb(on_curve)), vec![crate::graph_view::curve_id(bend)], "the comb, from its curve");
     let on_section = app.doc.combs.iter().find(|c| c.section.is_some()).expect("the section comb").id;
     assert_eq!(wired(Kind::Comb(on_section)), vec![ball], "the section comb, from its body");
+}
+
+/// **A block's padlock is in both views** (item 198): the graph's node for every block carries
+/// the lock its row shows, open or closed, and what cannot be locked -- a named number -- carries
+/// none, so the node draws no padlock.
+#[test]
+fn every_blocks_node_carries_its_lock_and_a_named_number_none() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("param name=r value=4");
+    app.run_command("sphere radius=r 'ball'");
+    app.run_command("cube size=10,10,10 centre=30,0,0 'box'");
+    app.run_command("lock target=box");
+    let (ball, boxed) = (app.node_named("ball").expect("made"), app.node_named("box").expect("made"));
+    assert!(app.doc.is_locked(boxed) && !app.doc.is_locked(ball), "{}", last_said(&app));
+    let (model, _) = app.graph_model();
+    let lock_of = |id: NodeId| model.nodes.iter().find(|n| n.id == id).map(|n| n.locked);
+    assert_eq!(lock_of(ball), Some(Some(false)), "an unlocked block's node has an open padlock");
+    assert_eq!(lock_of(boxed), Some(Some(true)), "a locked block's node has a closed one");
+    let r = crate::graph_view::number_id(app.doc.parameter_named("r").expect("r"));
+    assert_eq!(lock_of(r), Some(None), "a named number has no padlock");
 }
 
 /// **Every block is in the graph as well as the notebook** (the owner's rule, 2026-11-29; backlog

@@ -777,7 +777,184 @@ pub(crate) fn improve_shape_cancellable(
         }
         total += made;
     }
+    // What a flip could not mend, a collapse may. Charged as a flip pass is: an incidence list
+    // a vertex and the triangles' flags are the same order of memory.
+    for _ in 0..MOST_MEND_PASSES {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let _held = cancel.hold(per_pass)?;
+        let made = mend_pass(mesh, field, tolerance_mm);
+        if made == 0 {
+            break;
+        }
+        total += made;
+    }
     Some(total)
+}
+
+/// How many times [`mend_pass`] is run: each mends one fold per neighbourhood, and a fan of
+/// folds round one vertex is mended a triangle a pass.
+const MOST_MEND_PASSES: usize = 4;
+
+/// Whether a triangle faces into the part: disagreeing with its corners' own normals, which the
+/// mesh holds, and then with the field, which is asked only of those.
+fn folded(mesh: &FieldMesh, field: &(dyn ScalarField + Sync), t: [u32; 3]) -> bool {
+    let p = |v: u32| mesh.positions[v as usize];
+    let facing = t.iter().map(|v| mesh.normals[*v as usize]).sum::<Vector3<f64>>();
+    (p(t[1]) - p(t[0])).cross(&(p(t[2]) - p(t[0]))).dot(&facing) <= 0.0 && !faces_outward(field, p(t[0]), p(t[1]), p(t[2]))
+}
+
+/// **A fold no flip can mend, mended by collapsing an edge of the triangle that faces in**
+/// (backlog item 149). Where a pit narrower than a cell -- the point of a drilled hole -- meets
+/// the mesher's floor, several cells' vertices are kept on the one face they share, and the
+/// triangles between them lie flat in it, overlapping, some face down. Every corner is on the
+/// surface; it is the order they are joined in that is wrong, and a flip only ever swaps one
+/// diagonal of a pair for the other, which there leaves one of the pair facing in. Taking one of
+/// the fold's corners away undoes the overlap.
+///
+/// An edge of a folded triangle is collapsed into one of its ends, the end that stays not moved,
+/// so nothing is placed anywhere it was not: shortest edge first, and each end in turn. Taken
+/// only where the edge is shared by exactly two triangles, where it passes the link condition
+/// the reduce pass holds a collapse to, and where every triangle it changes faces out and stands
+/// no further off the surface than the tolerance or the triangles it replaces (see
+/// [`mend_by_collapse`]). So a mend takes the folded triangle away and leaves nothing facing in
+/// that was not already.
+///
+/// One mend per neighbourhood per pass, since a triangle changed by one has stale neighbours
+/// for the next. Vertices a collapse leaves unused are left in the list, as [`weld`] leaves them.
+fn mend_pass(mesh: &mut FieldMesh, field: &(dyn ScalarField + Sync), tolerance_mm: f64) -> usize {
+    let candidates: Vec<usize> = {
+        let mesh: &FieldMesh = mesh;
+        (0..mesh.triangles.len()).into_par_iter().filter(|&i| folded(mesh, field, mesh.triangles[i])).collect()
+    };
+    if candidates.is_empty() {
+        return 0;
+    }
+    let mut around: Vec<Vec<usize>> = vec![Vec::new(); mesh.positions.len()];
+    for (i, t) in mesh.triangles.iter().enumerate() {
+        for &v in t {
+            around[v as usize].push(i);
+        }
+    }
+    let mut gone = vec![false; mesh.triangles.len()];
+    let mut touched = vec![false; mesh.positions.len()];
+    let mut made = 0;
+    for i in candidates {
+        let t = mesh.triangles[i];
+        if gone[i] || t.iter().any(|&v| touched[v as usize]) {
+            continue;
+        }
+        let p = |v: u32| mesh.positions[v as usize];
+        let mut edges = [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])];
+        edges.sort_by(|x, y| (p(x.0) - p(x.1)).norm().total_cmp(&(p(y.0) - p(y.1)).norm()));
+        let mended = edges.iter().flat_map(|&(a, b)| [(a, b), (b, a)]).find_map(|(keep, go)| {
+            mend_by_collapse(mesh, field, tolerance_mm, &around, &gone, keep, go)
+        });
+        let Some((keep, go, dying, changed)) = mended else {
+            continue;
+        };
+        for &d in &dying {
+            gone[d] = true;
+        }
+        for &(c, ref tri) in &changed {
+            mesh.triangles[c] = *tri;
+            around[keep as usize].push(c);
+        }
+        for &c in dying.iter().chain(changed.iter().map(|(c, _)| c)) {
+            for &v in &mesh.triangles[c] {
+                touched[v as usize] = true;
+            }
+        }
+        touched[go as usize] = true;
+        made += 1;
+    }
+    if made > 0 {
+        let mut k = 0;
+        mesh.triangles.retain(|_| {
+            k += 1;
+            !gone[k - 1]
+        });
+    }
+    made
+}
+
+/// The edge `keep`-`go` collapsed into `keep`, if it mends: the triangles that go and the ones
+/// that change, each with what it becomes. See [`mend_pass`].
+#[allow(clippy::type_complexity)]
+fn mend_by_collapse(
+    mesh: &FieldMesh,
+    field: &(dyn ScalarField + Sync),
+    tolerance_mm: f64,
+    around: &[Vec<usize>],
+    gone: &[bool],
+    keep: u32,
+    go: u32,
+) -> Option<(u32, u32, Vec<usize>, Vec<(usize, [u32; 3])>)> {
+    let live = |v: u32| around[v as usize].iter().copied().filter(|&i| !gone[i]);
+    let dying: Vec<usize> = live(go).filter(|&i| mesh.triangles[i].contains(&keep)).collect();
+    if dying.len() != 2 {
+        return None;
+    }
+    // The link condition: what the two ends share is exactly what the two dying triangles hold
+    // opposite the edge, or the collapse pinches two sheets together.
+    let ring = |v: u32| -> HashSet<u32> {
+        live(v).flat_map(|i| mesh.triangles[i]).filter(|&x| x != keep && x != go).collect()
+    };
+    let shared: HashSet<u32> = ring(keep).intersection(&ring(go)).copied().collect();
+    let opposite: HashSet<u32> =
+        dying.iter().flat_map(|&i| mesh.triangles[i]).filter(|&x| x != keep && x != go).collect();
+    if shared != opposite {
+        return None;
+    }
+    let p = |v: u32| mesh.positions[v as usize];
+    let others: Vec<usize> = live(go).filter(|i| !dying.contains(i)).collect();
+    // **Held to the tolerance, or to how far the triangles it replaces already stray, whichever
+    // is more.** A fold where a pit is narrower than the floor cell lies flat across the pit, as
+    // deep off the surface as the pit is below the cell's face -- 3.8 tolerances at a drill's
+    // point -- and no mend that adds no vertex can follow the pit closer. Held to the tolerance
+    // alone, every mend there was refused; held to what was there, a mend never takes the mesh
+    // further from the surface than it already stood.
+    let allowed = dying
+        .iter()
+        .chain(&others)
+        .map(|&i| {
+            let [a, b, c] = mesh.triangles[i].map(p);
+            stands_off(field, a, b, c, tolerance_mm)
+        })
+        .fold(tolerance_mm, f64::max);
+    // A millionth over it is let through: a changed triangle whose worst sample is the one the
+    // allowance was read from reads it again a rounding apart, and was refused for that alone at
+    // a drill's point, which kept three folds.
+    let allowed = allowed * (1.0 + 1e-6);
+    let mut changed = Vec::new();
+    for i in others {
+        let tri = mesh.triangles[i].map(|v| if v == go { keep } else { v });
+        let (a, b, c) = (p(tri[0]), p(tri[1]), p(tri[2]));
+        if (b - a).cross(&(c - a)).norm() == 0.0
+            || !faces_outward(field, a, b, c)
+            || stands_off(field, a, b, c, tolerance_mm) > allowed
+        {
+            return None;
+        }
+        changed.push((i, tri));
+    }
+    Some((keep, go, dying, changed))
+}
+
+/// The furthest a triangle stands off the field at the rows [`within_tolerance`] samples it at,
+/// a tolerance apart up to [`MOST_ROWS`].
+fn stands_off(field: &(dyn ScalarField + Sync), p0: Point3<f64>, p1: Point3<f64>, p2: Point3<f64>, tolerance_mm: f64) -> f64 {
+    let longest = (p1 - p0).norm().max((p2 - p1).norm()).max((p0 - p2).norm());
+    let rows = ((longest / tolerance_mm.max(1e-9)).ceil() as usize).clamp(1, MOST_ROWS);
+    let mut worst: f64 = 0.0;
+    for i in 0..=rows {
+        for j in 0..=(rows - i) {
+            let (u, v) = (i as f64 / rows as f64, j as f64 / rows as f64);
+            worst = worst.max(field.distance(p0 + (p1 - p0) * u + (p2 - p0) * v).abs());
+        }
+    }
+    worst
 }
 
 /// The smallest angle in a triangle, in radians. Sixty degrees is equilateral; near zero is a
@@ -2452,5 +2629,51 @@ mod tests {
         count.values().filter(|&&n| n == 1).count()
     }
 
-}
+    /// A plate with a hole drilled into it, the hole's point a 118-degree cone, laid where one of
+    /// a reference part's four drillings is and meshed in that part's own box at Normal, so the
+    /// mesher's cells fall on the point as they did there (backlog item 149).
+    struct DrilledPlate;
+    impl ScalarField for DrilledPlate {
+        fn distance(&self, p: Point3<f64>) -> f64 {
+            let apex = Point3::new(142.875, 98.425, 3.1723);
+            let plate = {
+                let (lo, hi) = (Point3::new(130.0, 85.0, -5.0), Point3::new(155.0, 110.0, 12.7));
+                let q = (p - nalgebra::center(&lo, &hi)).abs() - (hi - lo) * 0.5;
+                q.sup(&Vector3::zeros()).norm() + q.max().min(0.0)
+            };
+            let q = p - apex;
+            let r = q.x.hypot(q.y);
+            let bore = (r - 3.175).max((2.1723 - p.z).max(p.z - 14.7));
+            let half = 19.1854f64.atan2(14.7 - apex.z);
+            let (s, c) = (half.sin(), half.cos());
+            let cone = if r * s + q.z * c < 0.0 { r.hypot(q.z) } else { r * c - q.z * s };
+            plate.max(-bore.max(cone))
+        }
+    }
 
+    /// **A drill's point narrower than the mesher's floor is meshed with nothing facing in, and
+    /// its vertices on the surface** (backlog item 149). Under the point several cells keep their
+    /// vertices on the one face they share and the triangles between lie flat in it, overlapping:
+    /// the flips mend none of them, which is the control, and the mend leaves none. And no vertex
+    /// stands more than about a chord off, where the steps onto the surface used to be clamped
+    /// once at the end and left one 0.31 mm, three and a half chords, inside the material.
+    #[test]
+    fn a_drills_point_narrower_than_the_floor_is_meshed_with_nothing_facing_in() {
+        let tolerance = fieldform_scene::MeshDetail::Normal.tolerance(330.0);
+        let bounds = (Point3::new(-165.0, -120.0, -130.0), Point3::new(165.0, 120.0, 20.0));
+        let mut mesh = crate::tessellate(&DrilledPlate, bounds, &tolerance, false, false, &crate::Cancel::new(), &crate::Progress::new())
+            .expect("not cancelled")
+            .mesh;
+        let worst = mesh.positions.iter().map(|p| DrilledPlate.distance(*p).abs()).fold(0.0, f64::max);
+        assert!(worst < 1.5 * tolerance.chord_mm, "a vertex {worst} mm off");
+
+        let facing_in = |mesh: &FieldMesh| mesh.triangles.len() - facing_outward(mesh, &DrilledPlate);
+        relax(&mut mesh, &DrilledPlate, tolerance.chord_mm);
+        while flip_pass(&mut mesh, &DrilledPlate, tolerance.chord_mm) > 0 {}
+        let flipped = facing_in(&mesh);
+        assert!(flipped > 0, "the control: the flips alone leave the point's folds");
+        while mend_pass(&mut mesh, &DrilledPlate, tolerance.chord_mm) > 0 {}
+        assert_eq!(facing_in(&mesh), 0, "{flipped} facing in before the mend");
+        assert_eq!(shared_by_more_than_two(&mesh), 0);
+    }
+}

@@ -346,6 +346,7 @@ pub(crate) fn sources(
             references: Vec::new(),
             slots: Vec::new(),
             eye: None,
+            locked: None,
             kind: Kind::Number,
             number: Some(Number {
                 value: doc.parameter_value(p.id).unwrap_or(f64::NAN),
@@ -377,6 +378,7 @@ pub(crate) fn sources(
             references: Vec::new(),
             slots: Vec::new(),
             eye: None,
+            locked: None,
             number: None,
             status: Status::Ok,
             family: Block::Curve(c).family(graph),
@@ -393,6 +395,7 @@ pub(crate) fn sources(
             references: Vec::new(),
             slots: Vec::new(),
             eye: None,
+            locked: None,
             number: None,
             status: Status::Ok,
             kind: Kind::Surface,
@@ -478,6 +481,7 @@ pub(crate) fn sources(
                 references,
                 slots,
                 eye: eye(id),
+                locked: Some(doc.is_locked(id)),
                 number: None,
                 kind: Kind::Block,
                 status: statuses.node(id),
@@ -502,6 +506,8 @@ pub(crate) struct Outcome {
     pub(crate) open_in_notebook: Option<NodeId>,
     /// An eye was clicked: the application turns that block's visibility over, as its row's eye does.
     pub(crate) eye: Option<NodeId>,
+    /// A padlock was clicked: the application turns that block's lock over, as its row's does.
+    pub(crate) lock: Option<NodeId>,
     /// Registry commands the canvas asks for: the application dispatches them.
     pub(crate) commands: Vec<(&'static str, Args)>,
 }
@@ -854,7 +860,7 @@ impl GraphView {
                 font.clone(),
                 visuals.strong_text_color(),
             );
-            // From the right edge: the V of a variable, then the eye.
+            // From the right edge: the V of a variable, then the eye, then the padlock.
             let mut slot = 11.0_f32;
             if n.variable {
                 let v = egui::Rect::from_center_size(
@@ -884,6 +890,24 @@ impl GraphView {
                     out.eye = Some(n.id);
                 }
                 e.on_hover_text(if on { "Hide" } else { "Show" });
+                slot += 19.0;
+            }
+            if let Some(locked) = n.locked {
+                let lock = egui::Rect::from_center_size(
+                    header.right_center() - egui::vec2(slot * self.zoom, 0.0),
+                    egui::vec2(16.0, 16.0) * self.zoom.max(0.6),
+                );
+                let l = ui.interact(lock, ui.id().with(("graph_lock", n.id)), egui::Sense::click());
+                let colour = crate::blocks::list::lock_colour(&visuals, locked, l.hovered());
+                crate::blocks::list::paint_lock(&painter, lock.center(), self.zoom.max(0.6), colour, locked);
+                if l.clicked() {
+                    out.lock = Some(n.id);
+                }
+                l.on_hover_text(if locked {
+                    "Locked: this block cannot be deleted or used in another block. Click to unlock."
+                } else {
+                    "Click to lock: a locked block cannot be deleted or used in another block."
+                });
             }
             response.context_menu(|ui| {
                 if ui.button("Show what feeds this").clicked() {

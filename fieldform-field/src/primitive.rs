@@ -164,6 +164,11 @@ impl ScalarField for Cuboid {
     fn normalization(&self) -> Normalization {
         Normalization::Distance
     }
+
+    /// Half its smallest side where its surface may pass, as a cutter (backlog item 151).
+    fn hollow_within(&self, lo: Point3<f64>, hi: Point3<f64>) -> Option<f64> {
+        round_detail(self, lo, hi, 0.5 * self.size.x.min(self.size.y).min(self.size.z))
+    }
 }
 
 /// The direction straight out from the +Z axis, or `None` on the axis itself where there is
@@ -966,6 +971,12 @@ pub struct EdgedCuboid {
 }
 
 impl ScalarField for EdgedCuboid {
+    /// Half its smallest side where its surface may pass, as a cutter (backlog item 151).
+    fn hollow_within(&self, lo: Point3<f64>, hi: Point3<f64>) -> Option<f64> {
+        let s = self.cuboid.size;
+        round_detail(self, lo, hi, 0.5 * s.x.min(s.y).min(s.z))
+    }
+
     fn distance(&self, p: Point3<f64>) -> f64 {
         let d = self.cuboid.axis_distances(p);
         edged(&[d.x, d.y, d.z], self.edge)
@@ -1336,6 +1347,8 @@ enum ConeCut {
 pub struct EdgedCone {
     segment: Segment,
     cut: ConeCut,
+    /// The larger end's radius, which is what it says as its detail, as a plain cone does.
+    radius: f64,
 }
 
 impl EdgedCone {
@@ -1363,7 +1376,7 @@ impl EdgedCone {
         } else {
             ConeCut::Family { hard: t.hard(), corners: t.corners(), reach: edge.reach, exponent: edge.exponent }
         };
-        Some(Self { segment, cut })
+        Some(Self { segment, cut, radius: cone.base_radius.max(cone.top_radius) })
     }
 }
 
@@ -1393,6 +1406,13 @@ impl ScalarField for EdgedCone {
         }
     }
 
+    // **Its radius, as a plain cone's and an edged cylinder's** (backlog item 151): a hole cut by
+    // a cone with rounded edges was missed between every edge where the same cone unrounded was
+    // found.
+    fn detail_within(&self, lo: Point3<f64>, hi: Point3<f64>) -> Option<f64> {
+        round_detail(self, lo, hi, self.radius)
+    }
+
     fn lipschitz(&self) -> f64 {
         1.0
     }
@@ -1417,6 +1437,40 @@ mod edged_cone_tests {
 
     fn tilted(rb: f64, rt: f64) -> Cone {
         Cone { base: Point3::new(1.0, -2.0, -8.0), top: Point3::new(4.0, 3.0, 9.0), base_radius: rb, top_radius: rt }
+    }
+
+    /// A plate 2 mm thick with a rounded cone taken out of it, saying the cone's detail as a
+    /// boolean does -- or not, for the control.
+    struct ConeHole {
+        cone: EdgedCone,
+        says: bool,
+    }
+    impl ScalarField for ConeHole {
+        fn distance(&self, p: Point3<f64>) -> f64 {
+            (p.z.abs() - 1.0).max(-self.cone.distance(p))
+        }
+        fn detail_within(&self, lo: Point3<f64>, hi: Point3<f64>) -> Option<f64> {
+            if self.says { self.cone.detail_within(lo, hi) } else { None }
+        }
+    }
+
+    /// **A hole cut by a cone with rounded edges is found between every edge, as a plain cone's
+    /// is** (backlog item 151): told the cone's radius, the mesher divides round the hole until a
+    /// grid line passes through it, and the silent control misses it whole.
+    #[test]
+    fn a_hole_cut_by_a_rounded_cone_is_found_between_every_edge() {
+        use crate::{mesh_field_adaptive, MeshTolerance};
+        let (x, y) = (5.3, 9.7);
+        let cone = Cone { base: Point3::new(x, y, -5.0), top: Point3::new(x, y, 5.0), base_radius: 1.5, top_radius: 1.3 };
+        let tol = MeshTolerance { chord_mm: 0.05, angle_deg: 20.0, max_edge_mm: 0.0, min_cell_mm: 0.25 };
+        let bounds = (Point3::new(-32.0, -32.0, -32.0), Point3::new(32.0, 32.0, 32.0));
+        let on_the_wall = |says: bool| {
+            let field = ConeHole { cone: EdgedCone::new(cone, Edge { reach: 0.3, exponent: 2.0 }).expect("room"), says };
+            let mesh = mesh_field_adaptive(&field, bounds, &tol);
+            mesh.positions.iter().filter(|p| p.z.abs() < 0.9 && (p.x - x).hypot(p.y - y) < 1.8).count()
+        };
+        assert!(on_the_wall(true) >= 8, "the cone's hole has {} vertices on its wall", on_the_wall(true));
+        assert_eq!(on_the_wall(false), 0, "the control should miss the hole: the grid found it unasked");
     }
 
     /// **A rounded cone is its inset cone grown by a ball** -- held against the hard `Cone` of

@@ -502,7 +502,7 @@ fn check_reports_a_problem_and_inspect_names_a_blocks_readers() {
 #[test]
 fn check_reports_an_expression_that_overstates_with_the_divisor_that_keeps_its_claim() {
     let Some(mut app) = headless_app() else { return };
-    run(&mut app, "expression text=\"2 * (sqrt(x*x + y*y + z*z) - 10)\" size=30,30,30 claim=bound 'doubled'");
+    run(&mut app, "expression text=\"2 * (sqrt(x*x + y*y + z*z) - 10)\" size=30,30,30 claim=bound divisor=1 'doubled'");
     let c = read(&mut app, "check", serde_json::json!({}));
     let found = c["problems"].as_array().unwrap().iter().find(|p| p["code"] == "expression_overstates").cloned();
     let found = found.unwrap_or_else(|| panic!("an overstating expression is a problem: {c}"));
@@ -523,6 +523,81 @@ fn check_reports_an_expression_that_overstates_with_the_divisor_that_keeps_its_c
         !c["problems"].as_array().unwrap().iter().any(|p| p["code"] == "expression_overstates"),
         "divided by two it keeps its claim: {c}"
     );
+}
+
+/// **A written field made with no divisor measures its own, and `check` has nothing to say of
+/// it** (backlog item 195). The two texts that were each a problem with a divisor typed -- a
+/// sphere at twice its distance left at one, an eight-faced solid divided by five in its text --
+/// are no problem with the key left out: the first is divided by what it rises, the second by
+/// what is left of its slope after the five. The echo says the divisor is measured, and a typed
+/// one is still what is typed.
+#[test]
+fn check_says_nothing_of_a_written_field_whose_block_measures_its_divisor() {
+    let Some(mut app) = headless_app() else { return };
+    run(&mut app, "expression text=\"2 * (sqrt(x*x + y*y + z*z) - 10)\" size=30,30,30 claim=bound 'doubled'");
+    run(&mut app, "expression text=\"(abs(x) + abs(y) + abs(z) - 20) / 5\" size=60,60,60 claim=bound 'fifth'");
+    let c = read(&mut app, "check", serde_json::json!({}));
+    let said: Vec<&serde_json::Value> = c["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["code"].as_str().is_some_and(|code| code.starts_with("expression_")))
+        .collect();
+    assert!(said.is_empty(), "measured, neither overstates nor reads short: {said:?}");
+    let graph = app.part_graph().clone();
+    for (id, node) in graph.nodes() {
+        let Node::Expression { divisor, .. } = node else { continue };
+        assert_eq!(*divisor, fieldform_scene::WrittenDivisor::Measured, "the key left out is the block's own measurement");
+        let echo = crate::echo::create_lines(&app.doc, &graph, id).expect("a written field echoes").join("
+");
+        assert!(echo.contains("divisor=measured"), "{echo}");
+    }
+    run(&mut app, "expression text=\"x\" size=30,30,30 divisor=3 'typed'");
+    run(&mut app, "expression text=\"x\" size=30,30,30 k=auto 'auto'");
+    let graph = app.part_graph().clone();
+    let divisor_of = |name: &str| {
+        graph.nodes().find_map(|(id, node)| match node {
+            Node::Expression { divisor, .. } if app.body_label(id) == name => Some(*divisor),
+            _ => None,
+        })
+    };
+    assert_eq!(divisor_of("typed"), Some(fieldform_scene::WrittenDivisor::Typed(ParamRef::Literal(3.0))));
+    assert_eq!(divisor_of("auto"), Some(fieldform_scene::WrittenDivisor::Measured));
+}
+
+/// **`check` reports a written field that reads short of the distance at its surface, and how
+/// short**, and says nothing of one that reads true. A field divided by more than its slope keeps
+/// its claim, so the overstatement's check passes it, and everything that takes its reading for
+/// millimetres is out by the division: an eight-faced solid written as a sum of three coordinates
+/// rises 1.73 a millimetre, and divided by five it reads 0.35 of the distance on every face.
+/// Written to rise one a millimetre it is a distance there, and no problem.
+#[test]
+fn check_reports_an_expression_that_reads_short_of_the_distance_at_its_surface() {
+    let short = |c: &serde_json::Value| {
+        c["problems"].as_array().unwrap().iter().find(|p| p["code"] == "expression_reads_short").cloned()
+    };
+    let Some(mut app) = headless_app() else { return };
+    run(&mut app, "expression text=\"(abs(x) + abs(y) + abs(z) - 20) / 5\" size=60,60,60 claim=bound divisor=1 'fifth'");
+    let c = read(&mut app, "check", serde_json::json!({}));
+    let found = short(&c).unwrap_or_else(|| panic!("a field reading a third of the distance is a problem: {c}"));
+    assert_eq!(found["block"]["name"], "fifth", "{found}");
+    let message = found["message"].as_str().unwrap();
+    let rate: f64 = message
+        .split("reads ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|r| r.parse().ok())
+        .unwrap_or_else(|| panic!("the share is named: {message}"));
+    assert!((0.33..0.37).contains(&rate), "the square root of three over five: {message}");
+    assert!(
+        !c["problems"].as_array().unwrap().iter().any(|p| p["code"] == "expression_overstates"),
+        "and it keeps its claim, which is why nothing else said so: {c}"
+    );
+    drop(app);
+    let Some(mut app) = headless_app() else { return };
+    run(&mut app, "expression text=\"(abs(x) + abs(y) + abs(z) - 20) * 0.5773502691896258\" size=60,60,60 claim=bound divisor=1 'true'");
+    let c = read(&mut app, "check", serde_json::json!({}));
+    assert!(short(&c).is_none(), "rising a millimetre a millimetre at its faces it reads the distance: {c}");
 }
 
 #[test]

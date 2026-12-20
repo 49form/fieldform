@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 use nalgebra::Point3;
 
-use crate::{FieldMesh, MeshTolerance, ScalarField};
+use crate::{FieldMesh, MeshTolerance, ScalarField, ThinSurface};
 
 /// Asks a running tessellation to stop — and is how it stops itself when it runs out of memory.
 ///
@@ -243,6 +243,16 @@ pub struct Tessellated {
     /// Triangles as meshed and welded, before any reduction — so a report can say what
     /// reducing bought rather than only what came out.
     pub meshed: usize,
+    /// How much of the surface, as meshed, lies on a wall thinner than the mesher's smallest
+    /// cell -- where a knife edge frays, and a finer detail is what meshes it.
+    pub thin: Option<ThinSurface>,
+}
+
+/// The thickness below which a wall is thinner than the mesher's smallest cell. A leaf is smaller
+/// than twice `min_cell_mm` (a cell is split while half of it is still the floor or more), so
+/// twice the floor is the most a leaf can be.
+pub fn floor_cell_mm(tolerance: &MeshTolerance) -> f64 {
+    tolerance.min_cell_mm * 2.0
 }
 
 /// Meshes `field` inside `bounds`, then welds, reduces and reshapes as asked.
@@ -285,6 +295,9 @@ pub fn tessellate(
     if cancel.is_cancelled() {
         return None;
     }
+    // Asked of the mesh as meshed, before a reduction or a reshaping moves a vertex off the wall
+    // it was made on.
+    let thin = crate::measure::thin_surface(field, &mesh, floor_cell_mm(tolerance));
     if reduce {
         progress.set(Stage::Reducing);
         // **Asked to improve the shape as well, the reduce pass keeps it**: neither pass after
@@ -298,7 +311,7 @@ pub fn tessellate(
         crate::simplify::improve_shape_cancellable(&mut mesh, field, tolerance.chord_mm, cancel)?;
     }
     progress.set(Stage::Done);
-    Some(Tessellated { mesh, meshed })
+    Some(Tessellated { mesh, meshed, thin })
 }
 
 /// The weld's working set: a parent per vertex, and the triangles rewritten.

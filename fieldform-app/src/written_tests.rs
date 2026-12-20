@@ -107,7 +107,7 @@ fn verify_measures_a_written_sphere_as_exact_and_a_raw_gyroid_as_overstating() {
     assert!(v.suggested.is_none());
     assert!(v.flat_share().is_none() && v.flat == 0, "a distance never reads flat: {v:?}");
 
-    run(&mut app, "expression text=\"sin(x * 36) * cos(y * 36) + sin(y * 36) * cos(z * 36) + sin(z * 36) * cos(x * 36) + 0.3\" size=30,30,30 'raw'");
+    run(&mut app, "expression text=\"sin(x * 36) * cos(y * 36) + sin(y * 36) * cos(z * 36) + sin(z * 36) * cos(x * 36) + 0.3\" size=30,30,30 divisor=1 'raw'");
     let raw = app.part_graph().nodes().filter_map(|(id, n)| matches!(n, Node::Expression { .. }).then_some(id)).find(|id| *id != ball).unwrap();
     app.verify_written(raw);
     let v = app.written.verdicts.get(&raw).cloned().expect("verified");

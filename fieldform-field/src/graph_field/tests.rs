@@ -2794,6 +2794,169 @@
         GraphField::compile(&doc, &part_with(graph), 0.05)
     }
 
+    /// **A fixed offset says its input's round detail, moved by the offset** (backlog item 151),
+    /// the smaller way since a pin grows and a hole shrinks: a ball of 3 offset by half a
+    /// millimetre either way says 2.5 where its surface may pass and nothing far off; offset by
+    /// more than half its radius, which may close a hole or lose a pin, it says nothing.
+    #[test]
+    fn a_fixed_offset_says_its_inputs_round_detail_moved_by_the_offset() {
+        use crate::ScalarField;
+        for d in [0.5, -0.5] {
+            let field = offset_sphere(3.0, d).expect("compiles");
+            let at = 3.0 + d;
+            let r = field.detail_within(Point3::new(at - 0.2, -0.2, -0.2), Point3::new(at + 0.2, 0.2, 0.2));
+            assert_eq!(r, Some(2.5), "offset {d}");
+            assert_eq!(field.detail_within(Point3::new(20.0, 20.0, 20.0), Point3::new(21.0, 21.0, 21.0)), None);
+        }
+        let far = offset_sphere(3.0, 2.0).expect("compiles");
+        assert_eq!(far.detail_within(Point3::new(4.8, -0.2, -0.2), Point3::new(5.2, 0.2, 0.2)), None);
+    }
+
+    /// **A driven offset says its input's round detail, moved by the most its ramp can give**
+    /// (backlog item 151): a ramp holds its output between its two ends, so a ball of 3 offset by
+    /// a ramp from nought to half a millimetre says 2.5, and by one reaching 2 says nothing.
+    #[test]
+    fn a_driven_offset_says_its_inputs_round_detail_moved_by_its_ramps_most() {
+        use crate::ScalarField;
+        let lit = ParamRef::Literal;
+        let driven = |most: f64| {
+            let mut graph = Graph::empty();
+            let ball = graph.add(Node::Sphere { centre: fieldform_scene::Place::At([lit(0.0); 3]), radius: lit(3.0) });
+            let point = graph.add(Node::Point { at: [lit(0.0), lit(0.0), lit(-40.0)] });
+            let ramp = graph.add(Node::Ramp {
+                input: point.into(),
+                in_min: lit(10.0),
+                in_max: lit(80.0),
+                out_min: lit(0.0),
+                out_max: lit(most),
+                shape: fieldform_scene::RampShape::Linear,
+            });
+            graph.add(Node::Offset { input: ball.into(), distance: ParamRef::Field(ramp) });
+            GraphField::compile(&Document::new(), &part_with(graph), 0.05).expect("compiles")
+        };
+        let near = (Point3::new(3.0, -0.2, -0.2), Point3::new(3.5, 0.2, 0.2));
+        assert_eq!(driven(0.5).detail_within(near.0, near.1), Some(2.5));
+        assert_eq!(driven(2.0).detail_within(near.0, near.1), None);
+    }
+
+    /// **A twist says its input's round detail where it turns little across the box** (backlog
+    /// item 151), read short by the stretch the winding puts on a length: a ball of 2 five off the
+    /// axis, wound half a degree a millimetre, says a little under 2 where its surface may pass
+    /// and nothing far off; wound thirty degrees a millimetre, a box 2 mm tall turns past half a
+    /// radian across its height and the twist gives up.
+    #[test]
+    fn a_twist_says_its_inputs_round_detail_where_it_turns_little() {
+        use crate::ScalarField;
+        let lit = ParamRef::Literal;
+        let wound = |degrees: f64| {
+            let mut graph = Graph::empty();
+            let ball = graph.add(Node::Sphere { centre: fieldform_scene::Place::At([lit(5.0), lit(0.0), lit(0.0)]), radius: lit(2.0) });
+            graph.add(Node::Twist { input: ball.into(), degrees_per_mm: lit(degrees), frame: fieldform_scene::Frame::default() });
+            GraphField::compile(&Document::new(), &part_with(graph), 0.05).expect("compiles")
+        };
+        let slow = wound(0.5);
+        let r = slow.detail_within(Point3::new(6.8, -0.3, -1.0), Point3::new(7.2, 0.3, 1.0)).expect("the ball's surface is here");
+        assert!(r > 1.5 && r <= 2.0, "{r}");
+        assert_eq!(slow.detail_within(Point3::new(30.0, 30.0, 30.0), Point3::new(31.0, 31.0, 31.0)), None);
+        assert_eq!(wound(30.0).detail_within(Point3::new(6.8, -0.3, -1.0), Point3::new(7.2, 0.3, 1.0)), None);
+    }
+
+    /// **A pull says its input's round detail read short by its stretch, where the stretch is
+    /// small and the warp cannot fold** (backlog item 151): a ball of 2 drawn gently toward a
+    /// point reads its radius over 1.2, a hard pull whose stretch passes two says nothing, and a
+    /// pull strong enough to fold says nothing either.
+    #[test]
+    fn a_pull_says_its_inputs_round_detail_where_it_stretches_little() {
+        use crate::ScalarField;
+        let lit = ParamRef::Literal;
+        let pulled = |strength: f64| {
+            let mut graph = Graph::empty();
+            let ball = graph.add(Node::Sphere { centre: fieldform_scene::Place::At([lit(5.0), lit(0.0), lit(0.0)]), radius: lit(2.0) });
+            let point = graph.add(Node::Point { at: [lit(5.0), lit(30.0), lit(0.0)] });
+            graph.add(Node::Attract {
+                input: ball.into(),
+                toward: fieldform_scene::Attractor::Point(point),
+                strength: lit(strength),
+                falloff: lit(10.0),
+            });
+            GraphField::compile(&Document::new(), &part_with(graph), 0.05).expect("compiles")
+        };
+        let wall = (Point3::new(6.8, -0.3, -0.3), Point3::new(7.2, 0.3, 0.3));
+        let r = pulled(0.2).detail_within(wall.0, wall.1).expect("the ball's surface is here");
+        assert!((r - 2.0 / 1.2).abs() < 1e-9, "{r}");
+        assert_eq!(pulled(0.2).detail_within(Point3::new(30.0, 30.0, 30.0), Point3::new(31.0, 31.0, 31.0)), None);
+        assert_eq!(pulled(1.2).detail_within(wall.0, wall.1), None);
+        assert_eq!(pulled(2.0).detail_within(wall.0, wall.1), None);
+    }
+
+    /// **A box a difference cuts with says how thin it is, and a box that is the part does not**
+    /// (backlog item 151): a slot 1 mm wide cut through a plate by a box reads half a millimetre
+    /// on its wall, while the plate alone, 2 mm thick, says nothing on its face -- a thin plate
+    /// that is itself the part would otherwise divide every cell along it.
+    #[test]
+    fn a_box_cut_away_says_its_thinness_and_a_box_that_is_the_part_does_not() {
+        use crate::ScalarField;
+        let lit = ParamRef::Literal;
+        let block = |graph: &mut Graph, size: [f64; 3]| {
+            graph.add(Node::Cuboid {
+                edge: Default::default(),
+                centre: fieldform_scene::Place::At([lit(0.0); 3]),
+                size: size.map(lit),
+                turn: fieldform_scene::no_turn(),
+            })
+        };
+        let mut graph = Graph::empty();
+        let plate = block(&mut graph, [40.0, 40.0, 2.0]);
+        let slot = block(&mut graph, [1.0, 10.0, 4.0]);
+        graph.add(Node::Boolean { op: BooleanOp::Difference, inputs: vec![plate.into(), slot.into()] });
+        let cut = GraphField::compile(&Document::new(), &part_with(graph), 0.05).expect("compiles");
+        let wall = (Point3::new(0.3, -1.0, -0.5), Point3::new(0.7, 1.0, 0.5));
+        assert_eq!(cut.detail_within(wall.0, wall.1), Some(0.5));
+
+        let mut alone = Graph::empty();
+        block(&mut alone, [40.0, 40.0, 2.0]);
+        let plate = GraphField::compile(&Document::new(), &part_with(alone), 0.05).expect("compiles");
+        assert_eq!(plate.detail_within(Point3::new(-1.0, -1.0, 0.8), Point3::new(1.0, 1.0, 1.2)), None);
+    }
+
+    /// **A slot cut through a wall by a thin box is found between every edge** (backlog item 151):
+    /// a slot 0.4 mm wide shut inside a plate, which no edge of the plate's own outline reaches,
+    /// is meshed when the cutter says how thin it is and missed whole when nothing says so.
+    #[test]
+    fn a_slot_cut_through_a_wall_by_a_thin_box_is_found_between_every_edge() {
+        use crate::{mesh_field_adaptive, MeshTolerance, ScalarField};
+        struct Silent(GraphField);
+        impl ScalarField for Silent {
+            fn distance(&self, p: Point3<f64>) -> f64 {
+                self.0.distance(p)
+            }
+        }
+        let lit = ParamRef::Literal;
+        let block = |graph: &mut Graph, centre: [f64; 3], size: [f64; 3]| {
+            graph.add(Node::Cuboid {
+                edge: Default::default(),
+                centre: fieldform_scene::Place::At(centre.map(lit)),
+                size: size.map(lit),
+                turn: fieldform_scene::no_turn(),
+            })
+        };
+        let mut graph = Graph::empty();
+        let plate = block(&mut graph, [0.0; 3], [40.0, 40.0, 2.0]);
+        let slot = block(&mut graph, [5.3, 9.7, 0.0], [0.4, 6.0, 4.0]);
+        graph.add(Node::Boolean { op: BooleanOp::Difference, inputs: vec![plate.into(), slot.into()] });
+        let field = GraphField::compile(&Document::new(), &part_with(graph.clone()), 0.05).expect("compiles");
+        let quiet = GraphField::compile(&Document::new(), &part_with(graph), 0.05).expect("compiles");
+        let tol = MeshTolerance { chord_mm: 0.05, angle_deg: 20.0, max_edge_mm: 0.0, min_cell_mm: 0.1 };
+        let bounds = (Point3::new(-32.0, -32.0, -32.0), Point3::new(32.0, 32.0, 32.0));
+        let in_the_slot = |mesh: crate::FieldMesh| {
+            mesh.positions.iter().filter(|p| (p.x - 5.3).abs() < 0.3 && (p.y - 9.7).abs() < 2.8 && p.z.abs() < 0.9).count()
+        };
+        let told = in_the_slot(mesh_field_adaptive(&field, bounds, &tol));
+        let silent = in_the_slot(mesh_field_adaptive(&Silent(quiet), bounds, &tol));
+        assert!(told >= 8, "the slot's walls have {told} vertices");
+        assert_eq!(silent, 0, "the control should miss the slot: the grid found it unasked");
+    }
+
     /// The claim the node rests on: offsetting a sphere gives a sphere of the offset radius,
     /// *and* the value away from it is still the true distance to the new surface.
     ///
@@ -7374,7 +7537,7 @@
                 text: fieldform_scene::Written::unparsed("z"),
                 frame: fieldform_scene::Frame::default(),
                 size: [lit(100.0); 3],
-                divisor: lit(divisor),
+                divisor: fieldform_scene::WrittenDivisor::Typed(lit(divisor)),
                 claim: fieldform_scene::WrittenClaim::LowerBound,
             });
             graph
@@ -7387,6 +7550,44 @@
         assert_eq!(crate::step_multiplier(&doc, &written(0.0)), 1.0);
         assert_eq!(crate::step_multiplier(&doc, &written(f64::NAN)), 1.0);
         assert!(crate::may_divide(&written(1.0)), "its divisor is a number a drag can move");
+    }
+
+    /// **A measured divisor is one number, and the compile, the shading and the step budget
+    /// all read it** (backlog item 195). A half-space rising two a millimetre is divided by two
+    /// and the margin, so the field reads its distance over the margin, and the same number is
+    /// what the shading puts back and the steps are bought against; a number its text reads
+    /// moves all three together.
+    #[test]
+    fn a_measured_divisor_is_the_one_number_the_compile_the_shading_and_the_steps_read() {
+        let mut doc = Document::new();
+        let rate = doc.add_parameter("rate", 2.0);
+        let mut graph = Graph::empty();
+        let names = |n: &str| doc.parameter_named(n);
+        let block = graph.add(Node::Expression {
+            text: fieldform_scene::Written::parse("rate * z", &names).expect("parses"),
+            frame: fieldform_scene::Frame::default(),
+            size: [lit(100.0); 3],
+            divisor: fieldform_scene::WrittenDivisor::Measured,
+            claim: fieldform_scene::WrittenClaim::LowerBound,
+        });
+        let node = graph.node(block).cloned().unwrap();
+        let margin = 1.0 + crate::SLOPE_MARGIN;
+        for value in [2.0, 6.0] {
+            assert!(doc.set_parameter_literal(rate, value));
+            let k = crate::written_divisor(&doc, &node).expect("measured");
+            assert!((k - value * margin).abs() < 1e-9, "{k} for a text rising {value}");
+            assert!((crate::value_scale_with(&doc, &graph, &[]) - k).abs() < 1e-12);
+            assert!((crate::step_multiplier(&doc, &graph) - k).abs() < 1e-12);
+            let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("compiles");
+            let read = field.distance(Point3::new(1.0, 2.0, 10.0));
+            assert!((read - 10.0 / margin).abs() < 1e-9, "ten millimetres over the margin, not {read}");
+        }
+        // A measured divisor reads no number of its own: one reference fewer than a typed one.
+        let mut typed = node.clone();
+        if let Node::Expression { divisor, .. } = &mut typed {
+            *divisor = fieldform_scene::WrittenDivisor::Typed(lit(2.0));
+        }
+        assert_eq!(node.param_refs().len() + 1, typed.param_refs().len());
     }
 
     /// **Left a union where the halves do not share the start face**: a solid set going off its
@@ -7512,15 +7713,15 @@
         let compiled = GraphField::compile_graph(&doc, &graph, 1e-4).expect("compiles");
         assert_eq!(compiled.normalization(), Normalization::Distance, "and so does the compiler");
 
-        // The union the merge does not reach is left claiming exactness, which is deliberate: the
-        // announcement for a *union* of touching bodies is option 3, the owner's call, and is not
-        // what this change made. Pinned so that choosing it later is a visible decision.
+        // The union the merge does not reach buries the face, and since option 3 (the owner's
+        // ruling of 2026-12-06) it says so: the merge is the exact way to build this body, and a
+        // union of the two halves by hand is a bound.
         let (reference, union) = half_on_the_plane(0.0, false);
         assert!(crate::with_shared_faces_merged(&reference, &union).is_none(), "no mirror to merge");
         let root = union.roots()[0];
         assert!(
-            crate::carries_true_distance(&reference, &union, root),
-            "option 3 is not built; a hand-written union of touching bodies still claims exact",
+            !crate::carries_true_distance(&reference, &union, root),
+            "a hand-written union of touching bodies buries their shared face, and says so",
         );
     }
 

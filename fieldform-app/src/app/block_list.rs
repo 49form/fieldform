@@ -2014,16 +2014,20 @@ impl App {
                 let is_variable = self.doc.ownership(BlockKey::Node(id)) == Ownership::Variable;
                 self.variable_marker(ui, is_variable, Ok(Declarable::Block(id)));
                 self.visibility_toggle(ui, id, is_body);
-                // Only on a locked row: a lock is rare, and a mark on every row would say nothing.
-                if self.doc.is_locked(id)
-                    && crate::blocks::list::lock_mark(ui)
-                        .on_hover_text(
-                            "Locked: this block cannot be deleted or used in another block. \
-                             Click to unlock.",
-                        )
-                        .clicked()
+                // On every block's row, open where it is not locked (item 198). It used to be on a
+                // locked row only, since a lock is rare and a mark on every row seemed to say
+                // nothing; but then locking was found only in the row's menu and the console,
+                // and the owner asked for it where the eye is.
+                let locked = self.doc.is_locked(id);
+                if crate::blocks::list::lock_mark(ui, locked)
+                    .on_hover_text(if locked {
+                        "Locked: this block cannot be deleted or used in another block. Click to unlock."
+                    } else {
+                        "Click to lock: a locked block cannot be deleted or used in another block."
+                    })
+                    .clicked()
                 {
-                    self.set_locked(id, false);
+                    self.set_locked(id, !locked);
                 }
                 let selected = self.selected_body == Some(id);
                 // Truncated, with the whole thing on hover. A label names what a body is

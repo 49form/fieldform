@@ -49,6 +49,48 @@ pub(super) fn bake_key(
     }
 }
 
+/// A leaf's field, held so that a settled band can be sampled from another thread.
+type LeafField = std::sync::Arc<dyn fieldform_field::ScalarField + Send + Sync>;
+
+/// The field a leaf's bands are sampled from: a cage's at `levels`, or an imported mesh's.
+///
+/// **The one place a leaf's field is made for the viewport**, read by the rebuild's loop and by
+/// the fields it builds ahead of the loop, so that what is built ahead is what the loop would
+/// have built. An `Err` is the line the viewport shows.
+fn leaf_field(
+    document: &fieldform_scene::Document,
+    meshes: &[(fieldform_scene::MeshId, &fieldform_scene::MeshData)],
+    leaf: BakedLeaf,
+    levels: usize,
+) -> Result<LeafField, String> {
+    match leaf {
+        BakedLeaf::Cage(id) => {
+            let Some(cage) = document.cages.get(&id) else {
+                return Err(format!("the graph references cage {id}, which is not in the document"));
+            };
+            // A red cage never gets here: codegen leaves its block out of the program, so no
+            // `BakedLeaf` names it. If one did, that is a bug and this says so.
+            let Some(cage) = cage.cage() else {
+                return Err(format!("cage {id} is not a solid and cannot be baked"));
+            };
+            match CageField::from_cage(cage, levels) {
+                Ok(field) => Ok(std::sync::Arc::new(field)),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        BakedLeaf::Mesh(id) => {
+            let Some((_, data)) = meshes.iter().find(|(seen, _)| *seen == id) else {
+                return Err(format!("the graph references mesh {id}, which is not in the document"));
+            };
+            let positions = data.positions.iter().map(|p| Point3::new(p[0], p[1], p[2])).collect();
+            match MeshField::from_mesh(positions, data.triangles.clone()) {
+                Ok(field) => Ok(std::sync::Arc::new(field)),
+                Err(e) => Err(format!("mesh {}: {e}", data.name)),
+            }
+        }
+    }
+}
+
 /// One narrow band, ready to share.
 /// How many cells a leaf wants at `quality`, before the atlas has had its say.
 ///
@@ -71,6 +113,19 @@ fn bake_of(
 }
 
 impl TracedView {
+    /// Whether a rebuild that asks for the band `key` has to build its leaf's field: not where
+    /// that band is being made and another stands in for it, and not where it is in hand. The
+    /// two tests the loop in [`Self::rebuild_scene`] makes before it builds one, asked ahead of
+    /// the loop so that the fields it is about to build can be built side by side.
+    fn wants_a_field(&self, key: &BakeKey) -> bool {
+        let coarse = BakeKey { resolution: DRAFT_BAKE_RESOLUTION, ..*key };
+        let between = stand_in_cells(key.resolution).map(|cells| BakeKey { resolution: cells, ..*key });
+        let in_flight = self.baking.as_ref().is_some_and(|baking| baking.pending.contains(key));
+        let standing =
+            between.is_some_and(|half| self.bakes.contains_key(&half)) || self.bakes.contains_key(&coarse);
+        !(in_flight && standing) && !self.bakes.contains_key(key)
+    }
+
     /// Compiles the graph to a shader and bakes its cages. Called by the app when
     /// [`is_stale`](Self::is_stale) says so.
     pub fn rebuild(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene<'_>) {
@@ -114,6 +169,9 @@ impl TracedView {
         self.error = None;
         self.asked = self.asked.wrapping_add(1);
         let serial = self.asked;
+        // The units of the shape before this rebuild, kept only by a rebuild of that same
+        // shape made while its one program is still with the driver (`refresh_units`).
+        let opening = self.opening.take();
         // Kept in hand rather than dropped: if the source comes out the same, its pipeline is
         // the one the new renderer wants (plan §5 V2, `Renderer::rebuilt_from`).
         let previous = self.renderer.take();
@@ -241,10 +299,13 @@ impl TracedView {
         let mut sooner: Vec<Queued> = Vec::new();
         // Every resolution this rebuild asked for, since a mesh's is not a cage's.
         let mut asked_cells: std::collections::HashSet<usize> = std::collections::HashSet::new();
-        for leaf in &program.baked {
+        // **Where and how finely each leaf is baked, and the key that files it**, worked out in
+        // one place for the fields built ahead below and for the loop after them, so the two
+        // cannot come to different keys for one leaf: a key the first got wrong would have every
+        // field built again on every rebuild, which is every frame of a drag.
+        let plan = |leaf: &BakedLeaf| -> Result<(usize, (Point3<f64>, Point3<f64>), f64, BakeKey), String> {
             let resolution =
                 fieldform_gpu::bake_resolution_limit(device, leaf_count, wanted_cells(*leaf, quality, resolution));
-            asked_cells.insert(resolution);
             let bounds = match leaf {
                 // Its own box, resolved against the document by id. This used to be *the*
                 // cage's box for every cage leaf, on the reasoning that a document held one —
@@ -257,11 +318,7 @@ impl TracedView {
                 },
                 BakedLeaf::Mesh(id) => {
                     let Some((_, data)) = scene.meshes.iter().find(|(seen, _)| seen == id) else {
-                        self.error = Some(format!(
-                            "the graph references mesh {id}, which is not in the document"
-                        ));
-                        self.nothing_to_draw();
-                        return;
+                        return Err(format!("the graph references mesh {id}, which is not in the document"));
                     };
                     // Its own extent with a margin, not the scene's: baking a mesh over the
                     // composed bounds would spend the grid on whatever else is in the document.
@@ -288,6 +345,47 @@ impl TracedView {
             let band = (bounds.1 - bounds.0).norm() * 0.15;
             let key =
                 bake_key(scene.document, *leaf, scene.tolerance_mm, resolution, bounds, band);
+            Ok((resolution, bounds, band, key))
+        };
+        // **Every field this rebuild has to build, built side by side before any is baked.** A
+        // field is built by the thread that asks, which here is the interface's, and a part of
+        // five cages built five in turn: two and a half seconds on the bone chair with fifteen
+        // threads idle (`fieldform-field/examples/field_build_cost.rs` has what one costs).
+        // Each leaf's is its own, so they are built together and the loop below takes each
+        // where it used to build it. Only for two or more: one is built where it always was.
+        // A leaf whose build is refused is left out, and the loop meets the refusal itself.
+        let misses: Vec<(BakedLeaf, usize)> = program
+            .baked
+            .iter()
+            .filter_map(|leaf| {
+                let (_, _, _, key) = plan(leaf).ok()?;
+                self.wants_a_field(&key).then_some((*leaf, key.levels))
+            })
+            .collect();
+        let mut made_ahead: std::collections::HashMap<BakedLeaf, (LeafField, f32)> = if misses.len() > 1 {
+            use rayon::prelude::*;
+            let (document, meshes) = (scene.document, &scene.meshes);
+            misses
+                .par_iter()
+                .filter_map(|(leaf, levels)| {
+                    let making = Instant::now();
+                    let field = leaf_field(document, meshes, *leaf, *levels).ok()?;
+                    Some((*leaf, (field, making.elapsed().as_secs_f32() * 1e3)))
+                })
+                .collect()
+        } else {
+            std::collections::HashMap::new()
+        };
+        for leaf in &program.baked {
+            let (resolution, bounds, band, key) = match plan(leaf) {
+                Ok(planned) => planned,
+                Err(refusal) => {
+                    self.error = Some(refusal);
+                    self.nothing_to_draw();
+                    return;
+                }
+            };
+            asked_cells.insert(resolution);
             asked.insert(*leaf);
             identities.insert(shape_of(&key));
             // The two bands that can stand in for this one while it is made: the draft, and the
@@ -320,69 +418,44 @@ impl TracedView {
             }
 
             // A miss, so the field itself has to be built before it can be sampled. Held in an
-            // `Arc` because a settled band is sampled on another thread.
+            // `Arc` because a settled band is sampled on another thread. **Built already, where
+            // this rebuild misses more than one** (`made_ahead`, above); built here otherwise,
+            // by the same function, which is also where a refusal is met and reported.
             let making = Instant::now();
             let mut detail = String::new();
-            let field: std::sync::Arc<dyn fieldform_field::ScalarField + Send + Sync> = match leaf {
-                BakedLeaf::Cage(id) => {
-                    let Some(cage) = scene.document.cages.get(id) else {
-                        self.error = Some(format!(
-                            "the graph references cage {id}, which is not in the document"
-                        ));
+            if let BakedLeaf::Cage(id) = leaf
+                && let Some(cage) = scene.document.cages.get(id)
+            {
+                // The level the band is filed under, so what is made is what the key says.
+                let levels = key.levels;
+                let extent = {
+                    let (lo, hi) = cage_box(cage);
+                    (hi - lo).norm()
+                };
+                detail = format!(
+                    "cage {levels} levels from {:.3} mm over {:.0} mm, box {:.0}x{:.0}x{:.0}, band {band:.1}",
+                    scene.tolerance_mm,
+                    extent,
+                    bounds.1.x - bounds.0.x,
+                    bounds.1.y - bounds.0.y,
+                    bounds.1.z - bounds.0.z,
+                );
+            }
+            let (field, field_ms) = match made_ahead.remove(leaf) {
+                Some(ahead) => ahead,
+                None => match leaf_field(scene.document, &scene.meshes, *leaf, key.levels) {
+                    Ok(field) => (field, making.elapsed().as_secs_f32() * 1e3),
+                    Err(refusal) => {
+                        self.error = Some(refusal);
                         self.nothing_to_draw();
                         return;
-                    };
-                    // The level the band is filed under, so what is made is what the key says.
-                    let levels = key.levels;
-                    let extent = {
-                        let (lo, hi) = cage_box(cage);
-                        (hi - lo).norm()
-                    };
-                    detail = format!(
-                        "cage {levels} levels from {:.3} mm over {:.0} mm, box {:.0}x{:.0}x{:.0}, band {band:.1}",
-                        scene.tolerance_mm,
-                        extent,
-                        bounds.1.x - bounds.0.x,
-                        bounds.1.y - bounds.0.y,
-                        bounds.1.z - bounds.0.z,
-                    );
-                    // A red cage never gets here: codegen leaves its block out of the program,
-                    // so no `BakedLeaf` names it. If one did, that is a bug and this says so.
-                    let Some(cage) = cage.cage() else {
-                        self.error = Some(format!("cage {id} is not a solid and cannot be baked"));
-                        self.nothing_to_draw();
-                        return;
-                    };
-                    match CageField::from_cage(cage, levels) {
-                        Ok(f) => std::sync::Arc::new(f),
-                        Err(e) => {
-                            self.error = Some(e.to_string());
-                            self.nothing_to_draw();
-                            return;
-                        }
                     }
-                }
-                BakedLeaf::Mesh(id) => {
-                    let Some((_, data)) = scene.meshes.iter().find(|(seen, _)| seen == id) else {
-                        unreachable!("found above");
-                    };
-                    let positions =
-                        data.positions.iter().map(|p| Point3::new(p[0], p[1], p[2])).collect();
-                    match MeshField::from_mesh(positions, data.triangles.clone()) {
-                        Ok(f) => std::sync::Arc::new(f),
-                        Err(e) => {
-                            self.error = Some(format!("mesh {}: {e}", data.name));
-                            self.nothing_to_draw();
-                            return;
-                        }
-                    }
-                }
+                },
             };
 
             // **A settled band is not baked here.** A draft one is a few milliseconds and a
             // settled one is seconds, so the draft is made now — or reused, if a drag just made
             // it — and the settled one is queued for the worker below.
-            let field_ms = making.elapsed().as_secs_f32() * 1e3;
             let baking_started = Instant::now();
             if quality == Quality::Final && resolution > DRAFT_BAKE_RESOLUTION {
                 // What is drawn meanwhile: the half-way band if an earlier settle left one, else
@@ -427,6 +500,10 @@ impl TracedView {
                 baking_started.elapsed().as_secs_f32() * 1e3,
             ));
         }
+
+        // Every field built ahead was taken. One left over is a leaf the two readings of "must
+        // this be built" disagreed about, and a field built for nothing on every rebuild.
+        debug_assert!(made_ahead.is_empty(), "a field was built ahead for a leaf the loop did not build");
 
         // **A band in flight is stopped only when nothing wants it any more**, which is what
         // this rebuild has just worked out: a pending key whose shape is not among the ones asked
@@ -483,9 +560,25 @@ impl TracedView {
                 .name("settle bake".to_string())
                 .spawn(move || {
                     let run = move || {
+                        // **A settled band waits for a shader that is being compiled.** The
+                        // bake asks this once a slab, on each of its pool's threads, and a slab
+                        // not begun while the driver is on a new shape's first pipelines is not
+                        // begun until they land: beside a bake on this pool that compile took
+                        // twice as long, and it is what the first picture waits for, where a
+                        // settled band sharpens one already drawn
+                        // (`fieldform_gpu::draft_compile_in_flight`). A slab in hand is finished,
+                        // so the wait is a slab's length at most to begin and nothing to end.
+                        // `FIELDFORM_BAKE_BESIDE_COMPILE` puts the two side by side again, to
+                        // measure against.
+                        let yields = std::env::var_os("FIELDFORM_BAKE_BESIDE_COMPILE").is_none();
                         for (key, field, bounds, resolution, band) in work {
-                            let stopped =
-                                || worker_stop.load(std::sync::atomic::Ordering::Relaxed);
+                            let stopped = || {
+                                let stop = || worker_stop.load(std::sync::atomic::Ordering::Relaxed);
+                                while yields && fieldform_gpu::draft_compile_in_flight() && !stop() {
+                                    std::thread::sleep(Duration::from_millis(2));
+                                }
+                                stop()
+                            };
                             let Some(baked) = fieldform_gpu::BakedField::new_cancellable(
                                 &*field, bounds, resolution, band, &stopped,
                             ) else {
@@ -746,6 +839,9 @@ impl TracedView {
         // **Or one drawn a moment ago**, which is an undo or an eye turned back: no driver is
         // asked, so the wait is none, and it is taken here rather than on a worker.
         let same_shader = previous.as_ref().is_some_and(|p| p.source() == wanted || self.shelf.holds(device, &wanted));
+        // Taken by this rebuild whichever way it goes: it is the opened document's, and a
+        // later one is an edit's (`expect_a_still`).
+        let ahead = self.still_ahead.take();
         if !same_shader {
             // See `compile_already_wanted`: adopt the worker rather than start a second one
             // for the same source. `Compiling::source` was put there for this and never read.
@@ -758,12 +854,20 @@ impl TracedView {
                 waiting.marching = marching;
                 // And this rebuild's program and uploads, which the worker does not have: its
                 // slots hold this rebuild's numbers and its curves this rebuild's polylines.
+                self.opening = opening;
+                self.refresh_units(scene, &program, &bakes, &spines);
+                // Borrowed again, since the units' refresh needed the view whole.
+                let waiting = self.compiling.as_mut().expect("found above");
                 waiting.program = Some(program);
                 waiting.uploads = Some((bakes, spines, surfaces));
                 // Keep drawing the old shape, exactly as the spawn below would.
                 self.renderer = previous;
                 return;
             }
+            // **A part the generator cuts is sent to the driver a unit at a time first**, and
+            // drawn from those as they land; its one program waits behind them, for the gate
+            // they close when the last is done. See the `units` module.
+            let gate = self.begin_units(device, queue, scene, &program, &bakes, &spines, &marching);
             let (tx, done) = std::sync::mpsc::channel();
             // Cloned for the worker, so the originals are still here for the fallback below:
             // a `Vec<Arc<_>>` and a handful of handles, none of it the geometry itself.
@@ -776,15 +880,35 @@ impl TracedView {
             let spawned = std::thread::Builder::new()
                 .name("shader compile".to_string())
                 .spawn(move || {
-                    let built = Renderer::with_shelf(
-                        worker_device,
-                        worker_queue,
-                        &for_worker,
-                        &worker_bakes,
-                        &worker_spines,
-                        &worker_surfaces,
-                        &worker_shelf,
-                    );
+                    if let Some(gate) = gate {
+                        // Nothing is ever sent: this returns when every unit's worker has let
+                        // its end of the channel go, which is when they are done.
+                        let _ = gate.recv();
+                    }
+                    let built = match ahead {
+                        // A document just opened: the still's pipelines beside the draft's, and
+                        // their worker kept with every other, to be joined before the device goes.
+                        Some(wants) => Renderer::with_shelf_wanting(
+                            worker_device,
+                            worker_queue,
+                            &for_worker,
+                            &worker_bakes,
+                            &worker_spines,
+                            &worker_surfaces,
+                            &worker_shelf,
+                            wants,
+                            &keep_shader_worker,
+                        ),
+                        None => Renderer::with_shelf(
+                            worker_device,
+                            worker_queue,
+                            &for_worker,
+                            &worker_bakes,
+                            &worker_spines,
+                            &worker_surfaces,
+                            &worker_shelf,
+                        ),
+                    };
                     let _ = tx.send(built);
                 });
             match spawned {

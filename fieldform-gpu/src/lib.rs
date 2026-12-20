@@ -30,7 +30,9 @@ pub mod stats;
 pub use bake::{BakedField, BakedFieldSource};
 pub use codegen::{
     ShaderSize,
-    generate, generate_for_measurement, generate_with, generate_with_masks, generate_with_options,
+    body_estimate_s, generate, generate_for_measurement, generate_units, generate_with, generate_with_body_floor,
+    generate_with_masks, unit_graph, units_of, Unit, UnitProgram, PROGRAM_S,
+    generate_with_options,
     generate_with_run_floor,
     BakedLeaf,
     CodegenError, CurveUse,
@@ -46,13 +48,15 @@ pub use environment::{
     BakeSettings, CubeLevel, ElevationTable, Environment, EnvironmentChoice, EnvironmentMaps, Panel,
     Studio,
 };
+pub use render::render_units;
 pub use render::{field_band_step, FIELD_PLANE, 
     BuildCost,
-    bake_resolution_limit, compiled_source, required_limits, timing_features, Camera, Hit,
-    ImageTile, Occlusion, PipelineShelf, ReflectedLobe, Reflections, RenderError, Renderer, RendererBytes, ShadowCatcher,
-    Sections, SkipGridReading,
+    bake_resolution_limit, compiled_source, draft_compile_in_flight, required_limits, timing_features, Camera, Hit,
+    ImageTile, Occlusion, PipelineShelf, ReflectedLobe, Reflections, RenderError, Renderer, RendererBytes, ShadowCatcher, StillWants,
+    DrawnUnit, Sections, SkipGridReading, UnitOf,
     TileMaskReading, MAX_SECTIONS,
 };
+pub use shading::present_units;
 pub use shading::{
     halton_jitter, DisplayImage, DisplayImageF32, BodyPaint, CurvatureColour, Draft, Highlights, Isophotes, Light, Look, Paint, PointLight, Rig, RigPlane, StudioLamp,
     PresentFormat,

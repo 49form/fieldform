@@ -57,6 +57,7 @@ mod profile;
 mod sdf;
 pub mod self_intersection;
 mod shared_faces;
+mod sided_zeros;
 pub use shared_faces::{merge_loop_across_plane, merged_section_curve, with_shared_faces_merged};
 mod surface_map;
 pub use surface_map::{
@@ -93,10 +94,10 @@ pub use extent::Extent;
 pub use graph_field::{InfillCavity, infill_cavity, with_infills_lowered};
 pub use graph_field::{
     AXIS_FLOOR, CompileError, GraphField, LeafCache, approximate_blends,
-    carries_true_distance, driven_blend_divisor, driven_lattice_divisor, driven_morph_divisor,
+    buries_a_face, carries_true_distance, carries_true_distance_outside, driven_blend_divisor, driven_lattice_divisor, driven_morph_divisor,
     driven_offset_divisor, driven_pipe_divisor, fillet_reach, graph_extent, graph_lipschitz,
     levels_for_tolerance, loft_built, loft_parts, loft_refusal, loft_stretch, loft_section_inside, LoftParts, LoftWall, mirror_one_side,
-    mirror_reaches_its_plane,
+    mirror_reaches_its_plane, union_operands_meet,
     operand_carries_true_distance, operand_extent, operand_lipschitz,
     outline_miters, packed_surfaces, part_extent, pattern_grid_anchor_in,
     pattern_origin_in, pattern_reach, pattern_reach_axes_in, pattern_reach_in,
@@ -138,7 +139,7 @@ pub use property_table::{
     EXCLUDED, ROWS,
 };
 pub use measure::{
-    anchored_corners, Anchored, MassProperties, Measured, Thinness, thinness, ANCHORED_CORNERS_MAX,
+    anchored_corners, Anchored, MassProperties, Measured, ThinSurface, Thinness, thin_surface, thinness,ANCHORED_CORNERS_MAX,
 };
 pub use verify::{
     find_overstep, verify_critical, verify_unprotected, BlendMovement, CriticalReport, Overstep,
@@ -159,7 +160,10 @@ pub use profile::{
 pub(crate) use profile::{
     Depth, Extrusion, RevolvedWedge, SkewExtrusion, chain_plane, outline_chain_turning,
 };
-pub use written::WrittenField;
+pub use written::{
+    SLOPE_MARGIN, Steepest, UNIT_SLOPE, WrittenField, divisor_for_slope, measured_divisor, steepest_slope, written_divisor,
+    written_divisor_of, written_steepest,
+};
 pub use primitive::{Cuboid, Edge, EdgedCuboid, SkewedBox, Sphere};
 pub(crate) use primitive::{EdgedCone, EdgedCylinder};
 pub(crate) use oloid::Oloid;
@@ -170,7 +174,7 @@ pub use simplify::{
 };
 pub use adaptive::LeafEstimate;
 pub use tessellate::{
-    Cancel, Estimate, Progress, Stage, Stopped, Tessellated, estimate, surface_leaves, tessellate,
+    Cancel, Estimate, Progress, Stage, Stopped, Tessellated, estimate, floor_cell_mm, surface_leaves, tessellate,
     tessellate_within,
 };
 pub use sdf::{CageField, ClosestPoint, MeshError, MeshField};
@@ -540,6 +544,19 @@ pub trait ScalarField: Send + Sync {
     /// Local rather than one number for the field, unlike [`Self::feature_size`]: a part with one
     /// small hole should pay for it around that hole, not over every face it has.
     fn detail_within(&self, _lo: Point3<f64>, _hi: Point3<f64>) -> Option<f64> {
+        None
+    }
+
+    /// Half the thickness of the thinnest part of this solid whose surface may pass through the
+    /// box -- a box's smallest side, a plate's -- or `None` where it declares none.
+    ///
+    /// **What a cut by this field leaves as a gap** (backlog item 151): a slot cut through a wall
+    /// by a box or an extruded rectangle is as narrow as the cutter is thin, and a mesher whose
+    /// cells are wider can lay a grid line either side of it and no corner in it. So a graph asks
+    /// this only of a difference's tools, never of a body: asked of a thin plate that is itself
+    /// the part, it would divide every cell along its faces for nothing, which is why a box says
+    /// no [`Self::detail_within`] of its own.
+    fn hollow_within(&self, _lo: Point3<f64>, _hi: Point3<f64>) -> Option<f64> {
         None
     }
 

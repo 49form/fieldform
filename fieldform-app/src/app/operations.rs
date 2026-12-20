@@ -1004,10 +1004,53 @@ impl App {
             egui::Order::Foreground,
             egui::Id::new("compiling-notice"),
         ));
-        let text = format!(
-            "Compiling shader — {:.1} s. Showing the shape from before the change.",
-            waited.as_secs_f32()
-        );
+        // **A part being drawn from its units says how far it has come, and shows what is still
+        // to come as the box each body lies in** (the owner's ruling, 2026-12-06: a placeholder
+        // that says how big the body is, and a status line). The boxes only where the units are
+        // the picture; over the shape from before a change they would outline a part that is
+        // not the one drawn.
+        let units = self.traced.units_waiting();
+        let seconds = waited.as_secs_f32();
+        let text = match &units {
+            Some(u) if u.drawn == u.bodies => format!(
+                "Compiling shader — {seconds:.1} s. Every body is drawn; shadows, occlusion and reflections follow."
+            ),
+            Some(u) if !u.boxes.is_empty() => format!(
+                "Compiling shader — {seconds:.1} s. {} of {} bodies drawn; a box is a body still compiling.",
+                u.drawn, u.bodies
+            ),
+            Some(u) => format!(
+                "Compiling shader — {seconds:.1} s, {} of {} bodies ready. Showing the shape from before the change.",
+                u.drawn, u.bodies
+            ),
+            None => format!("Compiling shader — {seconds:.1} s. Showing the shape from before the change."),
+        };
+        if let Some(u) = &units {
+            let aspect = rect.width() / rect.height().max(1.0);
+            let stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(200, 160, 60, 150));
+            for (lo, hi) in &u.boxes {
+                let corner = |k: usize| {
+                    let pick = |bit: usize, a: f64, b: f64| if (k >> bit) & 1 == 0 { a as f32 } else { b as f32 };
+                    self.camera.project_to_screen(
+                        aspect,
+                        rect,
+                        nalgebra::Point3::new(pick(0, lo.x, hi.x), pick(1, lo.y, hi.y), pick(2, lo.z, hi.z)),
+                    )
+                };
+                // A box's twelve edges: each corner to the three that differ from it in one axis.
+                for k in 0..8usize {
+                    for bit in 0..3 {
+                        let other = k | (1 << bit);
+                        if other == k {
+                            continue;
+                        }
+                        if let (Some(a), Some(b)) = (corner(k), corner(other)) {
+                            painter.with_clip_rect(rect).line_segment([a, b], stroke);
+                        }
+                    }
+                }
+            }
+        }
         let galley =
             painter.layout_no_wrap(text, egui::FontId::proportional(13.0), egui::Color32::WHITE);
         let pad = egui::vec2(10.0, 6.0);
@@ -3549,13 +3592,25 @@ impl App {
         let blocker = operands.into_iter().find(|id| {
             !fieldform_field::carries_true_distance(&self.doc, self.part_graph(), *id)
         })?;
+        let name = self
+            .body_name(blocker)
+            .map(str::to_string)
+            .unwrap_or_else(|| self.derived_label(blocker));
+        // **A buried face is not a factor, so it gets its own sentence** (item 113). A bound read
+        // short by a factor makes the fillet larger; a face two joined solids share reads nought
+        // inside them, and the fillet grooves where it reaches it.
+        if fieldform_field::buries_a_face(&self.doc, self.part_graph(), blocker) {
+            return Some(format!(
+                "Approximate: \u{201c}{name}\u{201d} joins solids that touch or overlap, and a \
+                 face they share stays inside it as a surface, so this fillet may groove where \
+                 it reaches that face. Built as one solid it is exact. G0 joins them at a crease \
+                 with no such error.",
+            ));
+        }
         Some(format!(
-            "Approximate: \u{201c}{}\u{201d} only bounds distance from below, so this fillet \
+            "Approximate: \u{201c}{name}\u{201d} only bounds distance from below, so this fillet \
              comes out at least the radius asked for and up to about 1.7\u{00d7} it. G0 joins \
              them at a crease with no such error.",
-            self.body_name(blocker)
-                .map(str::to_string)
-                .unwrap_or_else(|| self.derived_label(blocker)),
         ))
     }
 

@@ -454,6 +454,91 @@
         );
     }
 
+    /// **The bodies whose readings a still measures are the ones that hold a written field, by
+    /// their place in the fold.** A written field reads short by whatever its text makes it, so
+    /// the occlusion reads its rate beside a hit (`open_and_lit`) -- at those bodies' pixels and
+    /// no others, since measuring is two readings a pixel and a body of plain blocks has a rate
+    /// already. A body is counted by what it is made of: a written field under a boolean is
+    /// that boolean's body.
+    #[test]
+    fn the_bodies_a_still_measures_are_the_ones_that_hold_a_written_field() {
+        let lit = ParamRef::Literal;
+        let mut doc = fieldform_scene::Document::new();
+        let mut graph = Graph::empty();
+        let ball = |x: f64| Node::Sphere {
+            centre: fieldform_scene::Place::At([lit(x), lit(0.0), lit(0.0)]),
+            radius: lit(5.0),
+        };
+        let written = || Node::Expression {
+            text: fieldform_scene::Written::parse("(abs(x) + abs(y) + abs(z) - 20) / 5", &|_| None).expect("parses"),
+            frame: fieldform_scene::Frame::default(),
+            size: [lit(60.0); 3],
+            divisor: fieldform_scene::WrittenDivisor::Typed(lit(1.0)),
+            claim: fieldform_scene::WrittenClaim::LowerBound,
+        };
+        let mut made = 0u64;
+        let mut body = |graph: &mut Graph, doc: &mut fieldform_scene::Document, node: Node| {
+            let id = graph.add(node);
+            made += 1;
+            doc.created.insert(id, 1_700_000_000_000_000 + made);
+            id
+        };
+        body(&mut graph, &mut doc, ball(-40.0));
+        let plain = generate(&doc, &graph).expect("the shader compiles");
+        assert!(
+            plain.source.contains("fn body_reads_short(body: u32) -> bool {\n    return false;\n}"),
+            "a part of plain blocks measures no body"
+        );
+
+        body(&mut graph, &mut doc, written());
+        body(&mut graph, &mut doc, ball(40.0));
+        let cut = graph.add(written());
+        let from = graph.add(ball(90.0));
+        body(
+            &mut graph,
+            &mut doc,
+            Node::Boolean { op: fieldform_scene::BooleanOp::Difference, inputs: vec![from.into(), cut.into()] },
+        );
+        let program = generate(&doc, &graph).expect("the shader compiles");
+        assert!(
+            program.source.contains("fn body_reads_short(body: u32) -> bool {\n    return body == 1u || body == 3u;\n}"),
+            "the written field and the boolean over one, by their places in the fold"
+        );
+    }
+
+    /// **A measured divisor is a number in the divisor's slot, and moves with a number the text
+    /// reads while the source stands** (backlog item 195). It is worked out at generation, as a
+    /// body's cull extents are, so dragging a parameter the text reads is a buffer write: the
+    /// same shader, the slot's value new, and the same number the field's compile divides by.
+    #[test]
+    fn a_measured_divisor_is_a_number_in_its_slot_and_moves_with_what_the_text_reads() {
+        let lit = ParamRef::Literal;
+        let mut doc = fieldform_scene::Document::new();
+        let rate = doc.add_parameter("rate", 2.0);
+        let mut graph = Graph::empty();
+        let names = |n: &str| doc.parameter_named(n);
+        let id = graph.add(Node::Expression {
+            text: fieldform_scene::Written::parse("rate * z", &names).expect("parses"),
+            frame: fieldform_scene::Frame::default(),
+            size: [lit(100.0); 3],
+            divisor: fieldform_scene::WrittenDivisor::Measured,
+            claim: fieldform_scene::WrittenClaim::LowerBound,
+        });
+        let slot = |doc: &fieldform_scene::Document| {
+            let program = generate(doc, &graph).expect("the shader compiles");
+            let k = fieldform_field::written_divisor(doc, graph.node(id).unwrap()).expect("measured");
+            let at = program.params.iter().position(|p| *p == lit(k));
+            (program.source, k, at.unwrap_or_else(|| panic!("no slot holds {k}: {:?}", program.params)))
+        };
+        let (before, k_before, at_before) = slot(&doc);
+        assert!((k_before - 2.0 * (1.0 + fieldform_field::SLOPE_MARGIN)).abs() < 1e-9, "{k_before}");
+        assert!(doc.set_parameter_literal(rate, 5.0));
+        let (after, k_after, at_after) = slot(&doc);
+        assert!((k_after - 5.0 * (1.0 + fieldform_field::SLOPE_MARGIN)).abs() < 1e-9, "{k_after}");
+        assert_eq!(before, after, "a number the text reads is not structure");
+        assert_eq!(at_before, at_after, "and the divisor's slot is where it was");
+    }
+
     /// **A twisted body's normal is turned back out of the frame it was read in.** The body is
     /// read at the point unwound, so its normal is the unwound one; handed on as it was, a twisted
     /// body was lit as though it were straight -- `gpu_matches_cpu`'s twisted bar 6.6 degrees off
@@ -4019,11 +4104,16 @@
                 stamp(&mut document, *id, i as u64);
             }
 
-            let before = generate(&document, &graph).unwrap();
+            // Every body a function: four balls side by side are otherwise one walk and no
+            // function at all (`body_runs`), and this is about the bodies that have one.
+            let written_out = |document: &fieldform_scene::Document, graph: &Graph| {
+                generate_with_body_floor(document, graph, usize::MAX).unwrap()
+            };
+            let before = written_out(&document, &graph);
             // The control: nothing has changed, so nothing may differ.
             assert_eq!(
                 before.source,
-                generate(&document, &graph).unwrap().source,
+                written_out(&document, &graph).source,
                 "round {round}: the same document generated twice must be byte-identical",
             );
 
@@ -4031,7 +4121,7 @@
             // is exactly what used to decide its rank.
             let fresh = ball(&mut graph, 999.0);
             stamp(&mut document, fresh, 3);
-            let after = generate(&document, &graph).unwrap();
+            let after = written_out(&document, &graph);
 
             // Each of the three keeps the function it had. `body_3` is the new one, so the whole
             // of the old program's body functions must appear unchanged in the new one.

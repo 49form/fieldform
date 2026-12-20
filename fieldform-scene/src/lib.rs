@@ -69,7 +69,7 @@ pub use expression::{
     BinOp, EvalError, Expr, Expression, Function, Highlight, Name, ParseError, Piece, highlight_field, highlight_in,
     parse_error_end,
 };
-pub use written::{Written, WrittenClaim};
+pub use written::{Written, WrittenClaim, WrittenDivisor};
 pub use eye::{
     drawn_graph, draws_as_overlay_in, eye_flag_by, eye_flag_in, is_visible_among, is_visible_in,
     shown_ingredients_in,

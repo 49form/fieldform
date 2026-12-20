@@ -451,7 +451,13 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// <curve>, "at": <number> } }`, `at` 0 to 1 by arc length. Every other place, turn and frame is
 /// written exactly as before. A 3.40 build refuses a document holding one by its unknown shape,
 /// which is the intended refusal: it cannot say where the plane stands.
-pub(crate) const FORMAT_MINOR: u32 = 41;
+///
+/// 3.42 lets an Expression block's divisor be measured (2026-12-12, backlog item 195): the
+/// field holds the word `"measured"` where it held a number or a parameter, which every block
+/// written before still holds and still reads as. A 3.41 build refuses a document holding the
+/// word by its unknown shape, which is the refusal wanted: read as any number, the field would
+/// be a different shape from the one saved.
+pub(crate) const FORMAT_MINOR: u32 = 42;
 
 /// Why a `.fform` container or the document in it could not be read or written.
 #[derive(thiserror::Error, Debug)]

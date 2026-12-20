@@ -108,6 +108,9 @@ impl App {
                 self.doc = doc;
                 self.active_part = part;
                 self.active_cage = cage;
+                // A document being opened is waited for whole, so its shader's pipelines are
+                // made all at once (`TracedView::expect_a_still`).
+                self.traced.expect_a_still(self.still_wants());
                 // Quietly: whatever opening the file settled is where its rows already were,
                 // and a file is not changed by being read (the block ownership spec §9.2).
                 // After the active part is this document's, since naming a block can fall back
@@ -166,6 +169,12 @@ impl App {
                 if let Some((center, radius)) = self.scene_bounds() {
                     self.camera.frame(center, radius);
                 }
+                // A document opened is what the viewport is for now, so the splash has been
+                // read. It went on a click in the viewport or a change to the part, and an
+                // open is neither: a document opened from the menu, or by a script's line,
+                // was drawn under the wordmark until somebody clicked on it -- seen the first
+                // time a part opening from its units was looked at in a window.
+                self.splash_shown = false;
                 // A graph this build cannot evaluate still opens — that is the whole point of
                 // the unknown-node rule — but it draws nothing, and a viewport showing nothing
                 // has to say why rather than look broken.

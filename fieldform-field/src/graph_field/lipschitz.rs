@@ -164,9 +164,56 @@ pub fn carries_true_distance(document: &Document, graph: &Graph, node: NodeId) -
     // approximate, and `the_graph_walk_agrees_with_the_compiler_about_true_distance` is the test
     // that would say so. A document with no such mirror clones nothing and this is a scan.
     if let Some((merged, merged_graph)) = crate::with_shared_faces_merged(document, graph) {
-        return true_distance_at(&merged, &merged_graph, node, 0);
+        return true_distance_at(&merged, &merged_graph, node, 0, Within::Everywhere);
     }
-    true_distance_at(document, graph, node, 0)
+    true_distance_at(document, graph, node, 0, Within::Everywhere)
+}
+
+/// [`carries_true_distance`] asked only of the value outside the solid, which is what a box guard
+/// needs: outside a body's box, a body that reads at least its distance can be skipped where it
+/// is no nearer than the running minimum.
+///
+/// **The one difference is a union whose operands meet** (item 113, option 3). The face they
+/// share is buried *inside* the solid; outside every operand `min` is the distance to the nearest,
+/// which is the union's, so the claim outside is what it always was. Asked through
+/// [`carries_true_distance`] instead, a guard would drop every body that is a union of
+/// overlapping blocks -- most unions -- and the shader would evaluate them all at every reading
+/// for nothing. A joined mirror reaching its plane keeps the answer it had, which is the
+/// cautious one.
+pub fn carries_true_distance_outside(document: &Document, graph: &Graph, node: NodeId) -> bool {
+    if let Some((merged, merged_graph)) = crate::with_shared_faces_merged(document, graph) {
+        return true_distance_at(&merged, &merged_graph, node, 0, Within::Outside);
+    }
+    true_distance_at(document, graph, node, 0, Within::Outside)
+}
+
+/// Where a claim of true distance is asked to hold: see [`carries_true_distance_outside`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Within {
+    Everywhere,
+    Outside,
+}
+
+/// Whether a face two solids share lies buried somewhere in this node: a union whose operands
+/// meet, or a joined mirror reaching its plane, anywhere in what it is made of.
+///
+/// **Which sentence a fillet's note says, not whether it says one** -- that is
+/// [`carries_true_distance`]. A lower bound read short by a bounded factor makes a fillet larger,
+/// up to about 1.7 times on a gyroid; a buried face reads nought where the solid is deep, which is
+/// no factor at all, and a fillet that reaches it grooves along it (item 113). Read through the
+/// same rewrite the compiler reads, so a mirror built as one body is not named.
+pub fn buries_a_face(document: &Document, graph: &Graph, node: NodeId) -> bool {
+    if let Some((merged, merged_graph)) = crate::with_shared_faces_merged(document, graph) {
+        return buries_a_face_in(&merged, &merged_graph, node);
+    }
+    buries_a_face_in(document, graph, node)
+}
+
+fn buries_a_face_in(document: &Document, graph: &Graph, node: NodeId) -> bool {
+    graph.subtree_of(node).into_iter().any(|id| {
+        crate::union_operands_meet(document, graph, id)
+            || crate::mirror_reaches_its_plane(document, graph, id)
+    })
 }
 
 /// [`carries_true_distance`] of what a slot reads, and `false` for a slot with nothing in it.
@@ -184,7 +231,13 @@ pub fn operand_carries_true_distance(document: &Document, graph: &Graph, slot: &
     }
 }
 
-fn true_distance_at(document: &Document, graph: &Graph, node: NodeId, depth: usize) -> bool {
+fn true_distance_at(
+    document: &Document,
+    graph: &Graph,
+    node: NodeId,
+    depth: usize,
+    within: Within,
+) -> bool {
     // The same guard the lipschitz walk uses, and for the same reason: a cyclic graph is
     // refused at compile time, but this runs before that and must not recurse forever.
     if depth > 256 {
@@ -206,7 +259,7 @@ fn true_distance_at(document: &Document, graph: &Graph, node: NodeId, depth: usi
     // answer is the only one available. `a_blend_with_an_empty_operand_is_never_called_exact`
     // holds it.
     let recurse = |slot: &Operand| match slot.source() {
-        Some(id) => true_distance_at(document, graph, id, depth + 1),
+        Some(id) => true_distance_at(document, graph, id, depth + 1, within),
         None => false,
     };
     // Whether a fillet rounds anything, asked of the document as the compiler asks it. One it
@@ -220,6 +273,16 @@ fn true_distance_at(document: &Document, graph: &Graph, node: NodeId, depth: usi
         // distance is a bound — so a blend of a blend is approximate and
         // [`approximate_blends`] names it. That is the known cost of A, and intended.
         Node::Blend { fillet, .. } if rounds(fillet) => false,
+        // **A union whose operands meet buries the face they share** (item 113, option 3, the
+        // owner's ruling of 2026-12-06): nought along that face where the solid is deep, which a
+        // blend reads as a surface. Decided from the operands' boxes, so a union proved apart
+        // keeps its claim and one whose boxes meet gives it up. Outside the solid the union is
+        // still the distance to its nearest operand, so a box guard keeps its answer.
+        Node::Boolean { .. } | Node::Blend { .. }
+            if within == Within::Everywhere && crate::union_operands_meet(document, graph, id) =>
+        {
+            false
+        }
         // A radius of nought is a hard boolean: both operands, since min and max of a distance
         // and a bound is a bound.
         Node::Boolean { inputs, .. } | Node::Blend { inputs, .. } => inputs.iter().all(&recurse),
@@ -283,6 +346,12 @@ fn true_distance_at(document: &Document, graph: &Graph, node: NodeId, depth: usi
         Node::Shell { input, .. } => recurse(input),
         // A rounded fold divides exactly as a blend does, by W^(1/n), and answers as one.
         Node::Pattern { fillet, .. } if rounds(fillet) => false,
+        // A hard fold is a union of copies, and copies that meet bury a face as operands do.
+        Node::Pattern { .. }
+            if within == Within::Everywhere && crate::union_operands_meet(document, graph, id) =>
+        {
+            false
+        }
         // **A joined mirror is a union, and a union of touching operands buries their shared
         // face.** The reflection is a rigid motion and carries through; the join is
         // `min(f(p), f(mirror(p)))`, which reads nought along a face the body shares with its own
@@ -914,8 +983,9 @@ pub(crate) fn own_divisor(
             // shading took every face for one crowded by material and drew the body black, and
             // the step budget was bought as if it divided by nothing. One for a divisor that
             // does not resolve or is not a positive number, which the compile refuses by name.
-            Node::Expression { divisor, .. } => document
-                .resolve(divisor)
+            // Measured or typed, the number the compile divides by: `written_divisor` is the
+            // one answer to both.
+            Node::Expression { .. } => crate::written_divisor(document, node)
                 .filter(|k| k.is_finite() && *k > 0.0)
                 .unwrap_or(1.0),
             // Everything else either divides by nothing or has already paid for what it does,
@@ -1255,6 +1325,8 @@ fn own_normalization(ops: &[Op], index: usize) -> Normalization {
         }
         // A radius following a ramp rounds somewhere, and is divided besides.
         Op::Blend { radius: super::compile::Amount::Driven(_), .. } => Normalization::LowerBound,
+        // A hard join of operands that meet is a union that buries a face: see `Op::Boolean`.
+        Op::Blend { operands_meet: true, .. } => Normalization::LowerBound,
         Op::Blend { a, b, .. } => {
             if normalization_of(ops, *a) == Normalization::Distance
                 && normalization_of(ops, *b) == Normalization::Distance
@@ -1264,6 +1336,10 @@ fn own_normalization(ops: &[Op], index: usize) -> Normalization {
                 Normalization::LowerBound
             }
         }
+        // **A union whose operands meet is a bound** (item 113, option 3): a face they share is
+        // a sheet of nought inside the solid, where the solid is deep. Asked of the graph at
+        // compile time, since the ops hold no box.
+        Op::Boolean { operands_meet: true, .. } => Normalization::LowerBound,
         // Distance only if every operand is one: the min or max of a distance and a bound is
         // a bound.
         Op::Boolean { inputs, .. } => {
@@ -1305,6 +1381,8 @@ fn own_normalization(ops: &[Op], index: usize) -> Normalization {
         // Unless the copies are rounded into each other, which divides the value exactly as a
         // blend does and so claims exactly what a blend claims.
         Op::Pattern { radius, .. } if *radius > 0.0 => Normalization::LowerBound,
+        // And copies that meet bury the faces they share, as a union's operands do.
+        Op::Pattern { copies_meet: true, .. } => Normalization::LowerBound,
         Op::Pattern { input, .. } => normalization_of(ops, *input),
         // Always a lower bound, whatever the input was. The warp does not preserve distance —
         // that is what the stretch division is compensating for — so the honest declaration is
