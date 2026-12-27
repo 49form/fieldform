@@ -9,6 +9,7 @@
 //! wall" and estimated a new leaf; the leaf was already here behind a cage-shaped door.
 
 use crate::bvh::Bvh;
+use crate::BakeSide;
 use fieldform_cage::{Cage, CageError};
 use nalgebra::{Point3, Vector3};
 use rayon::prelude::*;
@@ -99,6 +100,10 @@ pub struct MeshField {
     /// what a bake asks to know that a closest point on a vertex is on a crease. See
     /// [`MeshField::closest_and_crease`].
     crease_vertices: Vec<bool>,
+    /// Which side of the surface each triangle is in, as a number under [`BakeSide::COUNT`]: see
+    /// [`MeshField::side_numbers`]. What a bake asks to know which of a cell's samples describe
+    /// one face and which the face across a crease from it.
+    sides: Vec<u8>,
     /// Spatial index over `triangles`, so a query does not scan all of them.
     bvh: Bvh,
 }
@@ -182,6 +187,7 @@ impl MeshField {
         let mut field = Self::from_triangles(shared.positions.clone(), shared.normals.clone(), triangles);
         field.crease_corners = crease_corners;
         field.crease_keys = field.crease_sides();
+        field.sides = field.side_numbers();
         Ok(field)
     }
 
@@ -242,6 +248,7 @@ impl MeshField {
         field.shading_normals = field.vertex_pseudonormals.clone();
         field.corner_normals = field.crease_corner_normals();
         field.crease_keys = field.crease_sides();
+        field.sides = field.side_numbers();
         Ok(field)
     }
 
@@ -445,6 +452,7 @@ impl MeshField {
             vertex_pseudonormals,
             edge_pseudonormals,
             crease_vertices,
+            sides: Vec::new(),
             bvh,
         }
     }
@@ -463,6 +471,14 @@ impl MeshField {
         self.closest_with_feature(p).0
     }
 
+    /// [`Self::closest_and_crease`], and the number of the side the closest point is in: its
+    /// triangle's, from [`Self::side_numbers`]. On a crease that is one of the sides meeting
+    /// there, whichever the search found first, and a bake does not read it.
+    pub fn closest_and_side(&self, p: Point3<f64>) -> (ClosestPoint, bool, u8) {
+        let (closest, feature, triangle) = self.closest_with_feature(p);
+        (closest, self.on_crease(feature), self.sides.get(triangle).copied().unwrap_or(0))
+    }
+
     /// [`Self::closest`], and whether the shading normal there is the wrong plane for a bake:
     /// the closest point is an edge or a vertex that touches a crease -- an edge whose two faces
     /// fold by more than [`CREASE_ANGLE_DEG`], the same threshold that splits the shading, so a
@@ -474,17 +490,31 @@ impl MeshField {
     /// tilted their samples' planes across the crease and bevelled it by up to 0.45 of a cell
     /// at a few places (`fieldform-gpu/examples/crease_bake_probe.rs`). A closest point on a
     /// *face* is never one: a face beside a crease shades with its own side's corner normals.
+    ///
+    /// **An import's edge is one only where it is a crease itself.** Every triangle of an import
+    /// has corner normals of its own, so an edge running off a crease reads its own side's normal
+    /// (`shading_normal`) and tilts nothing. And an import's triangles are long: a hole's wall is
+    /// a strip of them from one rim to the other, so every edge of the wall touches a crease at
+    /// both ends, and under the rule above every sample nearest one -- a quarter of those a
+    /// millimetre behind the wall of a 6 mm hole, its whole depth -- was stored as a crease's and
+    /// its cell read as planes where there was no fold to keep.
     pub fn closest_and_crease(&self, p: Point3<f64>) -> (ClosestPoint, bool) {
-        let (closest, feature) = self.closest_with_feature(p);
-        let on_crease = match feature {
-            Feature::Face(_) => false,
-            Feature::Edge(a, b) => self.crease_vertices[a as usize] || self.crease_vertices[b as usize],
-            Feature::Vertex(v) => self.crease_vertices[v as usize],
-        };
-        (closest, on_crease)
+        let (closest, feature, _) = self.closest_with_feature(p);
+        (closest, self.on_crease(feature))
     }
 
-    fn closest_with_feature(&self, p: Point3<f64>) -> (ClosestPoint, Feature) {
+    fn on_crease(&self, feature: Feature) -> bool {
+        match feature {
+            Feature::Face(_) => false,
+            Feature::Edge(a, b) if self.corner_normals.is_empty() => {
+                self.crease_vertices[a as usize] || self.crease_vertices[b as usize]
+            }
+            Feature::Edge(a, b) => self.parts_sides(edge_key(a, b)),
+            Feature::Vertex(v) => self.crease_vertices[v as usize],
+        }
+    }
+
+    fn closest_with_feature(&self, p: Point3<f64>) -> (ClosestPoint, Feature, usize) {
         let mut best_dist_sq = f64::INFINITY;
         let mut best_point = Point3::origin();
         let mut best_feature = Feature::Face(0);
@@ -522,6 +552,7 @@ impl MeshField {
                 normal: self.shading_normal(best_point, best_feature, best_triangle),
             },
             best_feature,
+            best_triangle,
         )
     }
 
@@ -704,6 +735,111 @@ impl MeshField {
                 _ => None,
             })
             .collect()
+    }
+}
+
+impl MeshField {
+    /// Whether the two triangles of `edge` are in different sides of the surface: it is a crease
+    /// as the corner normals have it ([`Self::crease_sides`]), or it folds by more than
+    /// [`CREASE_ANGLE_DEG`], which is what a bake's crease is.
+    fn parts_sides(&self, edge: (u32, u32)) -> bool {
+        self.crease_keys.contains(&edge) || self.edge_pseudonormals.get(&edge).is_some_and(folds_as_crease)
+    }
+
+    /// A number for each triangle's side of the surface: the triangles reached from it without
+    /// crossing a crease ([`Self::parts_sides`]) have the same one, and two sides that meet at a
+    /// crease have different ones.
+    ///
+    /// **A number and not a name**, because a bake stores it in what room a normal's length
+    /// leaves, which is [`BakeSide::COUNT`] values. So the sides are coloured like a map, each
+    /// taking the lowest number none of its neighbours has; and none that a neighbour's
+    /// neighbour has either, where one is left, since the two faces of a thin plate meet no
+    /// crease between them and can still share a cell. A side with more neighbours than there are
+    /// numbers shares one with a neighbour, and a cell holding both reads their crease blunt.
+    fn side_numbers(&self) -> Vec<u8> {
+        let count = self.triangles.len();
+        let mut uses: Vec<((u32, u32), u32)> = self
+            .triangles
+            .par_iter()
+            .enumerate()
+            .flat_map_iter(|(i, t)| (0..3).map(move |k| (edge_key(t[k], t[(k + 1) % 3]), i as u32)))
+            .collect();
+        uses.par_sort_unstable();
+
+        // The sides: triangles joined across every edge that parts none.
+        fn root(parent: &mut [u32], mut i: u32) -> u32 {
+            while parent[i as usize] != i {
+                parent[i as usize] = parent[parent[i as usize] as usize];
+                i = parent[i as usize];
+            }
+            i
+        }
+        let mut parent: Vec<u32> = (0..count as u32).collect();
+        let mut parted: Vec<(u32, u32)> = Vec::new();
+        for edge in uses.chunk_by(|a, b| a.0 == b.0) {
+            let [one, other] = edge else { continue };
+            if self.parts_sides(one.0) {
+                parted.push((one.1, other.1));
+            } else {
+                let (a, b) = (root(&mut parent, one.1), root(&mut parent, other.1));
+                if a != b {
+                    parent[a.max(b) as usize] = a.min(b);
+                }
+            }
+        }
+        // Numbered in the order of their first triangles, so the same mesh is numbered the same
+        // way every time it is opened.
+        let mut index = vec![u32::MAX; count];
+        let mut sides = 0u32;
+        let of: Vec<u32> = (0..count as u32)
+            .map(|i| {
+                let r = root(&mut parent, i) as usize;
+                if index[r] == u32::MAX {
+                    index[r] = sides;
+                    sides += 1;
+                }
+                index[r]
+            })
+            .collect();
+
+        let mut meets: Vec<(u32, u32)> = parted
+            .iter()
+            .flat_map(|&(a, b)| {
+                let (a, b) = (of[a as usize], of[b as usize]);
+                [(a, b), (b, a)]
+            })
+            .filter(|(a, b)| a != b)
+            .collect();
+        meets.sort_unstable();
+        meets.dedup();
+        let mut starts = vec![0usize; sides as usize + 1];
+        for &(a, _) in &meets {
+            starts[a as usize + 1] += 1;
+        }
+        for i in 0..sides as usize {
+            starts[i + 1] += starts[i];
+        }
+        let beside = |side: u32| meets[starts[side as usize]..starts[side as usize + 1]].iter().map(|m| m.1);
+
+        const NONE: u8 = u8::MAX;
+        let every = (1u32 << BakeSide::COUNT) - 1;
+        let mut number = vec![NONE; sides as usize];
+        for side in 0..sides {
+            let (mut near, mut far) = (0u32, 0u32);
+            for other in beside(side) {
+                if number[other as usize] != NONE {
+                    near |= 1 << number[other as usize];
+                }
+                for beyond in beside(other) {
+                    if beyond != side && number[beyond as usize] != NONE {
+                        far |= 1 << number[beyond as usize];
+                    }
+                }
+            }
+            let free = [!(near | far) & every, !near & every].into_iter().find(|free| *free != 0);
+            number[side as usize] = free.map_or(0, |free| free.trailing_zeros() as u8);
+        }
+        of.into_iter().map(|side| number[side as usize]).collect()
     }
 }
 
@@ -1100,16 +1236,16 @@ mod tests {
         let (closest, on_crease) = mesh.closest_and_crease(beyond_edge);
         assert!(on_crease, "the +X/+Z edge folds by 90°");
         assert_relative_eq!(closest.point, Point3::new(5.0, 0.5, 5.0), epsilon = 1e-9);
-        let (value, normal, crease) = mesh.bake_sample(beyond_edge);
-        assert!(crease);
+        let (value, normal, side) = mesh.bake_sample(beyond_edge);
+        assert_eq!(side, BakeSide::Crease);
         assert_relative_eq!(value, 5f64.sqrt(), epsilon = 1e-9);
         assert_relative_eq!(normal.expect("a normal"), Vector3::new(2.0, 0.0, 1.0).normalize(), epsilon = 1e-9);
 
         let over_face = Point3::new(1.0, -1.5, 8.0);
         let (_, on_crease) = mesh.closest_and_crease(over_face);
         assert!(!on_crease, "the middle of a face is no crease");
-        let (_, normal, crease) = mesh.bake_sample(over_face);
-        assert!(!crease);
+        let (_, normal, side) = mesh.bake_sample(over_face);
+        assert!(matches!(side, BakeSide::Face(_)));
         assert_relative_eq!(normal.expect("a normal"), Vector3::z(), epsilon = 1e-9);
     }
 
@@ -1122,10 +1258,93 @@ mod tests {
             let a = i as f64 * 2.399_963_23;
             let dir = Vector3::new(a.cos(), a.sin(), (i as f64 * 0.37).sin()).normalize();
             for reach in [10.0, 40.0, 70.0] {
-                let (_, _, crease) = field.bake_sample(Point3::origin() + dir * reach);
-                assert!(!crease, "a smooth limit surface has no fold of 30° anywhere");
+                let (_, _, side) = field.bake_sample(Point3::origin() + dir * reach);
+                assert_eq!(side, BakeSide::Face(0), "a smooth limit surface has no fold of 30° anywhere");
             }
         }
+    }
+
+    /// A disc with a round hole through it about the Y axis, as an importer leaves one: flat
+    /// faces top and bottom, and each wall a strip of long triangles from one rim to the other.
+    fn ring_mesh(inner: f64, outer: f64, half: f64, segments: u32) -> (Vec<Point3<f64>>, Vec<[u32; 3]>) {
+        let mut positions = Vec::new();
+        for k in 0..segments {
+            let (sin, cos) = (std::f64::consts::TAU * k as f64 / segments as f64).sin_cos();
+            for (r, y) in [(inner, -half), (inner, half), (outer, -half), (outer, half)] {
+                positions.push(Point3::new(r * cos, y, r * sin));
+            }
+        }
+        let mut triangles = Vec::new();
+        for k in 0..segments {
+            let (a, b) = (4 * k, 4 * ((k + 1) % segments));
+            // The top, the bottom, the outer wall and the hole's, each wound to face out of the solid.
+            for [p, q, r, s] in [[a + 1, b + 1, b + 3, a + 3], [a, a + 2, b + 2, b], [a + 2, a + 3, b + 3, b + 2], [a, b, b + 1, a + 1]] {
+                triangles.push([p, q, r]);
+                triangles.push([p, r, s]);
+            }
+        }
+        (positions, triangles)
+    }
+
+    /// **An import's wall is one side, and only its rims are creases.** Every edge of a hole's
+    /// wall runs from the rim at one end of it to the rim at the other, so each touches a crease
+    /// at both ends; told that such an edge was a crease, a bake read the whole wall as planes
+    /// where it has no fold, and the rim of a 6 mm hole came back in shards
+    /// (`fieldform-gpu/examples/mesh_rim_probe.rs`). And the wall is one side whichever of its
+    /// thirty-two facets a point is nearest, and not the side the face above it is.
+    #[test]
+    fn a_holes_wall_is_one_side_and_only_its_rims_are_creases() {
+        let (inner, half) = (3.0, 3.0);
+        let (positions, triangles) = ring_mesh(inner, 10.0, half, 32);
+        let ring = MeshField::from_mesh(positions, triangles).expect("a closed ring");
+        let at = |r: f64, turn: f64, y: f64| {
+            let (sin, cos) = (std::f64::consts::TAU * turn / 32.0).sin_cos();
+            Point3::new(r * cos, y, r * sin)
+        };
+
+        // In the solid, level with a corner of the hole: the closest point is on the edge
+        // between two of the wall's facets, which folds by eleven degrees and runs rim to rim.
+        let (closest, on_crease, wall) = ring.closest_and_side(at(inner + 0.4, 5.0, 0.3));
+        assert_relative_eq!(closest.signed_distance, -0.4, epsilon = 1e-9);
+        assert!(!on_crease, "an edge of the wall touches both rims and is no crease itself");
+        for k in 0..64 {
+            let (_, on_crease, side) = ring.closest_and_side(at(inner - 0.5, k as f64 * 0.5, -2.0 + k as f64 / 16.0));
+            assert!(!on_crease);
+            assert_eq!(side, wall, "the wall is one side all the way round");
+        }
+
+        let (_, on_crease, top) = ring.closest_and_side(at(6.5, 3.3, half + 0.5));
+        assert!(!on_crease);
+        assert_ne!(top, wall, "the face above the hole is another side than its wall");
+        let (_, on_crease, bottom) = ring.closest_and_side(at(6.5, 3.3, -half - 0.5));
+        assert!(!on_crease);
+        assert!(bottom != wall && bottom != top, "a side two creases away keeps a number of its own while there is one");
+
+        // Above the top face and inside the hole, the closest point is the rim.
+        let (_, on_crease, _) = ring.closest_and_side(at(inner - 0.4, 7.5, half + 0.4));
+        assert!(on_crease, "the rim folds by 90°");
+        assert_eq!(ring.bake_sample(at(inner - 0.4, 7.5, half + 0.4)).2, BakeSide::Crease);
+        assert_eq!(ring.bake_sample(at(inner + 0.4, 5.0, 0.3)).2, BakeSide::Face(wall));
+    }
+
+    /// A box's six faces have six numbers: each meets four of the others at a crease and is two
+    /// creases from the fifth, and there are eight numbers to give.
+    #[test]
+    fn the_faces_of_a_box_are_six_sides() {
+        let (positions, triangles) = box_mesh(5.0);
+        let mesh = MeshField::from_mesh(positions, triangles).expect("a closed box");
+        let mut numbers: Vec<u8> = [Vector3::x(), -Vector3::x(), Vector3::y(), -Vector3::y(), Vector3::z(), -Vector3::z()]
+            .iter()
+            .map(|out| {
+                let (_, on_crease, side) = mesh.closest_and_side(Point3::new(0.7, -1.1, 0.4) + out * 8.0);
+                assert!(!on_crease);
+                side
+            })
+            .collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        assert_eq!(numbers.len(), 6);
+        assert!(numbers.iter().all(|n| *n < BakeSide::COUNT));
     }
 
     /// The test that says the whole thing works: a mesh of a cube has to agree with the cube.

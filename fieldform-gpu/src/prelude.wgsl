@@ -8166,29 +8166,95 @@ fn sample_baked_raw(index: u32, p: vec3<f32>) -> vec4<f32> {
     let i1 = min(i0 + vec3<i32>(1), hi_i);
     let layer = i32(slab.layer_offset);
 
-    let c000 = textureLoad(cage_atlas, vec3<i32>(i0.x, i0.y, i0.z + layer), 0);
-    let c100 = textureLoad(cage_atlas, vec3<i32>(i1.x, i0.y, i0.z + layer), 0);
-    let c010 = textureLoad(cage_atlas, vec3<i32>(i0.x, i1.y, i0.z + layer), 0);
-    let c110 = textureLoad(cage_atlas, vec3<i32>(i1.x, i1.y, i0.z + layer), 0);
-    let c001 = textureLoad(cage_atlas, vec3<i32>(i0.x, i0.y, i1.z + layer), 0);
-    let c101 = textureLoad(cage_atlas, vec3<i32>(i1.x, i0.y, i1.z + layer), 0);
-    let c011 = textureLoad(cage_atlas, vec3<i32>(i0.x, i1.y, i1.z + layer), 0);
-    let c111 = textureLoad(cage_atlas, vec3<i32>(i1.x, i1.y, i1.z + layer), 0);
+    var c000 = textureLoad(cage_atlas, vec3<i32>(i0.x, i0.y, i0.z + layer), 0);
+    var c100 = textureLoad(cage_atlas, vec3<i32>(i1.x, i0.y, i0.z + layer), 0);
+    var c010 = textureLoad(cage_atlas, vec3<i32>(i0.x, i1.y, i0.z + layer), 0);
+    var c110 = textureLoad(cage_atlas, vec3<i32>(i1.x, i1.y, i0.z + layer), 0);
+    var c001 = textureLoad(cage_atlas, vec3<i32>(i0.x, i0.y, i1.z + layer), 0);
+    var c101 = textureLoad(cage_atlas, vec3<i32>(i1.x, i0.y, i1.z + layer), 0);
+    var c011 = textureLoad(cage_atlas, vec3<i32>(i0.x, i1.y, i1.z + layer), 0);
+    var c111 = textureLoad(cage_atlas, vec3<i32>(i1.x, i1.y, i1.z + layer), 0);
 
     // A cell beside a crease is read as planes (`sample_baked_planes`); the bake says which by
-    // the length of a sample's normal, and every other cell is the trilinear read below,
-    // untouched.
-    if baked_is_plane(c000) || baked_is_plane(c100) || baked_is_plane(c010) || baked_is_plane(c110)
-        || baked_is_plane(c001) || baked_is_plane(c101) || baked_is_plane(c011) || baked_is_plane(c111) {
-        var texels = array<vec4<f32>, 8>(c000, c100, c010, c110, c001, c101, c011, c111);
-        return sample_baked_planes(slab, f, vec3<f32>(i1 - i0), &texels);
+    // the length of a sample's normal: a cell with a marked sample, every one of whose samples
+    // inside the band is marked. Every other cell is the read of a whole cell below, and a
+    // marked sample in one has its mark taken off first, so it weighs as much as its neighbours
+    // and no more.
+    let near = vec4<f32>(dot(c000.xyz, c000.xyz), dot(c100.xyz, c100.xyz), dot(c010.xyz, c010.xyz), dot(c110.xyz, c110.xyz));
+    let far = vec4<f32>(dot(c001.xyz, c001.xyz), dot(c101.xyz, c101.xyz), dot(c011.xyz, c011.xyz), dot(c111.xyz, c111.xyz));
+    let band = vec4<f32>(slab.band * BAKE_IN_BAND);
+    let near_off = abs(vec4<f32>(c000.w, c100.w, c010.w, c110.w));
+    let far_off = abs(vec4<f32>(c001.w, c101.w, c011.w, c111.w));
+    let mark = vec4<f32>(2.0);
+    if any(near > mark) || any(far > mark) {
+        if all((near > mark) | (near_off >= band)) && all((far > mark) | (far_off >= band)) {
+            var texels = array<vec4<f32>, 8>(c000, c100, c010, c110, c001, c101, c011, c111);
+            return sample_baked_planes(slab, f, vec3<f32>(i1 - i0), &texels);
+        }
+        let near_scale = select(vec4<f32>(1.0), inverseSqrt(near), near > mark);
+        let far_scale = select(vec4<f32>(1.0), inverseSqrt(far), far > mark);
+        c000 = vec4<f32>(c000.xyz * near_scale.x, c000.w);
+        c100 = vec4<f32>(c100.xyz * near_scale.y, c100.w);
+        c010 = vec4<f32>(c010.xyz * near_scale.z, c010.w);
+        c110 = vec4<f32>(c110.xyz * near_scale.w, c110.w);
+        c001 = vec4<f32>(c001.xyz * far_scale.x, c001.w);
+        c101 = vec4<f32>(c101.xyz * far_scale.y, c101.w);
+        c011 = vec4<f32>(c011.xyz * far_scale.z, c011.w);
+        c111 = vec4<f32>(c111.xyz * far_scale.w, c111.w);
     }
 
     let c00 = mix(c000, c100, f.x);
     let c10 = mix(c010, c110, f.x);
     let c01 = mix(c001, c101, f.x);
     let c11 = mix(c011, c111, f.x);
-    return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
+    var blend = mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
+
+    // And half of each sample's slope towards the point, where every sample is a distance and
+    // none the band's clamp: `BakedField::whole_read`, which says what the slope is for. The far
+    // corner on an axis is one sample off, or the same sample on the grid's far side, and there
+    // its weight is nought.
+    if all(near_off < band) && all(far_off < band) {
+        let s00 = mix(dot(c000.xyz, f), dot(c100.xyz, f - vec3<f32>(1.0, 0.0, 0.0)), f.x);
+        let s10 = mix(dot(c010.xyz, f - vec3<f32>(0.0, 1.0, 0.0)), dot(c110.xyz, f - vec3<f32>(1.0, 1.0, 0.0)), f.x);
+        let s01 = mix(dot(c001.xyz, f - vec3<f32>(0.0, 0.0, 1.0)), dot(c101.xyz, f - vec3<f32>(1.0, 0.0, 1.0)), f.x);
+        let s11 = mix(dot(c011.xyz, f - vec3<f32>(0.0, 1.0, 1.0)), dot(c111.xyz, f - vec3<f32>(1.0, 1.0, 1.0)), f.x);
+        blend.w = blend.w + 0.5 * mix(mix(s00, s10, f.y), mix(s01, s11, f.y), f.z) / slab.inv_cell.x;
+    }
+    return blend;
+}
+
+/// The read of a whole cell from samples that are all marked: `sample_baked_raw`'s own, with
+/// the marks taken off. What a cell beside a crease is read by where its samples would not be
+/// read as planes (`sample_baked_planes`).
+fn sample_baked_whole(
+    slab: CageSlab,
+    f: vec3<f32>,
+    step: vec3<f32>,
+    texels: ptr<function, array<vec4<f32>, 8>>,
+) -> vec4<f32> {
+    var normal = vec3<f32>(0.0);
+    var value = 0.0;
+    var slope = 0.0;
+    var whole = true;
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        let bits = vec3<f32>(f32(k & 1u), f32((k >> 1u) & 1u), f32((k >> 2u) & 1u));
+        let w = mix(vec3<f32>(1.0) - f, f, bits);
+        let weight = w.x * w.y * w.z;
+        let texel = (*texels)[k];
+        let squared = dot(texel.xyz, texel.xyz);
+        var unmarked = texel.xyz;
+        if squared > 2.0 {
+            unmarked = texel.xyz * inverseSqrt(squared);
+        }
+        whole = whole && abs(texel.w) < slab.band * BAKE_IN_BAND;
+        normal = normal + unmarked * weight;
+        value = value + texel.w * weight;
+        slope = slope + dot(unmarked, f - bits * step) * weight;
+    }
+    if whole {
+        value = value + 0.5 * slope / slab.inv_cell.x;
+    }
+    return vec4<f32>(normal, value);
 }
 
 // The constants of the plane read, each the same number as its namesake in `bake.rs`, which
@@ -8200,9 +8266,18 @@ const BAKE_IN_BAND: f32 = 0.999;
 // cos 25° and cos 15°: `SAME_SIDE_DEG`.
 const BAKE_SAME_SIDE_OUTER: f32 = 0.9063078;
 const BAKE_SAME_SIDE_INNER: f32 = 0.9659258;
+// `BakeSide::COUNT`.
+const BAKE_SIDES: u32 = 8u;
+// `PLANE_MARK` and one over `SIDE_STEP`.
+const BAKE_PLANE_MARK: f32 = 2.0;
+const BAKE_SIDES_A_MARK: f32 = 8.0;
+const BAKE_BLEND_FLOOR: f32 = 1e-3;
+// cos 60°: `SAME_NUMBER_DEG`.
+const BAKE_SAME_NUMBER: f32 = 0.5;
 
 /// Whether the bake marked this sample for the plane read: its normal is stored at twice its
-/// length (`PLANE_MARK`), or three times (`CREASE_MARK`). Squared lengths one, four and nine.
+/// length and up to seven eighths more for its side (`PLANE_MARK`, `SIDE_STEP`), or at four
+/// times (`CREASE_MARK`). Squared lengths one, four to 8.3 and sixteen.
 fn baked_is_plane(texel: vec4<f32>) -> bool {
     return dot(texel.xyz, texel.xyz) > 2.0;
 }
@@ -8210,12 +8285,13 @@ fn baked_is_plane(texel: vec4<f32>) -> bool {
 /// Whether the sample's closest point is the crease (`CREASE_MARK`): its direction places the
 /// edge and is no side's shading normal.
 fn baked_on_crease(texel: vec4<f32>) -> bool {
-    return dot(texel.xyz, texel.xyz) > 6.0;
+    return dot(texel.xyz, texel.xyz) > 12.25;
 }
 
-/// A cell beside a crease, read as the planes its samples describe: `BakedField::plane_read`,
-/// which carries the reasoning, line for line. Normal in `xyz`, value in `w`, as the trilinear
-/// read returns them.
+/// A cell beside a crease, read as the sides its samples describe: `BakedField::plane_read`,
+/// which carries the reasoning, line for line. Normal in `xyz`, value in `w`, as the read of a
+/// whole cell returns them. Every sample of the cell inside the band is a marked one; the caller
+/// has seen to that.
 ///
 /// `step` is how far the far corner is from the near one on each axis, in samples: one, or
 /// nought on the grid's far side, where the two are the same sample.
@@ -8231,7 +8307,10 @@ fn sample_baked_planes(
     var at: array<vec3<f32>, 8>;
     var weight: array<f32, 8>;
     var used: array<bool, 8>;
+    // A sample's side, or past the sides a number of its own for one on a crease.
+    var side: array<u32, 8>;
     var count = 0u;
+    var sides = 0u;
     for (var k = 0u; k < 8u; k = k + 1u) {
         let bits = vec3<f32>(f32(k & 1u), f32((k >> 1u) & 1u), f32((k >> 2u) & 1u));
         at[k] = bits * step;
@@ -8242,22 +8321,74 @@ fn sample_baked_planes(
         let len = length(texel.xyz);
         n[k] = select(vec3<f32>(0.0, 0.0, 1.0), texel.xyz / max(len, 1e-30), len > 1e-12);
         used[k] = abs(texel.w) < slab.band * BAKE_IN_BAND;
+        side[k] = BAKE_SIDES + k;
+        if !baked_on_crease(texel) {
+            side[k] = u32(clamp(round((len - BAKE_PLANE_MARK) * BAKE_SIDES_A_MARK), 0.0, f32(BAKE_SIDES - 1u)));
+        }
         if used[k] {
             count = count + 1u;
-        }
-    }
-
-    var folds = false;
-    for (var a = 0u; a < 8u; a = a + 1u) {
-        for (var b = a + 1u; b < 8u; b = b + 1u) {
-            if used[a] && used[b] && dot(n[a], n[b]) < BAKE_PLANE_SPREAD {
-                folds = true;
+            if side[k] < BAKE_SIDES {
+                sides = sides | (1u << side[k]);
             }
         }
     }
-    var fits = count >= 2u && folds;
+
+    // Two sides or more place the crease themselves; the planes through it are left out. And
+    // each sample that is read is in the group of the first sample of its side.
+    let two_sided = countOneBits(sides) >= 2u;
+    var reads: array<bool, 8>;
+    var lead: array<u32, 8>;
+    var groups = 0u;
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        reads[k] = used[k] && (side[k] < BAKE_SIDES || !two_sided);
+        lead[k] = k;
+        if reads[k] {
+            for (var j = 0u; j < k; j = j + 1u) {
+                if reads[j] && side[j] == side[k] {
+                    lead[k] = j;
+                    break;
+                }
+            }
+            if lead[k] == k {
+                groups = groups + 1u;
+            }
+        }
+    }
+    var folds = false;
+    var apart = false;
+    for (var a = 0u; a < 8u; a = a + 1u) {
+        for (var b = a + 1u; b < 8u; b = b + 1u) {
+            let facing = dot(n[a], n[b]);
+            if used[a] && used[b] && facing < BAKE_PLANE_SPREAD {
+                folds = true;
+            }
+            if reads[a] && reads[b] && lead[a] == lead[b] && facing < BAKE_SAME_NUMBER {
+                apart = true;
+            }
+        }
+    }
+    var fits = count >= 2u && folds && groups >= 2u && !apart;
+
+    // What each group's read is summed in, by its first sample. Declared once and set to nought
+    // before its second use: a variable declared in a loop's body is not everywhere made nought
+    // again each time round.
+    var sum: array<f32, 8>;
+    var total: array<f32, 8>;
+    var facing: array<vec3<f32>, 8>;
+    var centre: array<vec3<f32>, 8>;
     var convex = true;
     if fits {
+        // Each group's samples summed once, every one weighing the same: what its read at a
+        // sample is made of, since a sample weighs one at itself and every other nought.
+        for (var k = 0u; k < 8u; k = k + 1u) {
+            if reads[k] {
+                let g = lead[k];
+                sum[g] = sum[g] + d[k] - 0.5 * cell * dot(n[k], at[k]);
+                facing[g] = facing[g] + n[k];
+                centre[g] = centre[g] + at[k];
+                total[g] = total[g] + 1.0;
+            }
+        }
         var over = 0.0;
         var under = 0.0;
         for (var j = 0u; j < 8u; j = j + 1u) {
@@ -8266,62 +8397,72 @@ fn sample_baked_planes(
             }
             var most = -3.0e38;
             var least = 3.0e38;
-            for (var k = 0u; k < 8u; k = k + 1u) {
-                if !used[k] {
+            for (var g = 0u; g < 8u; g = g + 1u) {
+                if total[g] == 0.0 {
                     continue;
                 }
-                let q = d[k] + dot(n[k], at[j] - at[k]) * cell;
+                let own = select(0.0, 1.0, reads[j] && lead[j] == g);
+                let s = BAKE_BLEND_FLOOR * (sum[g] + 0.5 * cell * dot(facing[g], at[j])) + own * d[j];
+                let t = BAKE_BLEND_FLOOR * total[g] + own;
+                let towards = facing[g] * BAKE_BLEND_FLOOR + n[j] * own;
+                let middle = centre[g] * BAKE_BLEND_FLOOR + at[j] * own;
+                let q = (s + 0.5 * cell * dot(towards, at[j] * t - middle) / t) / t;
                 most = max(most, q);
                 least = min(least, q);
             }
-            over = over + (most - d[j]);
-            under = under + (d[j] - least);
+            over = over + max(most - d[j], 0.0);
+            under = under + max(d[j] - least, 0.0);
         }
         convex = over <= under;
         fits = min(over, under) / f32(count) <= BAKE_PLANE_MISFIT * cell;
     }
-
     if !fits {
-        // Trilinear after all, with the marks taken off so a marked sample weighs as much as
-        // its neighbours and no more.
-        var normal = vec3<f32>(0.0);
-        var value = 0.0;
-        for (var k = 0u; k < 8u; k = k + 1u) {
-            let texel = (*texels)[k];
-            var unmarked = texel.xyz;
-            if baked_on_crease(texel) {
-                unmarked = texel.xyz / 3.0;
-            } else if baked_is_plane(texel) {
-                unmarked = texel.xyz * 0.5;
-            }
-            normal = normal + unmarked * weight[k];
-            value = value + texel.w * weight[k];
-        }
-        return vec4<f32>(normal, value);
+        return sample_baked_whole(slab, f, step, texels);
     }
 
+    for (var g = 0u; g < 8u; g = g + 1u) {
+        sum[g] = 0.0;
+        total[g] = 0.0;
+        facing[g] = vec3<f32>(0.0);
+        centre[g] = vec3<f32>(0.0);
+    }
+    for (var k = 0u; k < 8u; k = k + 1u) {
+        if reads[k] {
+            let w = weight[k] + BAKE_BLEND_FLOOR;
+            let g = lead[k];
+            sum[g] = sum[g] + w * (d[k] + 0.5 * cell * dot(n[k], f - at[k]));
+            facing[g] = facing[g] + n[k] * w;
+            centre[g] = centre[g] + at[k] * w;
+            total[g] = total[g] + w;
+        }
+    }
     var value = select(3.0e38, -3.0e38, convex);
     var winner = 0u;
-    for (var k = 0u; k < 8u; k = k + 1u) {
-        if !used[k] {
-            continue;
-        }
-        let q = d[k] + dot(n[k], f - at[k]) * cell;
-        if (convex && q > value) || (!convex && q < value) {
-            value = q;
-            winner = k;
+    for (var g = 0u; g < 8u; g = g + 1u) {
+        if total[g] > 0.0 {
+            let q = (sum[g] + 0.5 * cell * dot(facing[g], f * total[g] - centre[g]) / total[g]) / total[g];
+            if (convex && q > value) || (!convex && q < value) {
+                value = q;
+                winner = g;
+            }
         }
     }
+    if side[winner] < BAKE_SIDES {
+        // The winning side's own normals, weighed as its value was.
+        let len = length(facing[winner]);
+        return vec4<f32>(select(vec3<f32>(0.0, 0.0, 1.0), facing[winner] / max(len, 1e-30), len > 1e-12), value);
+    }
+    let edge = n[winner];
     var normal = vec3<f32>(0.0);
     for (var k = 0u; k < 8u; k = k + 1u) {
-        if !used[k] || baked_on_crease((*texels)[k]) {
+        if !used[k] || side[k] >= BAKE_SIDES {
             continue;
         }
-        let near = smoothstep(BAKE_SAME_SIDE_OUTER, BAKE_SAME_SIDE_INNER, dot(n[k], n[winner]));
+        let near = smoothstep(BAKE_SAME_SIDE_OUTER, BAKE_SAME_SIDE_INNER, dot(n[k], edge));
         normal = normal + n[k] * (weight[k] * near);
     }
     let len = length(normal);
-    return vec4<f32>(select(n[winner], normal / max(len, 1e-30), len > 1e-12), value);
+    return vec4<f32>(select(edge, normal / max(len, 1e-30), len > 1e-12), value);
 }
 
 fn sample_baked(index: u32, p: vec3<f32>) -> f32 {

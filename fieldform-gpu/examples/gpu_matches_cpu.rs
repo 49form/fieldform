@@ -104,6 +104,13 @@ const TOLERANCE_MM: f64 = 0.25;
 ///   them, while `PipeOnly`, the one scene with no cage in it, sits down at the floor with
 ///   everything else. So it is the bake, not the operations. 0.40 mm is 1.8× the measurement.
 ///
+/// **The cage scenes since a cell is read with its samples' slopes** (`BakedField::whole_read`,
+/// measured 2026-12-26): at the hits, 0.0147 mm from the CPU surface on average where the values
+/// blended alone were 0.0253, and 0.050 mm at the 99th percentile where they were 0.079. The
+/// worst is 0.2703 to 0.2711 mm where it was 0.2256 to 0.2264, at the same point as ever: the
+/// cube's irregular corner, where the tessellation the distance is to and the limit surface the
+/// normal is of part by several degrees, and a slope follows the normal. 0.40 mm is 1.5× that.
+///
 /// **What the run disproved: the baked profiles' 3.0 mm.** That came from [`tolerance_of`] — they
 /// are built at a 2.0 mm band rather than 0.25 mm, and "a bake cannot answer more finely than the
 /// band it was baked at". They measure 0.0133 and 0.0132 mm, at the floor with every closed-form
@@ -116,13 +123,16 @@ fn failure_budget_of(scene: Scene) -> f64 {
         Scene::Attracted => 1.5,
         // The medial axis of the closest-point map rather than the transcription — left loose.
         Scene::ConformalInfill | Scene::ConformalShell => 1.0,
-        // A crease's corner, measured 2026-11-23 on a 9 mm cell: 1.0992 mm worst, at the cube's
-        // corner where the creased rim meets the cage's irregular vertex -- the descent gathers
-        // the tessellation there, its distances and its shading normals part by several
-        // degrees, and a cell's planes miss by about a millimetre. Everywhere else on the rim the
-        // 99th percentile is 0.064 mm. Before the plane read the same scene measured 2.5906 mm
-        // worst and 0.6056 mm at the 99th, the edge sunk into itself all the way round.
-        Scene::CreasedCage => 2.0,
+        // A crease's corner, measured 2026-12-26 on a 9 mm cell: 0.2846 mm worst and 0.042 mm at
+        // the 99th percentile, where the smooth cage beside it is 0.2703 and 0.050. Until the
+        // sides of a crease were read apart and a side from its samples' slopes, the largest of
+        // every sample's plane measured 1.0992 mm here (2026-11-23), at the cube's corner where
+        // the creased rim meets the cage's irregular vertex -- the descent gathers the
+        // tessellation there, its distances and its shading normals part by several degrees, and
+        // a cell's planes missed by about a millimetre. Before the plane read the same scene
+        // measured 2.5906 mm worst and 0.6056 mm at the 99th, the edge sunk into itself all the
+        // way round.
+        Scene::CreasedCage => 0.6,
         // An octahedron, every edge of which is a crease to the bake: 0.2763 mm worst when its
         // samples were blended, and 0.0132 mm read as planes (2026-11-27), the marcher's own
         // floor. Held to the floor's budget, so a plane read that stops reaching a mesh is seen.
