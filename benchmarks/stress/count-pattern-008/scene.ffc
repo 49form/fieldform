@@ -1,0 +1,14 @@
+# Stress case: a row of 8 balls made by one pattern block.
+#
+# A pattern is one block however many it makes, so the question is whether a reading
+# pays for the count: it should cost what a handful does, since a point is near at
+# most a few of them.
+#
+# One of three sizes (8, 64, 512), written by benchmarks/stress/make_counted.py:
+# change the family there rather than this file.
+#
+#   fieldform --run benchmarks/stress/count-pattern-008/scene.ffc --exit
+
+sphere radius=4 centre=0,0,0 'bead'
+pattern target=bead kind=linear count=8 step=10,0,0 'row'
+saveas file=target/stress/count-pattern-008.fform

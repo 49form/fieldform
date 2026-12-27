@@ -1,0 +1,20 @@
+# Stress case: a chain of 4 rounded unions, each joining one more ball to all before it.
+#
+# A blend is not associative, so a chain built one body at a time is a tree as deep
+# as it is long, and the innermost join is read through every one outside it.
+#
+# One of three sizes (4, 16, 64), written by benchmarks/stress/make_counted.py:
+# change the family there rather than this file.
+#
+#   fieldform --run benchmarks/stress/count-blend-04/scene.ffc --exit
+
+sphere radius=8 centre=0,0,0 'b0'
+sphere radius=8.329 centre=9.501,-1.858,-2.8 'b1'
+boolean -u in=b0,b1 radius=2 'j1'
+sphere radius=6.83 centre=18.565,-3.976,-7.541 'b2'
+boolean -u in=j1,b2 radius=2 'j2'
+sphere radius=6.156 centre=26.597,-6.855,-9.494 'b3'
+boolean -u in=j2,b3 radius=2 'j3'
+sphere radius=6.897 centre=35.127,-6.735,-12.533 'b4'
+boolean -u in=j3,b4 radius=2 'j4'
+saveas file=target/stress/count-blend-04.fform

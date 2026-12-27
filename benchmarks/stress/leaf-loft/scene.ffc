@@ -1,0 +1,21 @@
+# Stress case: a loft from a square through a circle to a smaller square.
+#
+# A loft has no formula at all between its sections: the field is built from samples of the skin,
+# so it costs time to build as well as to read.
+#
+#   fieldform --run benchmarks/stress/leaf-loft/scene.ffc --exit
+
+line p0=-20,-20,0 p1=20,-20,0 'k1'
+line p0=20,-20,0 p1=20,20,0 'k2'
+line p0=20,20,0 p1=-20,20,0 'k3'
+line p0=-20,20,0 p1=-20,-20,0 'k4'
+curve2 p=15,0,40;15,15,40;0,15,40 w=1,0.70710678,1 'q1'
+curve2 p=0,15,40;-15,15,40;-15,0,40 w=1,0.70710678,1 'q2'
+curve2 p=-15,0,40;-15,-15,40;0,-15,40 w=1,0.70710678,1 'q3'
+curve2 p=0,-15,40;15,-15,40;15,0,40 w=1,0.70710678,1 'q4'
+line p0=-8,-8,80 p1=8,-8,80 'm1'
+line p0=8,-8,80 p1=8,8,80 'm2'
+line p0=8,8,80 p1=-8,8,80 'm3'
+line p0=-8,8,80 p1=-8,-8,80 'm4'
+loft sections=k1,q1,m1 smooth=true 'skin'
+saveas file=target/stress/leaf-loft.fform

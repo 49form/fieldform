@@ -1,0 +1,15 @@
+# Stress case: one bar under a stack of 2 modifiers: twist, move, turn, scale, in turn.
+#
+# Each modifier maps the point before the body is read, and a twist loosens the bound
+# on how fast the distance can change, so a deep stack is read slowly twice over: more
+# work per reading, and shorter steps towards the surface.
+#
+# One of three sizes (2, 8, 32), written by benchmarks/stress/make_counted.py:
+# change the family there rather than this file.
+#
+#   fieldform --run benchmarks/stress/count-modifiers-02/scene.ffc --exit
+
+cube size=30,20,60 centre=0,0,0 edge=3 'bar0'
+twist target=bar0 rate=0.4 axis=z origin=0,0,0 'bar1'
+move target=bar1 by=3,-2,1 -wrap 'bar2'
+saveas file=target/stress/count-modifiers-02.fform

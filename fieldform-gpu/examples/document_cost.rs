@@ -849,6 +849,7 @@ fn main() {
         // The still's own entry, which the application compiles only when a still first asks
         // for it, so `Renderer::new` above has not timed it.
         let (module_ms, occlude_ms) = renderer.time_occlude_pipeline(&|s| s.to_string());
+        let occlude_module_ms = module_ms;
         println!(
             "  occlude pipeline: module {module_ms:.0} ms, pipeline {occlude_ms:.0} ms{}",
             if variant.is_empty() { String::new() } else { format!(" ({variant})") }
@@ -860,10 +861,12 @@ fn main() {
         // And the reflected march's, which a still of a chrome, glossy or clear-coated part asks
         // for beside the occlusion's: each entry point it is made of, since each is a pipeline
         // and they are compiled side by side.
-        let reflect: Vec<String> = REFLECT_ENTRIES
+        let reflect_ms: Vec<f64> = REFLECT_ENTRIES
             .iter()
-            .map(|entry| format!("{entry} {:.0}", renderer.time_entry_pipeline(entry, &|s| s.to_string()).1))
+            .map(|entry| renderer.time_entry_pipeline(entry, &|s| s.to_string()).1)
             .collect();
+        let reflect: Vec<String> =
+            REFLECT_ENTRIES.iter().zip(&reflect_ms).map(|(entry, ms)| format!("{entry} {ms:.0}")).collect();
         println!("  reflect pipelines: {} ms", reflect.join(", "));
         let values: Vec<f32> = program
             .params
@@ -919,6 +922,7 @@ fn main() {
         // misses the budget *there* is one the interface cannot outrun -- every frame queues a
         // march the swapchain's present waits for, which is the "sluggish" of the loop spec's
         // §1 row 4. So the row to read in this table is the 240 one.
+        let mut frames: Vec<(&str, f64)> = Vec::new();
         for (label, w, h) in [
             ("draft 720", 720u32, 720u32),
             ("draft 480", 480, 480),
@@ -954,6 +958,34 @@ fn main() {
                 "{label}: {ms:.1} ms/frame ({:.1} us per 1000 steps){against}",
                 ms / budget as f64 * 1000.0
             );
+            frames.push((label, ms));
         }
+        // **The same numbers on one line a program can read**, for `benchmarks/stress/run.py`,
+        // which runs this over a folder of documents and joins each row to the CPU's
+        // (`fieldform-io`'s `stress_cost`). Written by hand rather than through a JSON crate this
+        // example would otherwise not need; every value is a number or a plain name.
+        let frame = |label: &str| frames.iter().find(|(l, _)| *l == label).map_or(f64::NAN, |(_, ms)| *ms);
+        println!(
+            "row: {{\"part\": {:?}, \"lines\": {}, \"chars\": {}, \"generate_ms\": {gen_ms:.2}, \
+             \"module_ms\": {:.1}, \"pipelines_ms\": {:.1}, \"march_ms\": {:.1}, \"normals_ms\": {:.1}, \
+             \"skip_fill_ms\": {:.1}, \"tile_cull_ms\": {:.1}, \"occlude_module_ms\": {occlude_module_ms:.1}, \
+             \"occlude_ms\": {occlude_ms:.1}, \"catcher_ms\": {catcher_ms:.1}, \"reflect_march_ms\": {:.1}, \
+             \"reflect_normals_ms\": {:.1}, \"step_multiplier\": {multiplier:.3}, \"budget\": {budget}, \
+             \"draft_720_ms\": {:.3}, \"draft_240_ms\": {:.3}, \"still_ms\": {:.3}}}",
+            part.name,
+            program.source.lines().count(),
+            program.source.len(),
+            cost.module_ms,
+            cost.pipelines_ms,
+            cost.pipeline_parts_ms[0],
+            cost.pipeline_parts_ms[1],
+            cost.pipeline_parts_ms[2],
+            cost.pipeline_parts_ms[3],
+            reflect_ms.first().copied().unwrap_or(f64::NAN),
+            reflect_ms.get(1).copied().unwrap_or(f64::NAN),
+            frame("draft 720"),
+            frame("draft 240 (ladder floor)"),
+            frame("still 1600x900"),
+        );
     }
 }

@@ -1,0 +1,17 @@
+# Stress case: an impeller, nine twisted blades about a hub.
+#
+# One blade, a plate twisted along its length, repeated about the axis by a radial pattern and
+# joined to a hub and a back plate, then bored. A twist under a pattern under a union: the twist
+# loosens the bound on the blade's distance, and the pattern repeats that looseness nine times.
+#
+#   fieldform --run benchmarks/stress/part-impeller/scene.ffc --exit
+
+cylinder radius=12 from=0,0,0 to=0,0,30 edge=2 'hub'
+cone base_radius=42 top_radius=14 from=0,0,0 to=0,0,6 'back_plate'
+cube size=30,2.5,22 centre=26,0,16 'blade_blank'
+twist target=blade_blank rate=1.2 axis=x origin=0,0,16 'blade'
+pattern target=blade kind=radial count=9 axis=z origin=0,0,0 'blades'
+boolean -u in=hub,back_plate,blades 'wheel'
+cylinder radius=5 from=0,0,-5 to=0,0,40 'bore'
+boolean -s in=wheel,bore 'impeller'
+saveas file=target/stress/part-impeller.fform

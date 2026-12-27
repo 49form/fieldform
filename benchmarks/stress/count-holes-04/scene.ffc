@@ -1,0 +1,16 @@
+# Stress case: a plate with 4 holes, each its own hole block: plain, counterbored, countersunk, blind.
+#
+# What a drilled part is in practice: not a pattern but a list, every hole placed and
+# sized on its own, all cut from one body by one difference.
+#
+# One of three sizes (4, 16, 64), written by benchmarks/stress/make_counted.py:
+# change the family there rather than this file.
+#
+#   fieldform --run benchmarks/stress/count-holes-04/scene.ffc --exit
+
+cube size=40,40,12 centre=8,8,6 'block'
+hole target=block at=0,0,12 dir=0,0,-1 diameter=5 depth=through into=plate 'h0'
+hole target=plate at=16,0,12 dir=0,0,-1 hole=counterbore diameter=5.5 bore_diameter=10 bore_depth=5 depth=through 'h1'
+hole target=plate at=0,16,12 dir=0,0,-1 hole=countersink diameter=5.5 sink_diameter=11 sink_angle=90 depth=through 'h2'
+hole target=plate at=16,16,12 dir=0,0,-1 diameter=6 depth=8 tip_angle=118 'h3'
+saveas file=target/stress/count-holes-04.fform

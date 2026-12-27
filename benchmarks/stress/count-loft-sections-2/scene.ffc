@@ -1,0 +1,20 @@
+# Stress case: a loft through 2 square sections, each turned and resized.
+#
+# A loft's field is built from samples of its skin, so more sections is more to build
+# as well as more to read. Each section here is turned, so the skin twists between them.
+#
+# One of three sizes (2, 4, 8), written by benchmarks/stress/make_counted.py:
+# change the family there rather than this file.
+#
+#   fieldform --run benchmarks/stress/count-loft-sections-2/scene.ffc --exit
+
+line p0=-18,-18,0 p1=18,-18,0 's0_1'
+line p0=18,-18,0 p1=18,18,0 's0_2'
+line p0=18,18,0 p1=-18,18,0 's0_3'
+line p0=-18,18,0 p1=-18,-18,0 's0_4'
+line p0=4.392,-16.392,90 p1=16.392,4.392,90 's1_1'
+line p0=16.392,4.392,90 p1=-4.392,16.392,90 's1_2'
+line p0=-4.392,16.392,90 p1=-16.392,-4.392,90 's1_3'
+line p0=-16.392,-4.392,90 p1=4.392,-16.392,90 's1_4'
+loft sections=s0_1,s1_1 smooth=true 'skin'
+saveas file=target/stress/count-loft-sections-2.fform

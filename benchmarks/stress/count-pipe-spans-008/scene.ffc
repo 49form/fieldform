@@ -1,0 +1,28 @@
+# Stress case: a run of tubing in 8 cubic spans, a pipe along each, joined by one union.
+#
+# A pipe follows one curve, so a long run is a pipe per span. Each is a leaf with a
+# curve of its own to search, and a reading near one should not pay for the rest.
+#
+# One of three sizes (8, 32, 128), written by benchmarks/stress/make_counted.py:
+# change the family there rather than this file.
+#
+#   fieldform --run benchmarks/stress/count-pipe-spans-008/scene.ffc --exit
+
+curve p=16.231,20.453,4.008;10.403,25.88,5.372;-0.527,33.905,7.317;-7.596,32.559,8.609 'c1'
+pipe curve=c1 radius=2 't1'
+curve p=-7.596,32.559,8.609;-14.665,31.213,9.902;-23.147,19.927,10.487;-26.183,12.378,11.763 'c2'
+pipe curve=c2 radius=2 't2'
+curve p=-26.183,12.378,11.763;-29.22,4.828,13.038;-29.05,-5.436,14.955;-25.816,-12.739,16.26 'c3'
+pipe curve=c3 radius=2 't3'
+curve p=-25.816,-12.739,16.26;-22.582,-20.043,17.565;-14.334,-29.608,18.426;-6.78,-31.443,19.594 'c4'
+pipe curve=c4 radius=2 't4'
+curve p=-6.78,-31.443,19.594;0.774,-33.279,20.763;13.154,-29.08,21.874;19.508,-23.752,23.27 'c5'
+pipe curve=c5 radius=2 't5'
+curve p=19.508,-23.752,23.27;25.863,-18.424,24.666;31.265,-7.779,26.533;31.346,0.527,27.971 'c6'
+pipe curve=c6 radius=2 't6'
+curve p=31.346,0.527,27.971;31.427,8.833,29.408;26.339,21.712,30.505;19.994,26.085,31.894 'c7'
+pipe curve=c7 radius=2 't7'
+curve p=19.994,26.085,31.894;13.65,30.459,33.284;1.537,28.887,35.057;-6.722,26.768,36.305 'c8'
+pipe curve=c8 radius=2 't8'
+boolean -u in=t1,t2,t3,t4,t5,t6,t7,t8 'tubing'
+saveas file=target/stress/count-pipe-spans-008.fform

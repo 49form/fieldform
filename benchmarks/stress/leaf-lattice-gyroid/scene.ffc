@@ -1,0 +1,10 @@
+# Stress case: a gyroid sheet in a cube, six cells a side.
+#
+# The standard lattice: a closed form, cut by a box. Cheap to read, and nearly all surface.
+#
+#   fieldform --run benchmarks/stress/leaf-lattice-gyroid/scene.ffc --exit
+
+cube size=60,60,60 'block'
+tpms cell=gyroid cell_size=10 phase=sheet thickness=1 origin=0,0,0 'core'
+boolean -i in=core,block 'part'
+saveas file=target/stress/leaf-lattice-gyroid.fform

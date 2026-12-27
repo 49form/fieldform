@@ -1,0 +1,15 @@
+# Stress case: a 22 by 22 grid of studs on a plate, one pattern block with rows.
+#
+# 484 instances from two counts. The plate is sized to the grid, so the
+# part grows with it and the picture is the same density at every size.
+#
+# One of three sizes (4, 10, 22), written by benchmarks/stress/make_counted.py:
+# change the family there rather than this file.
+#
+#   fieldform --run benchmarks/stress/count-grid-22/scene.ffc --exit
+
+cube size=230,230,4 centre=105,105,-2 'plate'
+cylinder radius=3 from=0,0,0 to=0,0,6 edge=1 'stud'
+pattern target=stud kind=linear count=22 step=10,0,0 rows=22 step2=0,10,0 'studs'
+boolean -u in=plate,studs 'part'
+saveas file=target/stress/count-grid-22.fform

@@ -1,0 +1,14 @@
+# Stress case: a square bar swept along a curve in space, turning a quarter as it goes.
+#
+# A sweep finds the nearest place on its spine and reads the section there, turned by the law, so
+# every reading is a search along the spine and then a profile read.
+#
+#   fieldform --run benchmarks/stress/leaf-sweep/scene.ffc --exit
+
+line p0=-4,-4,0 p1=4,-4,0 's1'
+line p0=4,-4,0 p1=4,4,0 's2'
+line p0=4,4,0 p1=-4,4,0 's3'
+line p0=-4,4,0 p1=-4,-4,0 's4'
+curve p=0,0,0;0,0,30;30,10,60;60,10,60;90,0,30 'path'
+sweep profile=s1 spine=path twist=90 'bar'
+saveas file=target/stress/leaf-sweep.fform

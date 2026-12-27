@@ -1,0 +1,16 @@
+# Stress case: a pattern of a pattern, 4 deep, four at each level (256 cells).
+#
+# Each level is cheap alone. Nested, a reading folds the point through every level in
+# turn, and a bound on one level has to survive being repeated by the next.
+#
+# One of three sizes (2, 3, 4), written by benchmarks/stress/make_counted.py:
+# change the family there rather than this file.
+#
+#   fieldform --run benchmarks/stress/count-nested-4/scene.ffc --exit
+
+cube size=6,6,6 centre=0,0,0 edge=1 'cell'
+pattern target=cell kind=linear count=4 step=12,0,0 'level1'
+pattern target=level1 kind=linear count=4 step=0,48,0 'level2'
+pattern target=level2 kind=linear count=4 step=0,0,192 'level3'
+pattern target=level3 kind=radial count=4 axis=z origin=-400,-400,0 'level4'
+saveas file=target/stress/count-nested-4.fform

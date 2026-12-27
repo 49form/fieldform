@@ -1,0 +1,14 @@
+# Stress case: a gyroid sheet filling a 60 mm cube at 24 cells a side (13824 cells).
+#
+# The formula costs the same at any cell size. What grows is the surface: the area a
+# frame has to march through and a mesh has to cover goes up with the cell count.
+#
+# One of three sizes (3, 12, 24), written by benchmarks/stress/make_counted.py:
+# change the family there rather than this file.
+#
+#   fieldform --run benchmarks/stress/count-lattice-cells-24/scene.ffc --exit
+
+cube size=60,60,60 'block'
+tpms cell=gyroid cell_size=2.5 phase=sheet thickness=0.25 origin=0,0,0 'core'
+boolean -i in=core,block 'part'
+saveas file=target/stress/count-lattice-cells-24.fform

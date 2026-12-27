@@ -1,0 +1,17 @@
+# Stress case: one of every closed-form primitive, side by side and untouched.
+#
+# The floor of the suite. Each body is one node with a formula for its distance, so what this
+# measures is the cost of a document being there at all: the shader every document carries, the
+# pipelines compiled for it, and the walk over eight bodies that share nothing.
+#
+#   fieldform --run benchmarks/stress/leaf-primitives/scene.ffc --exit
+
+sphere radius=12 centre=-105,0,0 'ball'
+cube size=24,24,24 centre=-75,0,0 edge=3 'block'
+cylinder radius=10 from=-45,0,-12 to=-45,0,12 edge=2 'rod'
+cone base_radius=12 top_radius=4 from=-15,0,-12 to=-15,0,12 'taper'
+torus major_radius=10 minor_radius=3 centre=15,0,0 'ring'
+capsule start_radius=6 end_radius=3 from=45,0,-10 to=45,0,10 'pill'
+oloid radius=8 spread=1 centre=75,0,0 'roller'
+skewedbox centre=105,0,0 edges=10,0,0;3,10,0;0,2,10 'wedge'
+saveas file=target/stress/leaf-primitives.fform

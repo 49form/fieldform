@@ -1,0 +1,9 @@
+# Stress case: a long spring, forty turns of round wire.
+#
+# A coil is read turn by turn about its axis. Forty turns of thin wire is a long thin body, which
+# is what a marching ray and an adaptive mesh both find slow: almost every cell is near a surface.
+#
+#   fieldform --run benchmarks/stress/leaf-coil/scene.ffc --exit
+
+coil diameter=30 turns=40 pitch=3 circle=1.5 'spring'
+saveas file=target/stress/leaf-coil.fform

@@ -1,0 +1,14 @@
+# Stress case: a sculpted stem filled with a Voronoi truss inside a skin.
+#
+# A subdivision cage pulled out along one axis and refined, then given a 2 mm skin and filled
+# with jittered Voronoi beams. The dearest leaf there is, read twice by the infill (the skin and
+# the clip), around the least regular lattice there is.
+#
+#   fieldform --run benchmarks/stress/part-implant/scene.ffc --exit
+
+cage 'stem'
+cageextrude cage=stem faces=1 distance=120
+cageextrude cage=stem faces=5 distance=40
+refine cage=stem
+infill target=stem wall=2 cell=voronoi_beam cell_size=14 radius=1.4 jitter=0.7 seed=3 'implant'
+saveas file=target/stress/part-implant.fform

@@ -1,0 +1,21 @@
+# Stress case: a heat exchanger core, a graded gyroid inside a shell with three ports.
+#
+# The lattice part: a cylinder filled with a gyroid sheet whose thickness follows a ramp along
+# the axis, inside a 3 mm wall, with port stubs added and bored through. A driven lattice inside
+# a skin inside a union inside a difference, and almost every cell of space is near a surface.
+#
+#   fieldform --run benchmarks/stress/part-heat-exchanger/scene.ffc --exit
+
+cylinder radius=40 from=0,0,-60 to=0,0,60 'vessel'
+plane 'floor' origin=0,0,-60
+ramp 'grade' input=floor in=0,120 out=0.6,1.6
+infill target=vessel wall=3 cell=gyroid cell_size=12 phase=sheet thickness=grade 'core'
+cylinder radius=12 from=0,0,-80 to=0,0,-55 'inlet'
+cylinder radius=12 from=0,0,55 to=0,0,80 'outlet'
+cylinder radius=10 from=30,0,0 to=70,0,0 'side_port'
+boolean -u in=core,inlet,outlet,side_port 'with_ports'
+cylinder radius=9 from=0,0,-85 to=0,0,-50 'inlet_bore'
+cylinder radius=9 from=0,0,50 to=0,0,85 'outlet_bore'
+cylinder radius=7 from=32,0,0 to=75,0,0 'side_bore'
+boolean -s in=with_ports,inlet_bore,outlet_bore,side_bore 'part'
+saveas file=target/stress/part-heat-exchanger.fform

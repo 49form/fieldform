@@ -1,0 +1,13 @@
+# Stress case: the same cage refined three times, sixty-four times the faces.
+#
+# What a dense imported or sculpted cage costs: more control faces, each sampled into the same
+# number of triangles, so the search is over a far larger set and the field takes longer to build.
+#
+#   fieldform --run benchmarks/stress/leaf-cage-dense/scene.ffc --exit
+
+cage 'body'
+cageextrude cage=body faces=5 distance=50
+refine cage=body
+refine cage=body
+refine cage=body
+saveas file=target/stress/leaf-cage-dense.fform

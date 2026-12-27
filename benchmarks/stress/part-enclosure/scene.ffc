@@ -1,0 +1,23 @@
+# Stress case: an electronics enclosure, a shelled tray with vents and four tapped bosses.
+#
+# A rounded box hollowed and opened, a row of fourteen vent slots cut through one wall by a
+# pattern, four bosses from a pattern with rows blended to the floor, and an M3 tapped hole in
+# each. Thin walls everywhere, which is where an adaptive mesh spends its cells.
+#
+#   fieldform --run benchmarks/stress/part-enclosure/scene.ffc --exit
+
+cube size=120,80,40 centre=0,0,20 edge=6 'outer'
+shell target=outer thickness=2.5 'box'
+cube size=130,90,30 centre=0,0,45 'lid_cut'
+boolean -s in=box,lid_cut 'tray'
+cube size=3,10,12 centre=-39,-40,16 edge=1 'slot'
+pattern target=slot kind=linear count=14 step=6,0,0 'vents'
+boolean -s in=tray,vents 'vented'
+cylinder radius=5 from=-50,-30,1 to=-50,-30,26 'boss'
+pattern target=boss kind=linear count=2 step=100,0,0 rows=2 step2=0,60,0 'bosses'
+boolean -u in=vented,bosses 'bossed'
+hole target=bossed at=-50,-30,26 dir=0,0,-1 designation=M3 depth=12 into=part 'tap1'
+hole target=part at=50,-30,26 dir=0,0,-1 designation=M3 depth=12 'tap2'
+hole target=part at=-50,30,26 dir=0,0,-1 designation=M3 depth=12 'tap3'
+hole target=part at=50,30,26 dir=0,0,-1 designation=M3 depth=12 'tap4'
+saveas file=target/stress/part-enclosure.fform

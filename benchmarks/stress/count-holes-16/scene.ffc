@@ -1,0 +1,28 @@
+# Stress case: a plate with 16 holes, each its own hole block: plain, counterbored, countersunk, blind.
+#
+# What a drilled part is in practice: not a pattern but a list, every hole placed and
+# sized on its own, all cut from one body by one difference.
+#
+# One of three sizes (4, 16, 64), written by benchmarks/stress/make_counted.py:
+# change the family there rather than this file.
+#
+#   fieldform --run benchmarks/stress/count-holes-16/scene.ffc --exit
+
+cube size=72,72,12 centre=24,24,6 'block'
+hole target=block at=0,0,12 dir=0,0,-1 diameter=5 depth=through into=plate 'h0'
+hole target=plate at=16,0,12 dir=0,0,-1 hole=counterbore diameter=5.5 bore_diameter=10 bore_depth=5 depth=through 'h1'
+hole target=plate at=32,0,12 dir=0,0,-1 hole=countersink diameter=5.5 sink_diameter=11 sink_angle=90 depth=through 'h2'
+hole target=plate at=48,0,12 dir=0,0,-1 diameter=6 depth=8 tip_angle=118 'h3'
+hole target=plate at=0,16,12 dir=0,0,-1 diameter=5 depth=through 'h4'
+hole target=plate at=16,16,12 dir=0,0,-1 hole=counterbore diameter=5.5 bore_diameter=10 bore_depth=5 depth=through 'h5'
+hole target=plate at=32,16,12 dir=0,0,-1 hole=countersink diameter=5.5 sink_diameter=11 sink_angle=90 depth=through 'h6'
+hole target=plate at=48,16,12 dir=0,0,-1 diameter=6 depth=8 tip_angle=118 'h7'
+hole target=plate at=0,32,12 dir=0,0,-1 diameter=5 depth=through 'h8'
+hole target=plate at=16,32,12 dir=0,0,-1 hole=counterbore diameter=5.5 bore_diameter=10 bore_depth=5 depth=through 'h9'
+hole target=plate at=32,32,12 dir=0,0,-1 hole=countersink diameter=5.5 sink_diameter=11 sink_angle=90 depth=through 'h10'
+hole target=plate at=48,32,12 dir=0,0,-1 diameter=6 depth=8 tip_angle=118 'h11'
+hole target=plate at=0,48,12 dir=0,0,-1 diameter=5 depth=through 'h12'
+hole target=plate at=16,48,12 dir=0,0,-1 hole=counterbore diameter=5.5 bore_diameter=10 bore_depth=5 depth=through 'h13'
+hole target=plate at=32,48,12 dir=0,0,-1 hole=countersink diameter=5.5 sink_diameter=11 sink_angle=90 depth=through 'h14'
+hole target=plate at=48,48,12 dir=0,0,-1 diameter=6 depth=8 tip_angle=118 'h15'
+saveas file=target/stress/count-holes-16.fform

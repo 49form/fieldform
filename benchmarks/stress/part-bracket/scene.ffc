@@ -1,0 +1,25 @@
+# Stress case: an angle bracket, as a machined part is built.
+#
+# A base and an upright joined with a fillet, two gussets mirrored across the middle and blended
+# in, four counterbored fixing holes, a bore and two tapped holes through the upright. Nothing
+# here is unusual, which is the point: rounded primitives, blends over blends, a mirror, and a
+# difference with seven holes, two of them threaded.
+#
+#   fieldform --run benchmarks/stress/part-bracket/scene.ffc --exit
+
+cube size=120,80,10 centre=0,0,5 edge=2 'base'
+cube size=10,80,90 centre=-55,0,45 edge=2 'upright'
+boolean -u in=base,upright radius=8 'ell'
+cube size=56,6,56 centre=-50,25,10 turn=0,45,0 'rib_plate'
+cube size=110,80,85 centre=0,0,47.5 'keep'
+boolean -i in=rib_plate,keep 'rib'
+mirror target=rib axis=y origin=0,0,0 -join 'ribs'
+boolean -u in=ell,ribs radius=3 'body'
+hole target=body at=20,-25,10 dir=0,0,-1 hole=counterbore diameter=6.6 bore_diameter=11 bore_depth=4 depth=through into=drilled 'fix1'
+hole target=drilled at=20,25,10 dir=0,0,-1 hole=counterbore diameter=6.6 bore_diameter=11 bore_depth=4 depth=through 'fix2'
+hole target=drilled at=45,-25,10 dir=0,0,-1 hole=counterbore diameter=6.6 bore_diameter=11 bore_depth=4 depth=through 'fix3'
+hole target=drilled at=45,25,10 dir=0,0,-1 hole=counterbore diameter=6.6 bore_diameter=11 bore_depth=4 depth=through 'fix4'
+hole target=drilled at=-50,0,60 dir=-1,0,0 diameter=14 depth=through 'bore'
+hole target=drilled at=-50,-24,74 dir=-1,0,0 designation=M6 depth=through 'tap1'
+hole target=drilled at=-50,24,74 dir=-1,0,0 designation=M6 depth=through 'tap2'
+saveas file=target/stress/part-bracket.fform

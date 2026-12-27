@@ -1,0 +1,13 @@
+# Stress case: a subdivision cage, edited a little and refined once.
+#
+# A cage has no formula: a reading is a search for the nearest of the triangles its limit surface
+# was sampled into, so its cost is the search's and grows with the triangle count. One face pulled
+# out and four edges creased, so the surface has a sharp ring, which is the slower kind of corner.
+#
+#   fieldform --run benchmarks/stress/leaf-cage/scene.ffc --exit
+
+cage 'body'
+cageextrude cage=body faces=5 distance=50
+crease cage=body edges=0-1,1-2,2-3,3-0
+refine cage=body
+saveas file=target/stress/leaf-cage.fform
