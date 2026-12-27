@@ -450,8 +450,14 @@ impl MeshField {
     }
 
     /// Signed distance from `p` to the limit surface: negative inside, positive outside.
+    ///
+    /// **The distance and nothing else.** This went through [`Self::closest`], which also works
+    /// out the shading normal at the nearest place: three map lookups, a set of barycentric
+    /// weights and a normalising, for a number a distance reading drops. A mesh, a relaxation
+    /// and a measurement ask for distances by the million and for a normal seldom, so the
+    /// search is shared ([`Self::nearest`]) and the normal is left to who wants it.
     pub fn distance(&self, p: Point3<f64>) -> f64 {
-        self.closest(p).signed_distance
+        self.nearest(p).1
     }
 
     /// Closest point on the surface to `p`, with its signed distance.
@@ -485,6 +491,13 @@ impl MeshField {
     }
 
     fn closest_with_feature(&self, p: Point3<f64>) -> (ClosestPoint, Feature) {
+        let (point, signed_distance, feature, triangle) = self.nearest(p);
+        (ClosestPoint { point, signed_distance, normal: self.shading_normal(point, feature, triangle) }, feature)
+    }
+
+    /// The nearest place on the surface to `p`, the signed distance to it, and which feature of
+    /// which triangle it is on: the search every query shares.
+    fn nearest(&self, p: Point3<f64>) -> (Point3<f64>, f64, Feature, usize) {
         let mut best_dist_sq = f64::INFINITY;
         let mut best_point = Point3::origin();
         let mut best_feature = Feature::Face(0);
@@ -515,14 +528,7 @@ impl MeshField {
             1.0
         };
 
-        (
-            ClosestPoint {
-                point: best_point,
-                signed_distance: sign * best_dist_sq.sqrt(),
-                normal: self.shading_normal(best_point, best_feature, best_triangle),
-            },
-            best_feature,
-        )
+        (best_point, sign * best_dist_sq.sqrt(), best_feature, best_triangle)
     }
 
     /// The pseudonormal used for the inside/outside sign test — a flat-facet or
