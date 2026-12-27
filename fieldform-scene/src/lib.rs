@@ -66,8 +66,8 @@ pub use document::{
     ListReadings, LockBroken, Nesting, NodeMeta, ParamValue, Parameter, ParameterError, Part, RenameError,
 };
 pub use expression::{
-    BinOp, EvalError, Expr, Expression, Function, Highlight, Name, ParseError, Piece, highlight_field, highlight_in,
-    parse_error_end,
+    BinOp, EvalError, Expr, Expression, Function, Highlight, Name, ParseError, Piece, Program, highlight_field,
+    highlight_in, parse_error_end,
 };
 pub use written::{Written, WrittenClaim, WrittenDivisor};
 pub use eye::{
