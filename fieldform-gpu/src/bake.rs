@@ -26,7 +26,7 @@
 //! distance, so understating it is slow and overstating it steps through surfaces. Clamping is
 //! therefore safe by construction, and the test below asserts it rather than assuming it.
 
-use fieldform_field::ScalarField;
+use fieldform_field::{BakeSide, ScalarField};
 use nalgebra::{Point3, Vector3};
 use rayon::prelude::*;
 
@@ -66,10 +66,10 @@ pub struct BakedField {
     /// governs only how closely the *surface* is placed, exactly as analytic normals decoupled
     /// shading from subdivision level for cages.
     ///
-    /// **Not always unit length.** A sample near a crease is stored at [`PLANE_MARK`] times its
-    /// length, which tells a reader to read its cell as planes ([`mark_planes`]); and a sample
-    /// whose closest point is *on* a crease holds the direction from the crease rather than the
-    /// shading normal there, at [`CREASE_MARK`] times.
+    /// **Not always unit length.** A sample near a crease is stored at [`PLANE_MARK`] and more,
+    /// which tells a reader to read its cell as planes ([`mark_planes`]) and which side of the
+    /// surface the sample is on; and a sample whose closest point is *on* a crease holds the
+    /// direction from the crease rather than the shading normal there, at [`CREASE_MARK`].
     pub normals: Vec<[f32; 3]>,
 }
 
@@ -123,14 +123,15 @@ impl BakedField {
         // pays for itself. Matches how `mesh_field` samples, for the same reason.
         let mut data = vec![0.0f32; dims[0] * dims[1] * dims[2]];
         let mut normals = vec![[0.0f32; 3]; dims[0] * dims[1] * dims[2]];
-        // Which samples found their closest point on a crease; see `mark_planes`.
-        let mut on_crease = vec![false; dims[0] * dims[1] * dims[2]];
+        // Which side of the surface each sample found its closest point on, or `ON_CREASE`; see
+        // `mark_planes`.
+        let mut side = vec![0u8; dims[0] * dims[1] * dims[2]];
         let plane = dims[0] * dims[1];
         data.par_chunks_mut(plane)
             .zip(normals.par_chunks_mut(plane))
-            .zip(on_crease.par_chunks_mut(plane))
+            .zip(side.par_chunks_mut(plane))
             .enumerate()
-            .for_each(|(k, ((slab, normal_slab), crease_slab))| {
+            .for_each(|(k, ((slab, normal_slab), side_slab))| {
                 if stop() {
                     return;
                 }
@@ -192,14 +193,17 @@ impl BakedField {
                             // Both from one question: a cage finds its distance and its
                             // normal at the same closest point, and asking twice searched for
                             // that point twice at every sample.
-                            let (value, normal, crease) = near.bake_sample(p);
+                            let (value, normal, on) = near.bake_sample(p);
                             slab[at] = value.clamp(-band, band) as f32;
                             // Falls back to differencing only for a field with no analytic
                             // answer of its own. A cage has one, which is the case this exists
                             // to carry.
                             let n = normal.unwrap_or_else(|| central_difference(near, p, cell.x));
                             normal_slab[at] = [n.x as f32, n.y as f32, n.z as f32];
-                            crease_slab[at] = crease;
+                            side_slab[at] = match on {
+                                BakeSide::Face(number) => number.min(BakeSide::COUNT - 1),
+                                BakeSide::Crease => ON_CREASE,
+                            };
                         }
                         i += run;
                     }
@@ -213,7 +217,7 @@ impl BakedField {
         if stop() {
             return None;
         }
-        mark_planes(dims, &data, band, &mut normals, &on_crease);
+        mark_planes(dims, &data, band, &mut normals, &side);
         Some(Self { dims, lo, cell, band, data, normals })
     }
 
@@ -250,15 +254,8 @@ impl BakedField {
             let n = self.normals[at];
             let n = Vector3::new(n[0] as f64, n[1] as f64, n[2] as f64);
             // A marked sample in a cell that fell back to trilinear: unmarked, so it does not
-            // outweigh its neighbours. Dividing by the mark undoes the multiplying exactly
-            // for two; for three, to the last bit of a float.
-            if is_crease_sample(&n) {
-                n / CREASE_MARK as f64
-            } else if is_plane(&n) {
-                n / PLANE_MARK as f64
-            } else {
-                n
-            }
+            // outweigh its neighbours.
+            if is_plane(&n) { n / n.norm() } else { n }
         });
         n.try_normalize(1e-12).unwrap_or_else(Vector3::z)
     }
@@ -299,32 +296,66 @@ impl BakedField {
         (at, offset, weight, t)
     }
 
-    /// The value and normal at `p` from the samples read as planes, in a cell that has a sample
-    /// [`mark_planes`] marked; `None` everywhere else, where trilinear interpolation is the read.
+    /// The value and normal at `p` from the samples read as planes, in a cell every one of whose
+    /// samples [`mark_planes`] marked; `None` everywhere else, where trilinear interpolation is
+    /// the read.
     ///
     /// **What it reads.** A sample `s` with distance `d` and normal `n` says the surface is the
     /// plane `d + n·(x − s)` near it. On a face that is the face; beside a crease it is one side
     /// of the crease or, for a sample whose closest point is the crease, a plane through it. Round
-    /// a convex edge the solid is where every plane is negative, so the value is the *largest*
-    /// plane, and that has an edge exactly where the two sides' planes cross. Round a concave one
-    /// it is the smallest. Which of the two this cell is, it asks of the samples themselves: the
-    /// right one gives each sample back its own value, since a supporting plane never reads more
-    /// than the true distance at another sample; the wrong one does not.
+    /// a convex edge the solid is where every side is negative, so the value is the *largest*
+    /// side, and that has an edge exactly where two sides cross. Round a concave one it is the
+    /// smallest. Which of the two this cell is, it asks of the samples themselves: the right one
+    /// gives each sample back its own value, since a supporting plane never reads more than the
+    /// true distance at another sample; the wrong one does not.
     ///
-    /// **Where it gives up**, back to trilinear: fewer than two samples inside the band; no two
-    /// normals more than [`PLANE_SPREAD_DEG`] apart, so the cell is beside a crease but holds no
-    /// fold; or neither answer giving the samples back to within [`PLANE_MISFIT`] of a cell -- a
-    /// vertex where a convex edge meets a concave one, or a curve too tight for its planes to
-    /// agree.
+    /// **A side is read from its own samples, and only sides are set against each other.** The
+    /// largest of *every* plane is the largest of the sides only while each side is flat. A
+    /// hole's wall curves towards the solid it is cut from, so each of its samples' planes reads
+    /// more than the wall does everywhere but where it touches, by `L²/2R` at `L` along the wall;
+    /// the largest of them is the one that touches farthest off, and it carried the rim into the
+    /// plate as a flat shard. A plane through the rim does the same over the plate's face. Measured
+    /// on an import of NIST's FTC-07 at 256 cells, 1.376 mm each, whose smallest holes are 6.35 mm
+    /// across: surface read up to **0.85 mm** off the mesh, and every hole's rim drawn in
+    /// scallops (`fieldform-gpu/examples/mesh_rim_probe.rs`). So the samples of one side
+    /// ([`BakeSide`]) are read together first, as [`Self::whole_read`] reads a cell with no crease
+    /// in it: each sample's distance, and the rise from it to the point at the mean of the
+    /// sample's slope and the side's own, the samples weighed as a trilinear read weighs them.
+    /// The largest or the smallest is then taken of the sides. Where two sides or more are in the
+    /// cell they place the crease between them and the planes through the crease are left out;
+    /// where there is one, those planes are the other side of it. The same import's cells read
+    /// this way are then within 0.011 mm of the mesh at the ninety-ninth percentile and 0.08 mm
+    /// at worst.
     ///
-    /// **Why the normal is a blend.** The winning plane alone holds one normal over part of the
+    /// **Where it gives up**, back to the read of a whole cell: a sample inside the band that is
+    /// not marked, so does not say which side it is on; fewer than two samples inside the band;
+    /// no two normals more than [`PLANE_SPREAD_DEG`] apart, so the cell is beside a crease but
+    /// holds no fold; one side and nothing else; two samples of one number facing more than
+    /// [`SAME_NUMBER_DEG`] apart, which are two sides given one number; or neither answer giving
+    /// the samples back to within [`PLANE_MISFIT`] of a cell -- a vertex where a convex edge
+    /// meets a concave one, or a curve too tight for its planes to agree.
+    ///
+    /// **Why the normal is a blend.** The nearest sample alone holds one normal over part of the
     /// cell, and a curved wall beside a crease turns a few degrees a cell, which would show as
-    /// patches. So the normal is the trilinear blend of the samples whose normal is within
-    /// [`SAME_SIDE_DEG`] of the winner's: smooth along a side, and nothing of the other side
-    /// across the crease. That is what draws a hard edge. A sample whose closest point is the
-    /// crease is left out of it: its direction from the edge places the edge and is no side's
-    /// normal, and let in it tilted a flat face by 1.9° a quarter of a cell from its edge.
+    /// patches. So the normal is the blend of the winning side's, by the same weights as its
+    /// value: smooth along a side, and nothing of the other side across the crease. That is what
+    /// draws a hard edge. A sample whose closest point is the crease is no part of it: its
+    /// direction from the edge places the edge and is no side's normal, and let in it tilted a
+    /// flat face by 1.9° a quarter of a cell from its edge. Where such a sample's plane is the
+    /// one that wins, the normal is the blend of the side's samples within [`SAME_SIDE_DEG`] of it.
+    ///
+    /// **What it costs, and why each side is summed once.** Every march step in such a cell
+    /// runs this in the shader. Asking which of the two answers gives the samples back means
+    /// reading every side at every sample, and read from scratch that is eight samples times
+    /// eight sides times eight samples. A side's read at a sample is its samples weighed alike
+    /// but for the one it is read at, so each side is summed once and a sample's read is that
+    /// sum and its own term. Measured on a close-up of the same import at 1920 by 1080, forty
+    /// frames each read back, the old read and this one run turn about (2026-12-26, an RTX 4080
+    /// SUPER): 54 to 59 ms a frame as it was, 72 to 79 ms read from scratch, **61 to 62 ms**
+    /// summed once, of which the slopes of [`Self::whole_read`] in the cells with no crease are
+    /// the greater part.
     fn plane_read(&self, p: Point3<f64>) -> Option<(f64, Vector3<f64>)> {
+        const SIDES: usize = BakeSide::COUNT as usize;
         let (at, offset, weight, t) = self.cell_of(p);
         let raw: [Vector3<f64>; 8] = std::array::from_fn(|c| {
             let n = self.normals[at[c]];
@@ -336,53 +367,111 @@ impl BakedField {
         let cell = self.cell.x;
         let d: [f64; 8] = std::array::from_fn(|c| self.data[at[c]] as f64);
         let n: [Vector3<f64>; 8] = std::array::from_fn(|c| raw[c].try_normalize(1e-12).unwrap_or_else(Vector3::z));
-        let inside_band: [bool; 8] = std::array::from_fn(|c| d[c].abs() < self.band * IN_BAND);
-        let plane = |c: usize, x: Vector3<f64>| d[c] + n[c].dot(&(x - offset[c])) * cell;
+        let used: [bool; 8] = std::array::from_fn(|c| d[c].abs() < self.band * IN_BAND);
 
-        let used: Vec<usize> = (0..8).filter(|&c| inside_band[c]).collect();
-        if used.len() < 2 {
+        let count = used.iter().filter(|u| **u).count();
+        if count < 2 || (0..8).any(|c| used[c] && !is_plane(&raw[c])) {
             return None;
         }
         let spread = PLANE_SPREAD_DEG.to_radians().cos();
-        let folds = used.iter().any(|&a| used.iter().any(|&b| n[a].dot(&n[b]) < spread));
+        let folds = (0..8).any(|a| (0..8).any(|b| used[a] && used[b] && n[a].dot(&n[b]) < spread));
         if !folds {
             return None;
         }
-        let (mut over, mut under) = (0.0f64, 0.0f64);
-        for &j in &used {
-            let (mut most, mut least) = (f64::NEG_INFINITY, f64::INFINITY);
-            for &k in &used {
-                let q = plane(k, offset[j]);
-                most = most.max(q);
-                least = least.min(q);
-            }
-            over += most - d[j];
-            under += d[j] - least;
+
+        // A sample's side, or past the sides a number of its own for one on a crease; and each
+        // sample that is read is in the group of the first sample of its side.
+        let side: [usize; 8] =
+            std::array::from_fn(|c| if is_crease_sample(&raw[c]) { SIDES + c } else { side_of(&raw[c]) });
+        let sides = (0..8).filter(|&c| used[c] && side[c] < SIDES).fold(0u32, |all, c| all | 1 << side[c]);
+        let two_sided = sides.count_ones() >= 2;
+        let reads: [bool; 8] = std::array::from_fn(|c| used[c] && (side[c] < SIDES || !two_sided));
+        let lead: [usize; 8] =
+            std::array::from_fn(|c| (0..c).find(|&j| reads[c] && reads[j] && side[j] == side[c]).unwrap_or(c));
+        if (0..8).filter(|&c| reads[c] && lead[c] == c).count() < 2 {
+            return None;
         }
-        let convex = over <= under;
-        if over.min(under) / used.len() as f64 > PLANE_MISFIT * cell {
+        let same = SAME_NUMBER_DEG.to_radians().cos();
+        let apart = |a: usize, b: usize| reads[a] && reads[b] && lead[a] == lead[b] && n[a].dot(&n[b]) < same;
+        if (0..8).any(|a| (a + 1..8).any(|b| apart(a, b))) {
             return None;
         }
 
+        // A group's read at `x` from what its samples sum to there: `sum` of each one's distance
+        // and half its slope towards `x`, `facing` of their normals and `centre` of their places,
+        // each weighed as `total` is of the weights alone. The rise from the samples to `x` is
+        // at the mean of each sample's slope and the group's own.
+        let read = |sum: f64, total: f64, facing: Vector3<f64>, centre: Vector3<f64>, x: Vector3<f64>| {
+            (sum + 0.5 * cell * facing.dot(&(x * total - centre)) / total) / total
+        };
+
+        // Each group's samples summed once, every one weighing the same: what its read at a
+        // sample is made of, since a sample weighs one at itself and every other nought.
+        // `BLEND_FLOOR` is on every weight, so a group none of whose samples is the one still
+        // reads there.
+        let (mut sum, mut total) = ([0.0f64; 8], [0.0f64; 8]);
+        let (mut facing, mut centre) = ([Vector3::zeros(); 8], [Vector3::zeros(); 8]);
+        for c in (0..8).filter(|&c| reads[c]) {
+            let g = lead[c];
+            sum[g] += d[c] - 0.5 * cell * n[c].dot(&offset[c]);
+            facing[g] += n[c];
+            centre[g] += offset[c];
+            total[g] += 1.0;
+        }
+        let (mut over, mut under) = (0.0f64, 0.0f64);
+        for j in (0..8).filter(|&j| used[j]) {
+            let (mut most, mut least) = (f64::NEG_INFINITY, f64::INFINITY);
+            for g in (0..8).filter(|&g| total[g] > 0.0) {
+                let own = if reads[j] && lead[j] == g { 1.0 } else { 0.0 };
+                let q = read(
+                    BLEND_FLOOR * (sum[g] + 0.5 * cell * facing[g].dot(&offset[j])) + own * d[j],
+                    BLEND_FLOOR * total[g] + own,
+                    facing[g] * BLEND_FLOOR + n[j] * own,
+                    centre[g] * BLEND_FLOOR + offset[j] * own,
+                    offset[j],
+                );
+                most = most.max(q);
+                least = least.min(q);
+            }
+            over += (most - d[j]).max(0.0);
+            under += (d[j] - least).max(0.0);
+        }
+        let convex = over <= under;
+        if over.min(under) / count as f64 > PLANE_MISFIT * cell {
+            return None;
+        }
+
+        // And at the point, its samples weighed as a trilinear read weighs them.
+        let (mut sum, mut total) = ([0.0f64; 8], [0.0f64; 8]);
+        let (mut facing, mut centre) = ([Vector3::zeros(); 8], [Vector3::zeros(); 8]);
+        for c in (0..8).filter(|&c| reads[c]) {
+            let (w, g) = (weight[c] + BLEND_FLOOR, lead[c]);
+            sum[g] += w * (d[c] + 0.5 * cell * n[c].dot(&(t - offset[c])));
+            facing[g] += n[c] * w;
+            centre[g] += offset[c] * w;
+            total[g] += w;
+        }
         let mut value = if convex { f64::NEG_INFINITY } else { f64::INFINITY };
-        let mut winner = used[0];
-        for &k in &used {
-            let q = plane(k, t);
+        let mut winner = 0;
+        for g in (0..8).filter(|&g| total[g] > 0.0) {
+            let q = read(sum[g], total[g], facing[g], centre[g], t);
             if (convex && q > value) || (!convex && q < value) {
                 value = q;
-                winner = k;
+                winner = g;
             }
         }
+        if side[winner] < SIDES {
+            // The winning side's own normals, weighed as its value was.
+            return Some((value, facing[winner].try_normalize(1e-12).unwrap_or_else(Vector3::z)));
+        }
+        let edge = n[winner];
         let (outer, inner) = (SAME_SIDE_DEG.0.to_radians().cos(), SAME_SIDE_DEG.1.to_radians().cos());
         let mut normal = Vector3::zeros();
-        for &k in &used {
-            if is_crease_sample(&raw[k]) {
-                continue;
-            }
-            let near = smoothstep(outer, inner, n[k].dot(&n[winner]));
-            normal += n[k] * (weight[k] * near);
+        for c in (0..8).filter(|&c| used[c] && side[c] < SIDES) {
+            let near = smoothstep(outer, inner, n[c].dot(&edge));
+            normal += n[c] * (weight[c] * near);
         }
-        Some((value, normal.try_normalize(1e-12).unwrap_or(n[winner])))
+        Some((value, normal.try_normalize(1e-12).unwrap_or(edge)))
     }
 
     fn at(&self, i: usize, j: usize, k: usize) -> f64 {
@@ -392,7 +481,9 @@ impl BakedField {
         self.data[(k * self.dims[1] + j) * self.dims[0] + i] as f64
     }
 
-    /// Trilinear interpolation, matching what a GPU sampler does between texels.
+    /// The value at `p`, as the shader reads it: a cell beside a crease as planes
+    /// ([`Self::plane_read`]), and every other from its eight samples and their slopes
+    /// ([`Self::whole_read`]).
     ///
     /// This exists so the bake can be checked on the CPU against the field it came from. What
     /// this returns is what the shader will see, so a discrepancy found here is a discrepancy
@@ -401,7 +492,41 @@ impl BakedField {
         if let Some((value, _)) = self.plane_read(p) {
             return value;
         }
-        self.trilinear(p, |i, j, k| self.at(i, j, k))
+        self.whole_read(p)
+    }
+
+    /// The value at `p` from all eight of its cell's samples: each one's distance and half its
+    /// slope towards `p`, blended as a trilinear read blends them.
+    ///
+    /// **Why the slope, when the distance alone is a read already.** Blending distances draws a
+    /// straight line between samples, and a curved surface is not on it: the read is off by
+    /// `h²/8R` midway between samples `h` apart on a curve of radius `R`, inwards on a hole and
+    /// outwards on a boss, and nought at the samples. So a round hole a few cells across was
+    /// drawn with a wave in its wall, a cell long. The grid already holds what says so: the
+    /// normal at each sample is the field's slope there. A sample's own plane, `d + n·(p − s)`,
+    /// is off by the same amount the other way -- it is the tangent, and the blend of distances
+    /// is the chord -- so half the slope is the mean of the two and what is left is the curve's
+    /// *change* of curvature. Measured on the import the plane read's numbers are from, on the
+    /// mesh in the cells no crease is near: 0.073 mm off at the ninety-ninth percentile blended,
+    /// **0.012 mm** with the slopes, on 1.376 mm cells.
+    ///
+    /// **Only where every sample is a distance.** A sample at the band holds the clamp and a
+    /// normal nobody computed; a cell with one in it is blended as it always was, and no ray
+    /// finds a surface in one.
+    fn whole_read(&self, p: Point3<f64>) -> f64 {
+        let (at, offset, weight, t) = self.cell_of(p);
+        if (0..8).any(|c| (self.data[at[c]] as f64).abs() >= self.band * IN_BAND) {
+            return self.trilinear(p, |i, j, k| self.at(i, j, k));
+        }
+        (0..8)
+            .map(|c| {
+                let n = self.normals[at[c]];
+                let n = Vector3::new(n[0] as f64, n[1] as f64, n[2] as f64);
+                // A marked sample in a cell that is not read as planes: unmarked.
+                let n = if is_plane(&n) { n / n.norm() } else { n };
+                weight[c] * (self.data[at[c]] as f64 + 0.5 * n.dot(&(t - offset[c])) * self.cell.x)
+            })
+            .sum()
     }
 
     /// Trilinear interpolation of whatever `fetch` returns at each of the eight corners.
@@ -436,16 +561,24 @@ impl BakedField {
     }
 }
 
-/// The length a sample's normal is stored at to say "read this cell as planes" (see
-/// [`mark_planes`]). A length rather than a fourth channel or a second texture: the texel is
-/// already four floats, every reader normalizes what it blends, and a mark costs no memory.
+/// The least length a sample's normal is stored at to say "read this cell as planes" (see
+/// [`mark_planes`]): this for a sample on side nought, and [`SIDE_STEP`] more for each side after
+/// it. A length rather than a fourth channel or a second texture: the texel is already four
+/// floats, every reader normalizes what it blends, and a mark costs no memory.
 const PLANE_MARK: f32 = 2.0;
+
+/// What one side adds to [`PLANE_MARK`]: an eighth, so the eight sides are 2 to 2.875. Exact in
+/// a float, and a thousand times what taking a length back out of three of them loses.
+const SIDE_STEP: f32 = 1.0 / BakeSide::COUNT as f32;
 
 /// The length for a marked sample whose own closest point is on the crease, which holds the
 /// direction from the crease rather than a side's normal: a plane, and no shading normal.
-const CREASE_MARK: f32 = 3.0;
+const CREASE_MARK: f32 = 4.0;
 
-/// Whether a stored normal carries either mark. Squared lengths one, four and nine; the
+/// What `mark_planes` is told of a sample whose closest point is on a crease, in place of a side.
+const ON_CREASE: u8 = u8::MAX;
+
+/// Whether a stored normal carries a mark. Squared lengths one, four to 8.3 and sixteen; the
 /// thresholds sit between them.
 fn is_plane(n: &Vector3<f64>) -> bool {
     n.norm_squared() > 2.0
@@ -453,8 +586,24 @@ fn is_plane(n: &Vector3<f64>) -> bool {
 
 /// Whether a stored normal carries [`CREASE_MARK`].
 fn is_crease_sample(n: &Vector3<f64>) -> bool {
-    n.norm_squared() > 6.0
+    n.norm_squared() > 12.25
 }
+
+/// The side a marked sample is on, from its normal's length.
+fn side_of(n: &Vector3<f64>) -> usize {
+    (((n.norm() - PLANE_MARK as f64) / SIDE_STEP as f64).round().max(0.0) as usize).min(BakeSide::COUNT as usize - 1)
+}
+
+/// What every sample of a group weighs at least, in a blend whose weights are a trilinear
+/// read's and sum to one: enough that a group none of whose samples is on the near side of the
+/// cell still reads, and a thousandth of what a sample beside the point weighs.
+const BLEND_FLOOR: f64 = 1e-3;
+
+/// How far apart two samples of one side's number may face before they are taken for two sides
+/// that were given the same number (`MeshField`'s sides are coloured like a map, and a map can
+/// run out of colours), and the cell is read trilinearly. A side turns by less in a cell than
+/// any the bake can draw.
+const SAME_NUMBER_DEG: f64 = 60.0;
 
 /// A sample whose value is this close to the band is the clamp, not a distance, and is no plane.
 const IN_BAND: f64 = 0.999;
@@ -492,18 +641,21 @@ fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Marks the samples a crease cell reads as planes, by storing their normal at [`PLANE_MARK`].
+/// Marks the samples a crease cell reads as planes, by storing their normal at [`PLANE_MARK`]
+/// and its side's steps more, or at [`CREASE_MARK`].
 ///
-/// **Which samples.** Every one within a sample of one whose closest point was on a crease
-/// (`ScalarField::bake_sample`), so a cell is read as planes wherever it is within two samples of
-/// a crease. One sample would not do: a cell beside a convex edge can hold samples inside the
-/// solid, whose closest points are on the faces, and none outside it, where the crease is the
-/// closest point; read trilinearly, it blunted the edge as before.
+/// **Which samples.** Every one within [`MARK_REACH`] samples of one whose closest point was on a
+/// crease (`ScalarField::bake_sample`), and a cell is read as planes where all its samples are
+/// marked: wherever it is within a sample of such a one, and so within two of a crease. One
+/// sample would not do: a cell beside a convex edge can hold samples inside the solid, whose
+/// closest points are on the faces, and none outside it, where the crease is the closest point;
+/// read trilinearly, it blunted the edge as before. And the samples of that cell on its far side,
+/// two from the crease, have to say which side they are on with the rest.
 ///
 /// Only samples inside the band are marked: a clamped value is no distance and makes no plane.
 /// A bake with no crease in it stores exactly what it stored before this existed.
-fn mark_planes(dims: [usize; 3], data: &[f32], band: f64, normals: &mut [[f32; 3]], on_crease: &[bool]) {
-    let seeds: Vec<usize> = on_crease.iter().enumerate().filter(|(_, c)| **c).map(|(at, _)| at).collect();
+fn mark_planes(dims: [usize; 3], data: &[f32], band: f64, normals: &mut [[f32; 3]], side: &[u8]) {
+    let seeds: Vec<usize> = side.iter().enumerate().filter(|(_, s)| **s == ON_CREASE).map(|(at, _)| at).collect();
     if seeds.is_empty() {
         return;
     }
@@ -511,9 +663,9 @@ fn mark_planes(dims: [usize; 3], data: &[f32], band: f64, normals: &mut [[f32; 3
     for at in seeds {
         let (i, rest) = (at % dims[0], at / dims[0]);
         let (j, k) = (rest % dims[1], rest / dims[1]);
-        for dk in -1i64..=1 {
-            for dj in -1i64..=1 {
-                for di in -1i64..=1 {
+        for dk in -MARK_REACH..=MARK_REACH {
+            for dj in -MARK_REACH..=MARK_REACH {
+                for di in -MARK_REACH..=MARK_REACH {
                     let (ni, nj, nk) = (i as i64 + di, j as i64 + dj, k as i64 + dk);
                     if ni < 0 || nj < 0 || nk < 0 {
                         continue;
@@ -529,14 +681,21 @@ fn mark_planes(dims: [usize; 3], data: &[f32], band: f64, normals: &mut [[f32; 3
     }
     for (at, mark) in marked.into_iter().enumerate() {
         if mark && (data[at] as f64).abs() < band * IN_BAND {
-            let length = if on_crease[at] { CREASE_MARK } else { PLANE_MARK };
+            let length = if side[at] == ON_CREASE { CREASE_MARK } else { PLANE_MARK + side[at] as f32 * SIDE_STEP };
+            // From its own length, whatever that was: the mark is read back out of the length.
             let n = &mut normals[at];
-            for c in n.iter_mut() {
-                *c *= length;
+            let own = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            if own > 1e-12 {
+                for c in n.iter_mut() {
+                    *c *= length / own;
+                }
             }
         }
     }
 }
+
+/// How many samples from one whose closest point is on a crease [`mark_planes`] marks.
+const MARK_REACH: i64 = 2;
 
 /// Central differences, for a field with no analytic normal of its own.
 fn central_difference(field: &(dyn ScalarField + Sync), p: Point3<f64>, h: f64) -> Vector3<f64> {
@@ -725,17 +884,141 @@ mod tests {
         assert!(read_as_planes > 2000, "only {read_as_planes} of the points fell in a crease's cells");
     }
 
-    /// A bake with no crease in it marks nothing and reads exactly as it did before the plane
-    /// read existed.
+    /// A bake with no crease in it marks nothing, and no cell of it is read as planes: every
+    /// one is the read of a whole cell.
     #[test]
-    fn a_bake_with_no_crease_marks_nothing_and_reads_as_it_always_did() {
+    fn a_bake_with_no_crease_marks_nothing_and_no_cell_of_it_is_read_as_planes() {
         let baked = BakedField::new(&cube_field(), cube_bounds(), 32, 20.0);
         assert!(baked.normals.iter().all(|n| n[0] * n[0] + n[1] * n[1] + n[2] * n[2] < 2.0));
         for i in 0..500 {
             let a = i as f64 * 2.399_963_23;
             let p = Point3::new(a.cos() * 55.0, a.sin() * 55.0, (i as f64 * 0.37).sin() * 55.0);
-            assert_eq!(baked.sample(p), baked.trilinear(p, |i, j, k| baked.at(i, j, k)));
+            assert!(baked.plane_read(p).is_none());
+            assert_eq!(baked.sample(p), baked.whole_read(p));
         }
+    }
+
+    /// **What the slopes are for**: a curved surface read where it is, between the samples as at
+    /// them. Blended, the values alone put a smooth cage's surface a hundredth of a cell and more
+    /// off itself midway between samples; with each sample's slope in the blend, a fraction of
+    /// that. And a cell with a clamped sample in it is blended as it always was.
+    #[test]
+    fn a_smooth_surface_is_read_closer_with_its_slopes_than_blended() {
+        let field = cube_field();
+        let baked = BakedField::new(&field, cube_bounds(), 32, 20.0);
+        let cell = baked.cell.x;
+        let (mut sloped, mut blended, mut checked) = (0.0f64, 0.0f64, 0);
+        let (mut worst_sloped, mut worst_blended) = (0.0f64, 0.0f64);
+        for i in 0..400 {
+            let a = i as f64 * 2.399_963_23;
+            let dir = Vector3::new(a.cos(), a.sin(), (i as f64 * 0.7).sin()).normalize();
+            let mut p = Point3::origin() + dir * 140.0;
+            for _ in 0..100 {
+                let d = field.distance(p);
+                if d.abs() < 1e-9 {
+                    break;
+                }
+                p -= dir * d;
+            }
+            if field.distance(p).abs() > 1e-6 {
+                continue;
+            }
+            checked += 1;
+            let (with, without) = (baked.sample(p).abs(), baked.trilinear(p, |i, j, k| baked.at(i, j, k)).abs());
+            sloped += with;
+            blended += without;
+            worst_sloped = worst_sloped.max(with);
+            worst_blended = worst_blended.max(without);
+        }
+        assert!(checked > 300, "only {checked} surface points found");
+        let (sloped, blended) = (sloped / checked as f64, blended / checked as f64);
+        assert!(blended > 0.004 * cell, "blended, the surface read {blended:.4} mm off on average; this test is only worth having while that is what the slopes mend");
+        assert!(sloped * 2.5 < blended, "the slopes read the surface {sloped:.4} mm off on average, where the values blended read {blended:.4}");
+        assert!(worst_sloped < worst_blended, "worst {worst_sloped:.4} mm with the slopes, {worst_blended:.4} without");
+
+        // Out where a sample is the band's clamp, the blend alone.
+        let far = Point3::new(-79.0, -79.0, -79.0);
+        assert_eq!(baked.sample(far), baked.trilinear(far, |i, j, k| baked.at(i, j, k)));
+    }
+
+    /// A disc with a round hole through it about the Y axis, as an importer leaves one: flat
+    /// faces top and bottom, and each wall a strip of long triangles from one rim to the other.
+    fn ring(inner: f64, outer: f64, half: f64, segments: u32) -> fieldform_field::MeshField {
+        let mut positions = Vec::new();
+        for k in 0..segments {
+            let (sin, cos) = (std::f64::consts::TAU * k as f64 / segments as f64).sin_cos();
+            for (r, y) in [(inner, -half), (inner, half), (outer, -half), (outer, half)] {
+                positions.push(Point3::new(r * cos, y, r * sin));
+            }
+        }
+        let mut triangles = Vec::new();
+        for k in 0..segments {
+            let (a, b) = (4 * k, 4 * ((k + 1) % segments));
+            // The top, the bottom, the outer wall and the hole's, each wound to face out of the solid.
+            for [p, q, r, s] in [[a + 1, b + 1, b + 3, a + 3], [a, a + 2, b + 2, b], [a + 2, a + 3, b + 3, b + 2], [a, b, b + 1, a + 1]] {
+                triangles.push([p, q, r]);
+                triangles.push([p, r, s]);
+            }
+        }
+        fieldform_field::MeshField::from_mesh(positions, triangles).expect("a closed ring")
+    }
+
+    /// **A round hole's rim is read on the rim.** The hole of the report: 6.35 mm across on
+    /// 1.4 mm cells, so its wall turns by a quarter of a radian from one sample to the next. The
+    /// largest of every sample's plane drew that rim in flat shards, up to 0.6 of a cell off the
+    /// mesh, because a plane touching the wall a cell away along it stands inside the plate here.
+    /// Read a side at a time it is on the mesh: the wall beside the rim, the face beside the rim,
+    /// and each shaded as itself up to the edge between them.
+    #[test]
+    fn a_round_holes_rim_is_read_on_the_rim() {
+        let (inner, half) = (3.175, 4.0);
+        let field = ring(inner, 12.0, half, 32);
+        let bounds = (Point3::new(-14.0, -7.0, -14.0), Point3::new(14.0, 7.0, 14.0));
+        let baked = BakedField::new(&field, bounds, 20, 6.0);
+        let cell = baked.cell.x;
+        // Where the mesh's own wall is, at a turn round the hole: on the facet, not the circle.
+        let wall = |turn: f64| {
+            let facet = std::f64::consts::TAU / 32.0;
+            let within = turn.rem_euclid(facet) - facet * 0.5;
+            inner * (facet * 0.5).cos() / within.cos()
+        };
+        let (mut worst_wall, mut worst_face, mut mean, mut read_as_planes, mut count) = (0.0f64, 0.0f64, 0.0f64, 0, 0);
+        for i in 0..720 {
+            let turn = std::f64::consts::TAU * i as f64 / 720.0;
+            let (sin, cos) = turn.sin_cos();
+            for step in 0..=6 {
+                let off = cell * 1.5 * step as f64 / 6.0;
+                // Down the wall from the rim, and out over the face from it.
+                let on_wall = Point3::new(wall(turn) * cos, half - off, wall(turn) * sin);
+                let on_face = Point3::new((wall(turn) + off) * cos, half, (wall(turn) + off) * sin);
+                assert!(field.distance(on_wall).abs() < 1e-9 && field.distance(on_face).abs() < 1e-9);
+                let (w, f) = (baked.sample(on_wall).abs(), baked.sample(on_face).abs());
+                worst_wall = worst_wall.max(w);
+                worst_face = worst_face.max(f);
+                mean += w + f;
+                count += 2;
+                read_as_planes += baked.plane_read(on_wall).is_some() as usize + baked.plane_read(on_face).is_some() as usize;
+            }
+        }
+        mean /= count as f64;
+        assert!(read_as_planes * 2 > count, "only {read_as_planes} of {count} points beside the rim were read as planes");
+        assert!(worst_wall < 0.03 * cell, "the wall beside the rim read {:.3} of a cell off the mesh", worst_wall / cell);
+        assert!(worst_face < 0.03 * cell, "the face beside the rim read {:.3} of a cell off the mesh", worst_face / cell);
+        assert!(mean < 0.005 * cell, "beside the rim the mesh read {:.4} of a cell off on average", mean / cell);
+
+        // A quarter of a cell from the rim, the face is flat and the wall faces the axis.
+        let mut worst_tilt = 0.0f64;
+        for i in 0..90 {
+            let turn = std::f64::consts::TAU * (i as f64 + 0.3) / 90.0;
+            let (sin, cos) = turn.sin_cos();
+            let on_face = Point3::new((wall(turn) + 0.25 * cell) * cos, half, (wall(turn) + 0.25 * cell) * sin);
+            let tilt = baked.sample_normal(on_face).dot(&Vector3::y()).clamp(-1.0, 1.0).acos().to_degrees();
+            assert!(tilt < 1.0, "the face read {tilt:.2}° off its normal a quarter cell from the rim");
+            let on_wall = Point3::new(wall(turn) * cos, half - 0.25 * cell, wall(turn) * sin);
+            let inward = Vector3::new(-cos, 0.0, -sin);
+            worst_tilt = worst_tilt.max(baked.sample_normal(on_wall).dot(&inward).clamp(-1.0, 1.0).acos().to_degrees());
+        }
+        assert!(worst_tilt < 4.0, "the wall read {worst_tilt:.2}° off facing the axis a quarter cell under the rim");
     }
 
     /// The property everything downstream rests on: a renderer treats the value as a safe
