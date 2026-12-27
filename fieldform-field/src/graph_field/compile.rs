@@ -3902,10 +3902,10 @@ impl GraphField {
     /// 3.0x to 9.4x on the clock, pruning pass included, and 82% to 95% of bricks rejected by one
     /// interval evaluation each.
     ///
-    /// Unions and intersections are what get shortened, because they are what a wide graph is
-    /// made of: a pattern, a part's bodies, a scatter. A blend is left alone — its operands
-    /// contribute within the radius whatever their intervals say, and a bound that ignored that
-    /// would delete material.
+    /// Unions, intersections and differences are what get shortened, because they are what a
+    /// wide graph is made of: a pattern, a part's bodies, a scatter, a plate's holes. A blend is
+    /// left alone — its operands contribute within the radius whatever their intervals say, and
+    /// a bound that ignored that would delete material.
     pub fn for_region(&self, lo: Point3<f64>, hi: Point3<f64>) -> Region {
         let (low, high) = self.interval(lo, hi);
         if low > 0.0 {
@@ -3916,7 +3916,7 @@ impl GraphField {
         }
         let mut out = Vec::with_capacity(self.ops.len());
         let mut moved = std::collections::HashMap::new();
-        let output = self.copy_pruned(self.output, lo, hi, &mut out, &mut moved);
+        let output = self.copy_pruned(self.output, Some((lo, hi)), &mut out, &mut moved);
         Region::Field(GraphField {
             ops: out,
             output,
@@ -3931,26 +3931,33 @@ impl GraphField {
     }
 
     /// Copies one op and everything it still needs, dropping the operands a region rules out.
+    ///
+    /// `region` is the box this op is asked about, or `None` where it is asked about no one box
+    /// and is copied whole. **It is not always the box the caller named**: an op that moves the
+    /// point asks what is under it about somewhere else, and what is under it is shortened
+    /// against that -- see [`Self::asked_below`]. So one op may be copied more than once, once
+    /// for each box it is reached with, and what has been copied is remembered by the pair.
     fn copy_pruned(
         &self,
         index: usize,
-        lo: Point3<f64>,
-        hi: Point3<f64>,
+        region: Option<(Point3<f64>, Point3<f64>)>,
         out: &mut Vec<Op>,
-        moved: &mut std::collections::HashMap<usize, usize>,
+        moved: &mut std::collections::HashMap<(usize, Option<[u64; 6]>), usize>,
     ) -> usize {
-        if let Some(already) = moved.get(&index) {
+        let key = (
+            index,
+            region.map(|(lo, hi)| [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z].map(f64::to_bits)),
+        );
+        if let Some(already) = moved.get(&key) {
             return *already;
         }
-        let op = match &self.ops[index] {
-            Op::Boolean { op, inputs, operands_meet } => {
+        let op = match (&self.ops[index], region) {
+            (Op::Boolean { op, inputs, operands_meet }, Some((lo, hi))) => {
                 let ranges: Vec<(f64, f64)> =
                     inputs.iter().map(|i| self.interval_at(*i, lo, hi)).collect();
                 // **What cannot be the answer anywhere in this box.** A union takes the least, so
                 // an operand whose *smallest* value here is above another's largest can never be
-                // that least -- and the same argument upside down for an intersection. A
-                // difference is a max over the first and the negated rest, so only the first is
-                // safe to reason about this way; it is left whole.
+                // that least -- and the same argument upside down for an intersection.
                 let keep: Vec<usize> = match op {
                     fieldform_scene::BooleanOp::Union => {
                         let best = ranges.iter().map(|r| r.1).fold(f64::INFINITY, f64::min);
@@ -3961,32 +3968,127 @@ impl GraphField {
                             ranges.iter().map(|r| r.0).fold(f64::NEG_INFINITY, f64::max);
                         (0..inputs.len()).filter(|n| ranges[*n].1 >= worst).collect()
                     }
-                    fieldform_scene::BooleanOp::Difference => (0..inputs.len()).collect(),
+                    // **A difference is the most of the first and the negated rest**, so it is
+                    // an intersection of those terms and a term is dropped the same way: one
+                    // whose largest value here is below another's smallest is never that most.
+                    // For a cut that is "this hole is nowhere near this box", which is what a
+                    // plate of sixty holes is nearly everywhere. The first is kept whatever its
+                    // bound says: it is what the rest are cut from, and a difference of the rest
+                    // alone would read the second as the body.
+                    fieldform_scene::BooleanOp::Difference => {
+                        let term = |n: usize| {
+                            if n == 0 { ranges[0] } else { (-ranges[n].1, -ranges[n].0) }
+                        };
+                        let worst = (0..inputs.len())
+                            .map(|n| term(n).0)
+                            .fold(f64::NEG_INFINITY, f64::max);
+                        (0..inputs.len()).filter(|n| *n == 0 || term(*n).1 >= worst).collect()
+                    }
                 };
-                // One operand left is that operand: the boolean has nothing to combine.
+                // One survivor is not a boolean any more -- it is that operand.
                 if keep.len() == 1 {
-                    let only = self.copy_pruned(inputs[keep[0]], lo, hi, out, moved);
-                    moved.insert(index, only);
+                    let only = self.copy_pruned(inputs[keep[0]], region, out, moved);
+                    moved.insert(key, only);
                     return only;
                 }
                 let kept: Vec<usize> = keep
                     .iter()
-                    .map(|n| self.copy_pruned(inputs[*n], lo, hi, out, moved))
+                    .map(|n| self.copy_pruned(inputs[*n], region, out, moved))
                     .collect();
                 Op::Boolean { op: *op, inputs: kept, operands_meet: *operands_meet }
             }
-            other => {
+            (other, _) => {
+                let below = region.and_then(|(lo, hi)| Self::asked_below(other, lo, hi));
                 let mut copy = other.clone();
                 for input in copy.inputs_mut() {
-                    *input = self.copy_pruned(*input, lo, hi, out, moved);
+                    *input = self.copy_pruned(*input, below, out, moved);
                 }
                 copy
             }
         };
         out.push(op);
         let at = out.len() - 1;
-        moved.insert(index, at);
+        moved.insert(key, at);
         at
+    }
+
+    /// The box an op asks its inputs about when it is itself asked about `(lo, hi)`, or `None`
+    /// where that is no one box.
+    ///
+    /// **An op that moves the point asks what is under it about somewhere else.** A move reads
+    /// its input at the point carried back; a mirror, at the reflection; a twist, at the point
+    /// unwound. Shortening what is under such an op against the box as the caller named it
+    /// dropped the wrong operands: of two balls unioned and then moved, the one standing in the
+    /// box *before* the move was kept and the one standing there after it was dropped, and a
+    /// block of the mesher or of the shader's bake read a field with the other half of the part
+    /// in it. `a_moved_union_pruned_to_a_region_answers_exactly_as_the_whole_one_does` is that.
+    ///
+    /// These are the boxes [`Self::interval_at`] bounds each such op's input over, which is what
+    /// makes them the right ones: a box that holds every point the input is read at for any
+    /// point of `(lo, hi)`. Each is widened by a hair, since a point carried through a turn in
+    /// floating point may land a rounding outside the box its corners were carried to.
+    ///
+    /// A pattern reads its input once a copy, each somewhere else, so there is no one box and
+    /// what is under it is copied whole -- as it was, in effect, when it is one body.
+    fn asked_below(op: &Op, lo: Point3<f64>, hi: Point3<f64>) -> Option<(Point3<f64>, Point3<f64>)> {
+        // The box round where `carry` takes the eight corners: right for anything that carries
+        // straight lines to straight lines, which a move, a squeeze and a reflection all do.
+        let carried = |carry: &dyn Fn(Point3<f64>) -> Point3<f64>| {
+            let mut l = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+            let mut h = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for i in 0..8 {
+                let q = carry(Point3::new(
+                    if i & 1 == 0 { lo.x } else { hi.x },
+                    if i & 2 == 0 { lo.y } else { hi.y },
+                    if i & 4 == 0 { lo.z } else { hi.z },
+                ));
+                l = l.inf(&q);
+                h = h.sup(&q);
+            }
+            (l, h)
+        };
+        let (l, h) = match op {
+            Op::Leaf(_)
+            | Op::Lattice { .. }
+            | Op::Boolean { .. }
+            | Op::Blend { .. }
+            | Op::Morph { .. }
+            | Op::Offset { .. }
+            | Op::Ramp { .. } => return Some((lo, hi)),
+            Op::Pattern { .. } => return None,
+            Op::Transform { rotation, translation, scale, .. } => {
+                carried(&|c| to_local(c, rotation, translation, *scale))
+            }
+            Op::Scale { factors, .. } => carried(&|c| squeeze(c, factors)),
+            Op::Mirror { at, normal, join, .. } => {
+                let (l, h) = carried(&|c| reflect(c, *at, *normal));
+                // Joined, it reads its input on both sides of the plane.
+                if *join { (l.inf(&lo), h.sup(&hi)) } else { (l, h) }
+            }
+            Op::Twist { axis, at, .. } => {
+                // A turn about the axis keeps a point's distance from it, so the unwound point
+                // is within the furthest corner's distance of the axis, across it.
+                let across = |i: usize| (lo[i] - at[i]).abs().max((hi[i] - at[i]).abs());
+                let (u, v) = match axis {
+                    0 => (1, 2),
+                    1 => (2, 0),
+                    _ => (0, 1),
+                };
+                let r = across(u).hypot(across(v));
+                let (mut a, mut b) = (lo, hi);
+                a[u] = at[u] - r;
+                b[u] = at[u] + r;
+                a[v] = at[v] - r;
+                b[v] = at[v] + r;
+                (a, b)
+            }
+            Op::Attract { strength, falloff, .. } => {
+                let pad = Vector3::repeat(crate::attract::max_pull(*strength, *falloff));
+                (lo - pad, hi + pad)
+            }
+        };
+        let hair = Vector3::repeat(1e-9 * (1.0 + l.coords.amax().max(h.coords.amax())));
+        Some((l - hair, h + hair))
     }
 
     /// Bounds the composed field over a box by bounding each operand and combining the
