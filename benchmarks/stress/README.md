@@ -29,6 +29,10 @@ application is run with its settings and temporary files pointed at a scratch fo
 nothing of yours is read or written. `--app <path>` runs the cases in another build of the
 application instead, which is how a release you have installed is compared with the tree.
 
+`--only` chooses the rows that are costed and shown, not what the application builds: it
+builds the whole folder every time, forty seconds of it, because a case's build time depends
+on where in a launch it is built (see *What the timings are worth*).
+
 ## What a case is
 
 A folder with a `scene.ffc` in it: a console script, the same language as the application's
@@ -96,3 +100,11 @@ a fifth with the application's own tests running beside them. The tessellation c
 every core and move with whatever else the machine is doing. The floors in `run.py` (`HELD`)
 are set so that neither is reported: a row is called slower when it is half as much again as
 the baseline *and* further from it than the column's floor.
+
+**The build and stall columns are of the whole folder's run**: one launch of the application,
+every case in order. A case built at the start of a launch is a different measurement. On an
+idle machine `count-holes-16` builds in 1.0 s in the folder's run, in 1.2 to 1.5 s in a folder
+of one to four cases, and in 1.5 to 1.8 s launched alone, all in the same program. What the
+application's first seconds are slower for has not been found. Until it is, a build time is
+comparable only with one taken at the same place in the same run, which is why `--only` still
+builds everything, and a part built first thing in a new window takes longer than its row says.

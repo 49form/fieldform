@@ -9,10 +9,11 @@ Run from the repository root, on a machine doing nothing else. What it does, in 
 
 1. Builds the three programs it runs, in release (`--no-build` to use what is there).
 2. Runs every `benchmarks/stress/<case>/scene.ffc` in the application, which saves
-   `target/stress/<case>.fform`. The application's settings and temporary files are pointed at a
-   scratch folder for the run, so nothing of yours is read or written. Its console log gives the
-   first three columns: how long the script took to build the part, the longest single stall
-   while it did, and any line it refused.
+   `target/stress/<case>.fform`: every one in one launch, with `--only` too, since a case's
+   build time depends on where in a launch it is built. The application's settings and
+   temporary files are pointed at a scratch folder for the run, so nothing of yours is read or
+   written. Its console log gives the first three columns: how long the script took to build
+   the part, the longest single stall while it did, and any line it refused.
 3. Runs `fieldform-io`'s `stress_cost` over the documents: the kernel's compile, one reading of
    the field, and a tessellation stage by stage, with a fingerprint of the readings and of the
    mesh.
@@ -88,11 +89,11 @@ def cases(only):
     return found
 
 
-def author(names, everything, app=None):
-    """Runs the cases' scripts in the application; returns what its console log says of each."""
+def author(names, app=None):
+    """Runs the folder's scripts in the application; returns what its console log says of each."""
     app = pathlib.Path(app) if app else ROOT / "target" / "release" / f"fieldform{EXE}"
     OUT.mkdir(parents=True, exist_ok=True)
-    for name in names:
+    for name in cases(None):
         (OUT / f"{name}.fform").unlink(missing_ok=True)
     rows, adapter = {}, None
     with tempfile.TemporaryDirectory(prefix="fieldform-stress-") as scratch:
@@ -105,17 +106,19 @@ def author(names, everything, app=None):
         for key in ("TMPDIR", "TEMP", "TMP"):
             env[key] = scratch
         log = pathlib.Path(scratch) / "fieldform-console.log"
-        # One launch for the whole folder, which is how the application runs a suite; a launch
-        # a case when only some were asked for, since a folder run takes every case in it.
-        launches = [[HERE]] if everything else [[HERE / name / "scene.ffc"] for name in names]
-        for launch in launches:
-            log.unlink(missing_ok=True)
-            run([app, "--run", *launch, "--keep-going", "--exit"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if log.exists():
-                text = log.read_text(encoding="utf-8", errors="replace")
-                read_console(text, rows)
-                drawing = re.search(r"Drawing on (.*)$", text, re.MULTILINE)
-                adapter = drawing.group(1).strip() if drawing else adapter
+        # **One launch for the whole folder, also when only some cases were asked for.** It was
+        # a launch a case then, and a case built at the start of a launch is not the case built
+        # in the folder's run: `count-holes-16` took 1.0 s in the folder, 1.2 to 1.5 s in a
+        # folder of one to four cases and 1.5 to 1.8 s alone, the same program on an idle
+        # machine. Against a baseline taken from the folder's run, `--only` then called nine
+        # build times slower that were not. So every case is built, where the baseline's run
+        # built it, and the rows not asked for are left out afterwards.
+        run([app, "--run", HERE, "--keep-going", "--exit"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if log.exists():
+            text = log.read_text(encoding="utf-8", errors="replace")
+            read_console(text, rows)
+            drawing = re.search(r"Drawing on (.*)$", text, re.MULTILINE)
+            adapter = drawing.group(1).strip() if drawing else None
     for name in names:
         row = rows.setdefault(name, {})
         if not (OUT / f"{name}.fform").exists():
@@ -319,9 +322,13 @@ def main():
     if not args.no_build:
         build()
     names = cases(args.only)
-    print(f"{len(names)} cases: building them in the application", flush=True)
+    whole = len(cases(None))
+    if len(names) < whole:
+        print(f"{len(names)} of {whole} cases: the application builds all {whole}, as the baseline's run did", flush=True)
+    else:
+        print(f"{len(names)} cases: building them in the application", flush=True)
     rows = {name: {} for name in names}
-    authored, adapter = author(names, everything=not args.only, app=args.app)
+    authored, adapter = author(names, app=args.app)
     for name, row in authored.items():
         if name in rows:
             rows[name].update(row)
