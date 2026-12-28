@@ -503,7 +503,7 @@ impl App {
         }
         // A two-click tool's sides, held bright until it runs.
         for &part in tool.first.iter().chain(&tool.second) {
-            draw_highlight(painter, self.cage(), &placement, &self.camera, aspect, rect, part, SELECTION_COLOR, SELECTION_FILL, 3.0);
+            draw_highlight(painter, self.cage(), &placement, &self.camera, aspect, rect, part, selection_colour(self.view.day), SELECTION_FILL, 3.0);
         }
         if let (Some(why), Selection::Edge(a, b)) = (&tool.refused, self.hover) {
             let mesh = self.cage();

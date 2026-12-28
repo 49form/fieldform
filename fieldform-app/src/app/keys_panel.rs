@@ -97,7 +97,7 @@ impl App {
         let capturing = self.keys.capturing;
         let note = self.keys.note.clone();
         let conflicts = self.keys.conflicts.clone();
-        egui::Window::new("Keys").open(&mut open).default_width(560.0).show(ctx, |ui| {
+        egui::Window::new("Keys").collapsible(false).constrain_to(crate::app::dock::below_menu(ctx.content_rect())).open(&mut open).default_width(560.0).show(ctx, |ui| {
             ui.label(egui::RichText::new("The mouse is the navigation's, and no key may take it:").weak());
             for (keys, what) in [
                 ("LMB drag", "tumble about the point under the cursor"),

@@ -7,7 +7,7 @@ use super::{
     driven_lattice_divisor, driven_morph_divisor, driven_offset_divisor, driven_pipe_divisor,
     driven_refusal,
     euler_degrees_to_rotation, extrude_section, levels_for_tolerance, lipschitz_of, loft_parts,
-    mesh_size, mirror_one_side, normalization_of, operand_extent, pattern_grid_anchor_in,
+    mesh_size, mirror_one_side, normalization_of, NearestCopies, JOIN_KEPT, join_bound, operand_extent, pattern_grid_anchor_in,
     pattern_join_divisor, pattern_origin_in, pattern_reach_axes_in, pattern_reach_in,
     profile_reads_out_to, ramp_lipschitz, resolve_ends, resolve_frame, resolve_pivot,
     resolve_place_for, resolve_placement, resolve_point, revolve_wedge, rotation_from_z,
@@ -1293,6 +1293,11 @@ pub(crate) enum Op {
         excluded: Vec<bool>,
         /// How many of them there are, counted once — the divisor reads it at every sample.
         left_out: usize,
+        /// Whether the shader's value outside is the distance to the join
+        /// ([`super::pattern_reads_its_join`]), which the interval has to cover whoever asks.
+        reads_join: bool,
+        /// Whether this field's is too: [`GraphField::with_joins_read`].
+        gives_join: bool,
         /// How far back from the join the copies are rounded into each other. Zero is a hard
         /// union, which is what the fold has always been.
         radius: f64,
@@ -1494,6 +1499,24 @@ impl GraphField {
         tolerance_mm: f64,
     ) -> Result<Self, CompileError> {
         Self::build(document, graph, tolerance_mm, None, false)
+    }
+
+    /// This field with every rounded pattern that may be read as the distance to its join
+    /// ([`super::pattern_reads_its_join`]) read so, as the shader reads it.
+    ///
+    /// **Asked for, not given**, because the longer reading is of the outside only: the value rises
+    /// a millimetre a millimetre up to the surface and falls by the join's divisor beyond it. A ray
+    /// comes from outside and stops, and gains by all of it. A mesher lays a line through two
+    /// readings either side of the surface and takes a gradient across it, and both are wrong by
+    /// the kink: a ring of 17 blades meshed so had 120 triangles facing in where the even reading
+    /// had 4. The surface is the same one either way.
+    pub fn with_joins_read(mut self) -> Self {
+        for op in &mut self.ops {
+            if let Op::Pattern { reads_join, gives_join, .. } = op {
+                *gives_join = *reads_join;
+            }
+        }
+        self
     }
 
     /// The same, for an output: every grid read exactly near the surface it holds, which a
@@ -2994,6 +3017,8 @@ impl GraphField {
                         fold,
                         reach,
                         left_out: layout.left_out(),
+                        reads_join: super::pattern_reads_its_join(document, graph, *id, &layout, radius),
+                        gives_join: false,
                         excluded: layout.excluded.clone(),
                         // Allowed over a lower-bound operand and *reported* rather than
                         // refused, exactly as a blend block is -- see [`approximate_blends`],
@@ -3295,7 +3320,14 @@ impl GraphField {
                 .max(0.0);
             // No cache handed down: a leaf cache is keyed for one compile's borrow, and a mark
             // is a handful of nodes.
-            let own = Self::build(document, &alone, tolerance_mm, None, exact)?;
+            let mut own = Self::build(document, &alone, tolerance_mm, None, exact)?;
+            // The marks are not in the subtree, and the shader reads this surface with the rest of
+            // the part, where a mark keeps every rounded pattern to its divided form.
+            for op in &mut own.ops {
+                if let Op::Pattern { reads_join, .. } = op {
+                    *reads_join = false;
+                }
+            }
             protect.push((std::sync::Arc::new(own), clearance));
         }
         let mut field = Self {
@@ -3502,7 +3534,7 @@ impl GraphField {
             // The instances whose cells could hold the nearest material, which for a body
             // that fits its own pitch is three of them however many there are. See
             // `Op::Pattern::reach` for why that is the whole answer and not a shortcut.
-            Op::Pattern { input, inverse, fold, reach, excluded, left_out, radius, exponent, taper, .. } => {
+            Op::Pattern { input, inverse, fold, reach, excluded, left_out, gives_join, radius, exponent, taper, .. } => {
                 let n = inverse.len() as isize;
                 let mut best = f64::INFINITY;
                 // **The n-ary smooth minimum, accumulated, not a pairwise fold.**
@@ -3512,6 +3544,7 @@ impl GraphField {
                 // so which copy folded first would show wherever three of them meet. Two
                 // running numbers say it exactly: the least value, and that sum.
                 let mut inside = 0.0f64;
+                let mut nearest = NearestCopies::none();
                 let rounded = *radius > 0.0;
                 // The radius this point gets, which is the whole radius unless a critical
                 // surface is near. See [`tapered`].
@@ -3528,6 +3561,9 @@ impl GraphField {
                     best = best.min(here);
                     if rounded {
                         inside += (k_eff - here).max(0.0).powf(*exponent);
+                        if *gives_join {
+                            nearest.offer(here);
+                        }
                     }
                 });
                 if rounded {
@@ -3541,8 +3577,19 @@ impl GraphField {
                     // varied with position would change the value's own rate and need its own
                     // proof (option B), and the window is the most that can ever be summed.
                     // Pessimistic on purpose — seven in the window costs √7 in tracer steps.
-                    (k_eff.max(best) - inside.powf(1.0 / *exponent))
-                        / pattern_join_divisor(*reach, inverse.len(), *left_out, *exponent, *taper)
+                    //
+                    // Outside a pattern whose every copy is read, the distance to the join is
+                    // known and is the larger bound: see [`join_bound`]. Given only where asked
+                    // for, by [`GraphField::with_joins_read`].
+                    let form = k_eff.max(best) - inside.powf(1.0 / *exponent);
+                    let divisor =
+                        pattern_join_divisor(*reach, inverse.len(), *left_out, *exponent, *taper);
+                    if *gives_join {
+                        let past = (inverse.len() - left_out).saturating_sub(JOIN_KEPT);
+                        join_bound(form, k_eff, &nearest, past, *exponent, divisor)
+                    } else {
+                        form / divisor
+                    }
                 } else {
                     best
                 }
@@ -4170,7 +4217,7 @@ impl GraphField {
             //
             // Each instance any point of the box looks at, that is ([`Fold::near_box`]): the
             // rest are further from every point of it than these are, and bound nothing.
-            Op::Pattern { input, inverse, fold, excluded, left_out, radius, reach, exponent, taper, .. } => {
+            Op::Pattern { input, inverse, fold, excluded, left_out, reads_join, radius, reach, exponent, taper, .. } => {
                 let (mut least_lo, mut least_hi) = (f64::INFINITY, f64::INFINITY);
                 let near = if every_copy() {
                     Near::All
@@ -4208,7 +4255,11 @@ impl GraphField {
                     // Both ends by the divisor `eval` applies: positive, so the order holds.
                     let divisor =
                         pattern_join_divisor(*reach, inverse.len(), *left_out, *exponent, *taper);
-                    ((least_lo - radius) / divisor, least_hi / divisor)
+                    // Where the value is the distance to the join it is no less than the divided
+                    // form and no more than the nearest copy, so above nought only the lower
+                    // end is divided.
+                    let hi = if *reads_join && least_hi > 0.0 { least_hi } else { least_hi / divisor };
+                    ((least_lo - radius) / divisor, hi)
                 } else {
                     (least_lo, least_hi)
                 }

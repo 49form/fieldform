@@ -749,10 +749,16 @@
             selected: None,
             material: Material::default(),
             occlusion: true,
+            ground: None,
             reflections: true,
             exact_finish: false,
+            backdrop: false,
+            grid: None,
+            grid_on_floor: false,
             section_field: None,
             environment: EnvironmentChoice::Studio,
+            day: false,
+            brightness: 1.0,
             paints: Vec::new(),
             lights: None,
             max_pixels: 0,
@@ -798,6 +804,13 @@
             ..base()
         };
         let cut = |normal, offset| View { sections: vec![(normal, offset)], ..base() };
+        let floor = |pitch| fieldform_gpu::FloorGrid {
+            origin: [0.0; 3],
+            along: [1.0, 0.0, 0.0],
+            across: [0.0, 1.0, 0.0],
+            pitch,
+            fade: [100.0, 300.0],
+        };
         let picked = |body| View { selected: Some(body), ..base() };
         let finish = |roughness| View {
             material: Material { roughness, ..Material::default() },
@@ -844,10 +857,16 @@
             selected: _,
             material: _,
             occlusion: _,
+            ground: _,
             reflections: _,
             exact_finish: _,
+            backdrop: _,
+            grid: _,
+            grid_on_floor: _,
             section_field: _,
             environment: _,
+            day: _,
+            brightness: _,
             paints: _,
             lights: _,
             max_pixels: _,
@@ -871,7 +890,16 @@
             ("which body is selected", picked(0), picked(1)),
             ("the material", finish(0.65), finish(0.3)),
             ("occlusion", base(), View { occlusion: false, ..base() }),
+            ("the ground shadow", base(), View { ground: Some(-40.0), ..base() }),
+            ("where the ground is", View { ground: Some(-40.0), ..base() }, View { ground: Some(-41.0), ..base() }),
             ("reflections", base(), View { reflections: false, ..base() }),
+            ("the floor grid", base(), View { grid: Some(floor(10.0)), ..base() }),
+            ("the grid's pitch", View { grid: Some(floor(10.0)), ..base() }, View { grid: Some(floor(100.0)), ..base() }),
+            (
+                "whether the grid is the floor",
+                View { grid: Some(floor(10.0)), ..base() },
+                View { grid: Some(floor(10.0)), grid_on_floor: true, ..base() },
+            ),
             (
                 "the field shown on a section",
                 cut(x, 0.0),
@@ -888,6 +916,8 @@
                 View { section_field: Some(SectionField { planes: 1, step: 2.0 }), ..cut(x, 0.0) },
             ),
             ("the environment", base(), View { environment: EnvironmentChoice::Zebra, ..base() }),
+            ("the theme", base(), View { day: true, ..base() }),
+            ("the brightness", base(), View { brightness: 1.5, ..base() }),
             ("a draft read", base(), pulled(1.0)),
             ("the draft angle", pulled(1.0), pulled(2.0)),
             ("isophotes", base(), lined(Vector3::z(), 16, false)),

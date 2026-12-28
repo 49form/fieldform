@@ -204,7 +204,7 @@ impl TracedView {
 
         // The one derivation of a frame's camera and look, shared with a saved image so the
         // two frame the scene identically (`offscreen::frame_camera`).
-        let snapshot = view.snapshot();
+        let mut snapshot = view.snapshot();
         let mut camera = offscreen::frame_camera(
             &snapshot,
             width,
@@ -230,6 +230,16 @@ impl TracedView {
         // reflections turn as you orbit, which is what makes a polished surface read as one.
         let mut look = offscreen::frame_look(&snapshot, &camera);
         look.selected = view.selected;
+        look.backdrop = view.backdrop;
+        look.grid = view.grid;
+        // A grid that is the floor stands at the lowest point drawn, as it was last read; a
+        // still reads it again below.
+        let floor_grid = view.grid_on_floor && view.grid.is_some();
+        if let (true, Some(grid), Some(height)) =
+            (floor_grid, look.grid.as_mut(), offscreen::floor_as_read(&self.floor, renderer))
+        {
+            grid.origin[2] = height as f32;
+        }
         // Two screen pixels wide whatever the frame's scale: a 720-pixel drag frame shown
         // three times enlarged wants one texel, a full-size still wants two.
         look.outline_radius = (2.0 * shrink).round().clamp(1.0, 3.0) as u32;
@@ -246,6 +256,14 @@ impl TracedView {
                 && std::env::var_os("FIELDFORM_BAKE_FINISH").is_none();
         }
         if still {
+            // The floor under what is drawn, read before a shape's first still (`floor_under`).
+            let values = self.last_view.as_ref().map_or(&[][..], |key| &key.values);
+            let budget = self.step_budget.unwrap_or(STEP_BUDGET);
+            let floor =
+                offscreen::floor_under(&mut self.floor, renderer, values, &camera, &mut snapshot, floor_grid, budget);
+            if let (true, Some(grid), Some(height)) = (floor_grid, look.grid.as_mut(), floor) {
+                grid.origin[2] = height as f32;
+            }
             offscreen::still_frame(&mut camera, &look, &snapshot, accumulated);
             // **And not drawn until the pipelines it asks for are made, off this thread.** The
             // still's occlusion and its reflected march each carry the whole field again, and

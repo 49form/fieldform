@@ -63,12 +63,17 @@ pub struct ViewSnapshot {
     pub sections: Vec<(Vector3<f64>, f64)>,
     pub material: Material,
     pub occlusion: bool,
+    /// The floor that catches the part's shadow, so a saved image has it where the view does.
+    pub ground: Option<f64>,
     pub reflections: bool,
     pub exact_finish: bool,
     /// The sections that show the field across their planes, and its bands' spacing. Part of
     /// the picture, as the sections are, so a saved image draws it.
     pub section_field: Option<super::SectionField>,
     pub environment: EnvironmentChoice,
+    /// See [`super::View::day`]: a saved image has the background the viewport has.
+    pub day: bool,
+    pub brightness: f32,
     /// The bodies painted with a surface read. Blocks of the document rather than interface, so
     /// a saved image shows them as the viewport does.
     pub paints: Vec<fieldform_gpu::BodyPaint>,
@@ -92,10 +97,13 @@ impl View<'_> {
             sections: self.sections.clone(),
             material: self.material.clone(),
             occlusion: self.occlusion,
+            ground: self.ground,
             reflections: self.reflections,
             exact_finish: self.exact_finish,
             section_field: self.section_field,
             environment: self.environment,
+            day: self.day,
+            brightness: self.brightness,
             paints: self.paints.clone(),
             lights: self.lights.clone(),
             still_frames: self.still_frames,
@@ -131,6 +139,8 @@ pub(super) fn frame_camera(
     // bands' spacing is the view's, which is the one the console said.
     if let Some(field) = view.section_field {
         camera.field_planes = field.planes;
+        // A picture fades its field planes, with what is behind them showing through.
+        camera.field_fade = true;
         camera.field_step = field.step;
     }
     // The app's sphere is the union of every bounded body's extent, so it encloses all of
@@ -158,6 +168,10 @@ pub(super) fn frame_camera(
     camera
 }
 
+/// The day theme's background, linear: paper a little warm, short of white so that a brighter
+/// setting has somewhere to go.
+const DAY_BACKGROUND: [f32; 3] = [0.80, 0.79, 0.77];
+
 /// The look a frame of `view` is lit with, for `camera`'s basis: the studio rig follows the
 /// camera, as the viewport's one light always has, and the environment does not.
 ///
@@ -172,17 +186,156 @@ pub(super) fn frame_look(view: &ViewSnapshot, camera: &Camera) -> Look {
         look = look.with_rig(rig, view.environment, camera.forward, camera.right, camera.up);
     }
     look.paints = view.paints.clone();
+    look.exposure *= view.brightness;
+    let room = if view.day { DAY_BACKGROUND } else { look.background };
+    look.background = room.map(|c| (c * view.brightness).min(1.0));
+    if view.day {
+        // The selection's yellow deepened to amber, which reads against white.
+        look.outline = [0.86, 0.52, 0.0];
+    }
     look
 }
 
-/// The light-and-shadow block's plane as the still's occlusion pass catches shadows on it, or
-/// `None` where there is no block, no plane or no light fixed in the world to cast on it.
+/// The lowest point the card drew of a shape, and what it was read for: another renderer, scene,
+/// section or number, and it is read again.
+pub(super) struct Floor {
+    renderer: u64,
+    scene: (Point3<f64>, f64),
+    sections: Vec<(Vector3<f64>, f64)>,
+    values: Vec<f32>,
+    height: Option<f64>,
+}
+
+impl Floor {
+    #[cfg(test)]
+    pub(super) fn height(&self) -> Option<f64> {
+        self.height
+    }
+}
+
+/// How many rays a side the floor's reading looks up with.
+const FLOOR_RAYS: u32 = 512;
+
+/// **The floor stands under what is drawn, not under the box it is drawn in** (the owner,
+/// 2026-12-28). A box bounds a body and is often far larger than it: a written field's is the
+/// region it was given, and a table written into a region 1600 mm tall cast its shadow on a floor
+/// 800 mm under its feet. So `view.ground` is put at the lowest point the picture's own field has,
+/// read once for a shape, its numbers and its sections when a still is about to draw a shadow, and
+/// kept. It is left as the box's where the reading finds nothing.
+///
+/// **And the grid under the part stands there too** (`grid`; the owner, the same day): the height
+/// is answered for whoever draws one, and read for a grid alone where no shadow is drawn.
+pub(super) fn floor_under(
+    kept: &mut Option<Floor>,
+    renderer: &fieldform_gpu::Renderer,
+    values: &[f32],
+    camera: &Camera,
+    view: &mut ViewSnapshot,
+    grid: bool,
+    budget: u32,
+) -> Option<f64> {
+    let shadow = view.ground.is_some()
+        && view.occlusion
+        && view.environment.wants_occlusion()
+        && block_catcher(view).is_none();
+    if !shadow && !grid {
+        return None;
+    }
+    let fresh = kept.as_ref().is_some_and(|k| {
+        k.renderer == renderer.identity() && k.scene == view.scene && k.sections == view.sections && k.values == values
+    });
+    if !fresh {
+        *kept = Some(Floor {
+            renderer: renderer.identity(),
+            scene: view.scene,
+            sections: view.sections.clone(),
+            values: values.to_vec(),
+            height: lowest_drawn(renderer, camera, view.scene, budget),
+        });
+    }
+    let height = kept.as_ref().and_then(|k| k.height)?;
+    if shadow {
+        view.ground = Some(height);
+    }
+    Some(height)
+}
+
+/// The floor as it was last read for this renderer, whatever its numbers were then: what a moving
+/// frame's grid stands on, until a still reads the floor again. A grid that fell back to its box
+/// while a number was dragged would drop from under the part and come back.
+pub(super) fn floor_as_read(kept: &Option<Floor>, renderer: &fieldform_gpu::Renderer) -> Option<f64> {
+    kept.as_ref().filter(|k| k.renderer == renderer.identity()).and_then(|k| k.height)
+}
+
+/// The height of the lowest point the renderer draws within `scene`: one frame of parallel rays
+/// looking straight up from under it, whose nearest hit is the lowest there is. `camera` is the
+/// frame's own, for its sections and its tolerances. `None` where no ray meets anything.
+///
+/// To within what a ray half a cell from the lowest point misses: a hundredth of a millimetre
+/// under a 10 mm ball in a scene 350 mm across.
+fn lowest_drawn(
+    renderer: &fieldform_gpu::Renderer,
+    camera: &Camera,
+    (centre, radius): (Point3<f64>, f64),
+    budget: u32,
+) -> Option<f64> {
+    let reach = radius.max(1e-6) * 1.02;
+    let eye = Point3::new(centre.x, centre.y, centre.z - reach);
+    let up = Camera {
+        eye,
+        forward: Vector3::z(),
+        right: Vector3::x(),
+        up: Vector3::y(),
+        half_height: reach,
+        orthographic: true,
+        aspect: 1.0,
+        far: 2.0 * reach,
+        occlusion: None,
+        shadows: None,
+        reflections: None,
+        field_planes: 0,
+        field_fade: false,
+        jitter: [0.0, 0.0],
+        tile: None,
+        ..*camera
+    };
+    let hits = renderer.render(&up, FLOOR_RAYS, FLOOR_RAYS, budget).ok()?;
+    hits.iter().filter(|hit| hit.is_hit()).map(|hit| eye.z + hit.depth).min_by(f64::total_cmp)
+}
+
+/// The plane the still's occlusion pass catches shadows on: the light-and-shadow block's, where it
+/// has one and a light fixed in the world to cast on it, else the view's floor where that is on.
+pub(super) fn shadow_catcher(view: &ViewSnapshot) -> Option<fieldform_gpu::ShadowCatcher> {
+    block_catcher(view).or_else(|| view.ground.map(|height| floor_catcher(view.scene, height)))
+}
+
+/// The floor under the part: level, a hair below its lowest point, lit from high above and a
+/// little to one side, so that the shadow lies mostly beneath what casts it.
+fn floor_catcher((middle, radius): (Point3<f64>, f64), height: f64) -> fieldform_gpu::ShadowCatcher {
+    let radius = radius.max(1e-3);
+    let origin = Point3::new(middle.x, middle.y, height - radius * 1e-3);
+    let mut lights = [([0.0; 3], 0.0, 0.0); fieldform_gpu::ShadowCatcher::MAX_LIGHTS];
+    lights[0] = ([middle.x + radius, middle.y - 1.5 * radius, middle.z + 6.0 * radius], 1.0, 0.0);
+    fieldform_gpu::ShadowCatcher {
+        normal: Vector3::z(),
+        origin,
+        centre: origin,
+        radius: 3.0 * radius,
+        darkness: 0.75,
+        falloff: 0.35 * radius,
+        lights,
+        count: 1,
+    }
+}
+
+/// The light-and-shadow block's plane, or `None` where there is no block, no plane or no light
+/// fixed in the world to cast on it.
 ///
 /// **The plane sizes itself to the part** (the owner, 2026-11-27): a disc about the scene's middle,
 /// seen square on the plane, three times the scene's own radius across -- small under a tiny part,
 /// large under a big one, always wide enough to hold a shadow cast from above, and no wider than
 /// keeps the march over it cheap.
-pub(super) fn shadow_catcher(view: &ViewSnapshot) -> Option<fieldform_gpu::ShadowCatcher> {
+fn block_catcher(view: &ViewSnapshot) -> Option<fieldform_gpu::ShadowCatcher> {
     let rig = view.lights.as_ref()?;
     let plane = rig.plane?;
     if rig.points.is_empty() {
@@ -386,6 +539,12 @@ impl TracedView {
         self.image_tile_pixels = pixels;
     }
 
+    /// The floor's height as it was last read, for a test.
+    #[cfg(test)]
+    pub(crate) fn floor_height(&self) -> Option<f64> {
+        self.floor.as_ref().and_then(Floor::height)
+    }
+
     /// Whether an image is being drawn.
     pub fn image_in_progress(&self) -> Option<ImageProgress> {
         self.image.as_ref().map(|job| ImageProgress {
@@ -460,6 +619,9 @@ impl TracedView {
             self.value_scale.unwrap_or(1.0),
         );
         let mut look = frame_look(&job.view, &camera);
+        // The floor under what is drawn, as the viewport's still has it (`floor_under`).
+        let values = self.last_view.as_ref().map_or(&[][..], |key| &key.values);
+        floor_under(&mut self.floor, renderer, values, &camera, &mut job.view, false, self.step_budget.unwrap_or(STEP_BUDGET));
         still_frame(&mut camera, &look, &job.view, job.accumulated);
         // The shader is told where this tile sits in the whole image and how large the image
         // is; a frame that is the whole image is told nothing, as the viewport's is.

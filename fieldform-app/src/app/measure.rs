@@ -599,12 +599,12 @@ impl App {
         }
     }
 
-    /// `view.section_new` with nothing said: where the selection is, facing up.
+    /// `view.section_new` with nothing said: where the selection is, facing up, showing the field.
     pub(crate) fn add_section(&mut self) {
-        self.add_section_with(None, None, false, false);
+        self.add_section_with(None, None, false, true);
     }
 
-    /// `addsection origin=x,y,z turn=a,b,c flip=true field=true`: a section from the console, with
+    /// `addsection origin=x,y,z turn=a,b,c flip=true field=false`: a section from the console, with
     /// every number and switch its row takes (`console_keys::VERBS`). A place or a facing taken from another block
     /// has no console spelling, as for every block (the recorded gap there).
     pub(crate) fn section_new_command(&mut self, args: &Args) {
@@ -629,7 +629,10 @@ impl App {
             }
         };
         let flipped = crate::console_keys::flag(args, "flip");
-        let field = crate::console_keys::flag(args, "field");
+        // **A new section shows the field unless it is told not to** (the owner's ruling,
+        // 2026-12-28: "when you turn the section on, you see the field"). `field=false` makes one
+        // that cuts solid, and a section a document already holds is as it was saved.
+        let field = !matches!(args.get("field"), Some(Value::Bool(false)));
         self.add_section_with(origin.map(|[x, y, z]| Point3::new(x, y, z)), turn, flipped, field);
     }
 
@@ -764,7 +767,7 @@ impl App {
                 1.0_f32,
                 ui.visuals().widgets.noninteractive.bg_stroke.color,
             ))
-            .corner_radius(4.0)
+            .corner_radius(0.0)
             .inner_margin(egui::Margin::symmetric(4, 3));
         frame.show(ui, |ui| {
             ui.set_width(ui.available_width());

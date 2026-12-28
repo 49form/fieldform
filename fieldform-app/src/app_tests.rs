@@ -4611,7 +4611,8 @@ fn the_console_dragged_to_its_smallest_keeps_its_log_off_the_entry_field() {
 /// by.** The switch is the section's (the owner, 2026-11-28: it belongs in the section's block,
 /// not in the menu beside it): one undo step, and the plane that shows the field is the plane
 /// whose box was ticked, whichever others are on. From the console it is `sectionfield`, for one
-/// section or for all of them, and `addsection field=true` makes one showing it.
+/// section or for all of them. **A new section shows it unless it is told not to** (the owner,
+/// 2026-12-28): `addsection field=false` makes one that cuts solid.
 #[test]
 fn a_section_shows_the_field_when_its_own_box_is_ticked_and_says_how_far_apart_its_bands_are() {
     let Some(mut app) = headless_app() else { return };
@@ -4623,9 +4624,10 @@ fn a_section_shows_the_field_when_its_own_box_is_ticked_and_says_how_far_apart_i
     assert!(last_said(&app).contains("addsection"), "{}", last_said(&app));
     assert_eq!(app.section_field(), None);
 
-    app.run_command("addsection origin=0,0,0 turn=0,0,0");
-    app.run_command("addsection origin=0,0,5 turn=90,0,0 field=true");
-    assert!(!app.sections()[0].field && app.sections()[1].field, "each made as it was told");
+    app.run_command("addsection origin=0,0,0 turn=0,0,0 field=false");
+    app.run_command("addsection origin=0,0,5 turn=90,0,0");
+    assert!(!app.sections()[0].field, "told to cut solid");
+    assert!(app.sections()[1].field, "and told nothing, it shows the field");
     let shown = app.section_field().expect("one shows it");
     assert_eq!(shown.planes, 0b10, "the second plane the shader is handed, and only that");
 
@@ -4853,6 +4855,37 @@ fn a_new_document_starts_in_chrome_under_horizon_and_an_older_file_keeps_its_loo
         "an older file keeps the neutral look it was saved with"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// **A document with no cage opens** (item 193): it was refused with "That document has no cage to
+/// edit", though a part of primitives needs none. It opens with the cage a new document holds,
+/// which no block names, so what is drawn is the file's alone, and opening it leaves nothing to
+/// save.
+#[test]
+fn a_document_with_no_cage_opens_and_draws_what_it_holds() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("sphere radius=12 'ball'");
+    let mut written = app.doc.clone();
+    written.cages.clear();
+    assert!(written.parts.values().all(|p| p.graph.referenced_cages().is_empty()), "no block names a cage");
+    let dir = std::env::temp_dir().join(format!("fieldform-no-cage-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join("no-cage.fform");
+    fieldform_io::save_new(&written, &file).expect("writes");
+    app.mark_saved();
+    app.run_command("new");
+    app.run_command(&format!("open file=\"{}\"", file.to_string_lossy().replace('\\', "/")));
+    let _ = std::fs::remove_dir_all(&dir);
+    let said = app.console.log.last().expect("the open said something");
+    assert!(said.ok && said.text.starts_with("Opened "), "opened, not refused: {}", said.text);
+    assert!(app.node_named("ball").is_some(), "the file's ball is the part's");
+    assert_eq!(app.doc.cages.len(), 1, "given the one cage a new document holds");
+    assert!(app.doc.cages.contains_key(&app.active_cage), "and it is the active one");
+    assert!(app.part_graph().referenced_cages().is_empty(), "named by no block, so nothing draws it");
+    assert_eq!(app.part_graph().roots().len(), 1, "the ball is the one body");
+    assert!(app.view.mode == ViewMode::Field, "opened into a mode that draws it");
+    assert!(!app.is_dirty(), "opening a file leaves nothing to save");
 }
 
 /// **The menus that read the part sit in Evaluate** (the owner, 2026-11-08): Section, New section,
@@ -6532,24 +6565,19 @@ fn a_viewport_drag_that_crosses_the_view_cube_does_not_stall() {
 /// view the previous click left, and the camera ends looking along that region's own direction.
 #[test]
 fn a_click_on_the_view_cube_snaps_the_view_to_the_region_under_it() {
-    use crate::view_cube::{screen_regions, CubeView, RegionKind};
+    use crate::view_cube::{anchor, view_cube_regions, CubeView, RegionKind};
     let Some(mut app) = headless_app() else { return };
     frame(&mut app, Vec::new());
     let viewport = app.viewport_rect.expect("a frame has drawn the viewport");
     let cube = view_cube_rect(viewport);
     for kind in [RegionKind::Corner, RegionKind::Edge, RegionKind::Face, RegionKind::Edge, RegionKind::Corner] {
-        let regions = screen_regions(&CubeView::new(&app.camera, cube));
-        let target = regions
-            .iter()
-            .filter(|r| r.region.kind() == kind)
-            .max_by(|a, b| a.facing.total_cmp(&b.facing))
-            .unwrap_or_else(|| panic!("no {kind:?} is on show"));
-        let n = target.polygon.len() as f32;
-        let at = egui::pos2(
-            target.polygon.iter().map(|p| p.x).sum::<f32>() / n,
-            target.polygon.iter().map(|p| p.y).sum::<f32>() / n,
-        );
-        let region = target.region;
+        let view = CubeView::new(&app.camera, cube);
+        let region = view_cube_regions()
+            .into_iter()
+            .filter(|r| r.kind() == kind)
+            .max_by(|a, b| view.facing(*a).total_cmp(&view.facing(*b)))
+            .expect("there are regions of every kind");
+        let at = view.project(anchor(region));
         left_click(&mut app, at);
         assert!(app.camera.snap.is_some() || kind == RegionKind::Face, "clicking {} began no snap", region.name());
         // The swing takes a quarter of a second of frames; settle it.
@@ -6562,4 +6590,302 @@ fn a_click_on_the_view_cube_snaps_the_view_to_the_region_under_it() {
             region.direction(),
         );
     }
+}
+
+/// **The full-window layout keeps every way in**: the command line at the top is the console's own
+/// field, so a line typed there runs, and the list and the graph open and close by a command.
+#[test]
+fn the_full_window_layout_keeps_every_way_in() {
+    let Some(mut app) = headless_app() else { return };
+    app.run_command("fullwindow");
+    assert!(app.layout.full_window);
+    frame(&mut app, Vec::new());
+    app.egui_ctx.memory_mut(|m| m.request_focus(crate::CONSOLE_INPUT_ID.with("console")));
+    frame(&mut app, Vec::new());
+    frame(&mut app, vec![egui::Event::Text("sphere".to_string())]);
+    frame(&mut app, vec![key(egui::Key::Enter)]);
+    assert_eq!(app.part_graph().nodes().count(), 1, "the typed line ran: {:?}", app.console.input);
+
+    assert!(!app.layout.notebook_open);
+    app.run_command("view show=notebook");
+    frame(&mut app, Vec::new());
+    assert!(app.layout.notebook_open);
+    app.run_command("view hide=notebook");
+    app.run_command("view hide=graph");
+    frame(&mut app, Vec::new());
+    assert!(!app.layout.notebook_open && !app.layout.graph_open);
+    app.run_command("view show=graph");
+    frame(&mut app, Vec::new());
+    assert!(app.layout.graph_open);
+    assert!(!app.doc.graph_layout.shown, "the drawer is the session's, not the document's");
+
+    app.run_command("fullwindow");
+    assert!(!app.layout.full_window);
+    frame(&mut app, Vec::new());
+}
+
+/// Presses and lets go at `at`, as a mouse does over two frames.
+fn click_at(app: &mut App, at: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(app, vec![egui::Event::PointerMoved(at)]);
+    frame(app, vec![button(true)]);
+    frame(app, vec![button(false)]);
+}
+
+/// **A large number clicked and typed over is replaced, not added to**, and drag sideways moves
+/// it: both write the block as a `set` line does.
+#[test]
+fn the_large_readout_is_typed_over_and_dragged() {
+    let Some(mut app) = headless_app() else { return };
+    app.run_command("fullwindow");
+    app.run_command("sphere radius=40 'ball'");
+    frame(&mut app, Vec::new());
+    frame(&mut app, Vec::new());
+    let radius = |app: &App| {
+        let names = echo::Names { doc: &app.doc };
+        let (_, node) = app.part_graph().nodes().next().expect("the sphere");
+        app::readout::figures(&echo::keys_of(node, &names).expect("a line").keys)[0].value
+    };
+    let number = app.layout.readout_at.expect("the readout is drawn").center();
+
+    click_at(&mut app, number);
+    frame(&mut app, Vec::new());
+    frame(&mut app, vec![egui::Event::Text("25".to_string())]);
+    frame(&mut app, vec![key(egui::Key::Enter)]);
+    frame(&mut app, Vec::new());
+    assert_eq!(radius(&app), 25.0);
+
+    let number = app.layout.readout_at.expect("still drawn").center();
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut app, vec![egui::Event::PointerMoved(number)]);
+    frame(&mut app, vec![button(number, true)]);
+    let to = number + egui::vec2(80.0, 0.0);
+    frame(&mut app, vec![egui::Event::PointerMoved(number + egui::vec2(40.0, 0.0))]);
+    frame(&mut app, vec![egui::Event::PointerMoved(to)]);
+    frame(&mut app, vec![button(to, false)]);
+    frame(&mut app, Vec::new());
+    assert!(radius(&app) > 25.0, "dragged right: {}", radius(&app));
+}
+
+/// **Framing a small thing aims the camera at it and leaves the scene the size it is**, so the
+/// rest of the part is still drawn whole: the clip planes and the march's range are fitted to
+/// the scene, and shrunk to the selection they cut everything round it away.
+#[test]
+fn framing_a_selection_does_not_shrink_the_scene() {
+    let Some(mut app) = headless_app() else { return };
+    app.run_command("torus major_radius=40 minor_radius=7");
+    app.run_command("sphere radius=5");
+    frame(&mut app, Vec::new());
+    let (scene, far) = (app.camera.scene_radius, (app.camera.eye - app.camera.target).norm());
+    app.run_command("frame");
+    frame(&mut app, Vec::new());
+    assert!((app.camera.eye - app.camera.target).norm() < far * 0.5, "aimed at the sphere: {far} to {}", (app.camera.eye - app.camera.target).norm());
+    assert_eq!(app.camera.scene_radius, scene, "the scene still holds the torus");
+}
+
+/// **A panel goes where it is sent and where it is carried**: docked by the console, pulled away
+/// by its title bar to float, and let go beside an edge to dock there.
+#[test]
+fn the_panels_dock_and_float() {
+    use app::dock::{Dock, Pane};
+    let Some(mut app) = headless_app() else { return };
+    app.run_command("fullwindow");
+    app.run_command("view show=graph dock=left");
+    assert!(app.layout.graph_open);
+    assert_eq!(app.place(Pane::Graph).dock, Dock::Left);
+    frame(&mut app, Vec::new());
+    frame(&mut app, Vec::new());
+    let screen = app.egui_ctx.content_rect();
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let carry = |app: &mut App, to: egui::Pos2| {
+        let bar = app.layout.header_at[Pane::Graph as usize].expect("a title bar");
+        let from = bar.left_center() + egui::vec2(70.0, 0.0);
+        frame(app, vec![egui::Event::PointerMoved(from)]);
+        frame(app, vec![button(from, true)]);
+        for step in [0.3, 0.7, 1.0] {
+            frame(app, vec![egui::Event::PointerMoved(from + (to - from) * step)]);
+        }
+        frame(app, vec![button(to, false)]);
+        frame(app, Vec::new());
+        frame(app, Vec::new());
+    };
+    carry(&mut app, screen.center());
+    assert_eq!(app.place(Pane::Graph).dock, Dock::Float);
+    carry(&mut app, egui::pos2(screen.right() - 5.0, screen.center().y));
+    assert_eq!(app.place(Pane::Graph).dock, Dock::Right);
+    app.run_command("view show=graph dock=sideways");
+    assert_eq!(app.place(Pane::Graph).dock, Dock::Right, "a place with no name is refused");
+}
+
+
+/// **A panel moved by its own Dock menu survives the move**: it was drawn docked and again
+/// floating in the one frame, which the interface refuses outright.
+#[test]
+fn the_dock_menu_moves_a_panel_without_a_crash() {
+    use app::dock::{Dock, Pane};
+    let Some(mut app) = headless_app() else { return };
+    app.run_command("fullwindow");
+    app.run_command("view show=notebook dock=left");
+    for dock in [Dock::Float, Dock::Right, Dock::Float, Dock::Top, Dock::Bottom, Dock::Left] {
+        frame(&mut app, Vec::new());
+        frame(&mut app, Vec::new());
+        let button = app.layout.dock_button[Pane::Blocks as usize].expect("a Dock button");
+        app.layout.dock_items.clear();
+        click_at(&mut app, button.center());
+        frame(&mut app, Vec::new());
+        frame(&mut app, Vec::new());
+        let item = app.layout.dock_items.iter().rev().find(|(d, _)| *d == dock).expect("the menu is open").1;
+        click_at(&mut app, item.center());
+        frame(&mut app, Vec::new());
+        assert_eq!(app.place(Pane::Blocks).dock, dock);
+    }
+}
+
+/// **The picture fills the window behind the docked panels**, and a panel is made wider by its
+/// inner edge.
+#[test]
+fn docked_panels_stand_on_the_picture_and_widen() {
+    use app::dock::Pane;
+    let Some(mut app) = headless_app() else { return };
+    app.run_command("fullwindow");
+    app.run_command("view show=notebook dock=left");
+    frame(&mut app, Vec::new());
+    frame(&mut app, Vec::new());
+    let screen = app.egui_ctx.content_rect();
+    assert_eq!(app.viewport_rect, Some(screen), "the picture runs behind the panel");
+    let clear = app.layout.clear.expect("drawn");
+    assert!(clear.left() > 300.0 && clear.right() == screen.right(), "{clear:?}");
+
+    let grip = app.layout.edge_at[Pane::Blocks as usize].expect("an inner edge").center();
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut app, vec![egui::Event::PointerMoved(grip)]);
+    frame(&mut app, vec![button(grip, true)]);
+    for step in [30.0, 60.0] {
+        frame(&mut app, vec![egui::Event::PointerMoved(grip + egui::vec2(step, 0.0))]);
+    }
+    frame(&mut app, vec![button(grip + egui::vec2(60.0, 0.0), false)]);
+    frame(&mut app, Vec::new());
+    let wider = app.layout.clear.expect("drawn").left();
+    assert!((wider - clear.left() - 60.0).abs() < 8.0, "{} to {wider}", clear.left());
+}
+
+/// **The View menu ticks each panel on and off**, the shelf stands at an edge like the others, and
+/// a command carried toward one that is put away brings it out to be dropped on.
+#[test]
+fn the_view_menu_ticks_the_panels_on_and_off() {
+    use app::dock::{Dock, Pane};
+    let Some(mut app) = headless_app() else { return };
+    let by = |id: &str| commands::by_id(id).unwrap_or_else(|| panic!("{id} is in the registry"));
+    app.run_command("fullwindow");
+    for (id, pane) in
+        [("view.panel.notebook", Pane::Blocks), ("view.panel.graph", Pane::Graph), ("view.panel.shelf", Pane::Shelf)]
+    {
+        for shown in [true, false] {
+            app.invoke_command(by(id));
+            frame(&mut app, Vec::new());
+            assert_eq!(app.pane_shown(pane), shown, "{id}");
+        }
+    }
+    app.run_command("view show=shelf dock=right");
+    app.shelf_add("create.sphere");
+    frame(&mut app, Vec::new());
+    frame(&mut app, Vec::new());
+    assert_eq!(app.place(Pane::Shelf).dock, Dock::Right);
+    let (_, rect) = app.tools.shelf_drawn.first().copied().expect("the shelf draws its button");
+    assert!(rect.left() > app.layout.clear.expect("drawn").right(), "{rect:?} is on the docked shelf");
+
+    // A command let go anywhere in the panel is kept, not only over a button.
+    let screen = app.egui_ctx.content_rect();
+    let at = egui::pos2((app.layout.clear.expect("drawn").right() + screen.right()) * 0.5, screen.center().y);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+    frame(&mut app, vec![button(true)]);
+    egui::DragAndDrop::set_payload(&app.egui_ctx, app::shelf::ShelfItem("create.cylinder"));
+    frame(&mut app, vec![button(false)]);
+    assert!(app.tools.shelf.contains(&"create.cylinder"), "{:?}", app.tools.shelf);
+
+    app.run_command("view hide=shelf");
+    egui::DragAndDrop::set_payload(&app.egui_ctx, app::shelf::ShelfItem("create.cube"));
+    assert!(app.pane_shown(Pane::Shelf));
+}
+
+/// **The button under the view cube turns the display mode**, as Tab does.
+#[test]
+fn the_button_under_the_cube_cycles_the_display_mode() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    frame(&mut app, Vec::new());
+    let before = app.view.mode;
+    let viewport = app.layout.clear.expect("drawn");
+    click_at(&mut app, view_cube_mode_rect(view_cube_rect(viewport)).center());
+    assert!(app.view.mode == before.next());
+}
+
+/// **A new boolean is plain whatever the last was kept with, and a fillet picked in its block
+/// starts at a reach sized to its bodies** (the owner's ruling, 2026-12-27). A G2 reach of
+/// 41.5 mm kept once went onto every boolean after it: on parts of 25 mm a union inflated, a
+/// subtraction left nothing and an intersection came out a third its size. The operation is
+/// still what the last one was.
+#[test]
+fn a_new_boolean_is_plain_and_its_fillet_starts_sized_to_its_bodies() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("sphere radius=27 centre=0,0,0 'ball'");
+    app.run_command("cube size=40 'block'");
+    app.invoke_command(by("create.boolean"));
+    frame(&mut app, Vec::new());
+    let first = app.tools.session.as_ref().expect("the boolean is pending").block;
+    assert!(matches!(app.part_graph().node(first), Some(Node::Boolean { .. })), "the first is plain");
+
+    // G2 from the block's own row: a twentieth of the smaller body's side, the cube's 40.
+    let texts = texts_drawn(&mut app, Vec::new());
+    let (_, g2) = texts.iter().find(|(t, _)| t == "G2").expect("the block offers G2");
+    left_click(&mut app, g2.center());
+    let Some(Node::Blend { op, inputs, fillet }) = app.part_graph().node(first).cloned() else {
+        panic!("G2 makes it a blend");
+    };
+    assert_eq!(fillet.continuity, fieldform_scene::Continuity::G2);
+    assert_eq!(fillet.radius, ParamRef::Literal(2.0), "a twentieth of 40 mm");
+
+    // Kept with a reach far too large for anything, and as a union.
+    let kept = fieldform_scene::Fillet { radius: ParamRef::Literal(41.5), ..fillet };
+    assert_ne!(op, fieldform_scene::BooleanOp::Union, "so that the union below is a choice");
+    app.replace_node(first, Node::Blend { op: fieldform_scene::BooleanOp::Union, inputs, fillet: kept });
+    frame(&mut app, vec![key(egui::Key::Enter)]);
+    assert!(app.tools.session.is_none(), "kept");
+
+    app.run_command("sphere radius=10 centre=100,0,0 'far'");
+    app.invoke_command(by("create.boolean"));
+    frame(&mut app, Vec::new());
+    let second = app.tools.session.as_ref().expect("the second boolean is pending").block;
+    assert!(
+        matches!(app.part_graph().node(second), Some(Node::Boolean { op: fieldform_scene::BooleanOp::Union, .. })),
+        "plain, and a union as the last was: {:?}",
+        app.part_graph().node(second)
+    );
 }

@@ -61,6 +61,7 @@ mod display_quality;
 mod app;
 mod graph_view;
 mod theme;
+mod chrome_paint;
 mod formula_editor;
 mod app_state;
 mod console_log;
@@ -145,13 +146,14 @@ use view_cube::{
 };
 #[cfg(test)]
 use view_cube::{
-    view_cube_controls_rect, view_cube_grid_rect, view_cube_home_rect, view_cube_projection_rect,
+    view_cube_controls_rect, view_cube_grid_rect, view_cube_home_rect, view_cube_mode_rect,
+    view_cube_projection_rect,
     view_cube_rect, VIEWCUBE_MIN_VIEWPORT,
 };
 use overlay_draw::{
     draw_axis_seed, draw_brep_edges, draw_cage_edges, draw_curves, draw_dashed_polyline, draw_highlight,
     draw_poi_marker, draw_surface_wire, CONTROL_POLYGON_COLOR, CURVE_COLOR, CURVE_SELECTED_COLOR,
-    GUIDE_COLOR, GUIDE_FILL, HOVER_COLOR, HOVER_FILL, PLANE_PREVIEW_FILL, SELECTION_COLOR,
+    hover_colour, selection_colour, GUIDE_COLOR, GUIDE_FILL, HOVER_FILL, PLANE_PREVIEW_FILL,
     SELECTION_FILL,
 };
 use script::{ExpectRecord, SaveAs, Script, ScriptTally, EXPORT_WAIT_MAX, SCRIPT_EXIT_CODE, SNAP_WAIT_MAX};
@@ -615,8 +617,11 @@ struct App {
     /// Imported geometry, as triangles ready to draw. See `rebuild_imported_mesh`.
     imported_mesh: CageMesh,
     wgpu_render_state: egui_wgpu::RenderState,
+    /// The renderer's picture of the view cube.
+    cube_picture: view_cube::CubePicture,
     /// How the part is looked at, which is no part of the document: the mode, the quality and what is drawn over the picture.
     view: ViewSettings,
+    layout: LayoutState,
     /// What a frame cost, and where that is being written.
     perf: PerfState,
     selection: Picked,
@@ -1010,61 +1015,25 @@ impl eframe::App for App {
         // the aspect ratio into width-over-one-pixel: the model rendered violently squished
         // laterally. A top panel cannot do that, because the central panel is sized by egui
         // rather than by subtraction.
-        egui::Panel::top("fieldform_controls").show_inside(ui, |ui| {
-            self.menu_bar(ui);
-            self.shelf_strip(ui);
-            ui.horizontal(|ui| {
-                ui.heading("fieldform");
-                // Which build this is. It used to be a warning — an unoptimized bake ran
-                // ~70x slower and looked exactly like a hang — and it is now only a label,
-                // because the workspace compiles the numeric crates optimized even in a dev
-                // build. Kept because knowing which binary is on screen is worth a word, and
-                // because this crate's own code really is unoptimized: picking and the cage
-                // triangulation live here.
-                if cfg!(debug_assertions) {
-                    ui.label(egui::RichText::new("dev build").weak()).on_hover_text(
-                        "This crate is unoptimized; the field, bake and subdivision crates \
-                         are not, so the viewport runs at release speed. See the profile \
-                         settings in Cargo.toml.",
-                    );
-                }
-            });
+        // Read once: a menu of the classic panels can change it, and the other layout's panels
+        // drawn in the same frame would be the same widgets twice.
+        let full_window = self.layout.full_window;
+        if !full_window {
+            self.docked_panels(ui);
+        } else {
+            self.drive_pane_drag(ui.ctx());
+        }
 
-            // One row, one thing: which mode the viewport is in, and whatever the last
-            // operation had to say.
-            //
-            // Save, Undo and Redo were here as one-click items. They read as a second, smaller
-            // menu sitting under the real one — the same three words, twice, a centimetre
-            // apart — and both are already a keystroke away. A toolbar earns its height by
-            // showing something a menu cannot, and the mode is that: it is state, not an
-            // action, and it has to be legible without opening anything.
-            ui.horizontal(|ui| {
-                if ui
-                    .button(self.view.mode.label())
-                    .on_hover_text("Click or press Tab to cycle")
-                    .clicked()
-                {
-                    self.dispatch("view.cycle_mode", &Args::new());
-                }
-                // **Visible and stoppable** (the MCP server spec §9.1): while a client is
-                // connected the person sees it, and one click puts it out.
-                if let Some(host) = &self.agent_link.host
-                    && host.clients() > 0
-                    && ui
-                        .button(egui::RichText::new("agent connected").color(egui::Color32::from_rgb(230, 160, 40)))
-                        .on_hover_text("An agent is connected and can edit this document. Click to disconnect it.")
-                        .clicked()
-                {
-                    host.disconnect_all();
-                    self.say("Agent disconnected.");
-                }
-            });
-
-        });
-
-        self.inspector(ui);
-
-        egui::CentralPanel::default().show_inside(ui, |ui| self.viewport(ui));
+        // The full-window layout gives the picture the whole window, and its panels float over it.
+        let central = if full_window {
+            egui::CentralPanel::default().frame(egui::Frame::NONE)
+        } else {
+            egui::CentralPanel::default()
+        };
+        let viewport = central.show_inside(ui, |ui| self.viewport(ui)).response.rect;
+        if full_window {
+            self.floating_panels(ui.ctx(), viewport);
+        }
 
         // And again once the trace has been submitted: a loss one of its submits found leaves
         // the frame to egui's paint, which panics on its first upload to a dead device (it

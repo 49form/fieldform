@@ -21,14 +21,19 @@ impl App {
         // Kept for what places itself against the picture between frames: the tool panel.
         self.viewport_rect = Some(rect);
 
-        // Said on the picture, because the picture is what is wrong. See `compiling_notice`.
-        self.compiling_notice(ui, rect);
+        // The picture runs behind the docked panels; what keeps to its corners does not.
+        let clear = if self.layout.full_window { self.docked(rect).clear } else { rect };
+        self.layout.clear = Some(clear);
+
+        // Said in the console, and boxed on the picture where a body is still to come.
+        self.report_compiling(ui, clear);
 
         let response = &response;
         self.viewport_input(ui, rect, response, aspect);
         self.draw_scene(ui, rect, response, aspect);
         self.draw_overlays(ui, rect, response, aspect);
-        self.draw_view_cube(ui, rect, response);
+        self.draw_view_cube(ui, clear, response);
+        self.display_corner(ui.ctx(), clear);
     }
 
     /// Presses, drags, releases and hovers: selection, the manipulator, curve handles and the
@@ -72,7 +77,7 @@ impl App {
             && let Some(pos) = response.interact_pointer_pos()
         {
             self.presses.cube = if self.view.show_view_cube {
-                view_cube_cover(&self.camera, rect, pos)
+                view_cube_cover(&self.camera, self.layout.clear.unwrap_or(rect), pos)
             } else {
                 CubeCover::Nothing
             };
@@ -777,6 +782,8 @@ impl App {
 
         match self.view.mode {
             ViewMode::Polygon => {
+                // Nothing is traced here, so only the part's own failure to build is news.
+                self.say_what_does_not_build(None);
                 if self.control_visible() {
                     ui.painter().add(egui_wgpu::Callback::new_paint_callback(
                         rect,
@@ -843,7 +850,7 @@ impl App {
         // The two fast paths, said once on an empty document until the palette has been
         // opened three times (the interaction spec §10.3).
         if self.first_run_hint_due() {
-            self.draw_first_run_hint(ui, rect);
+            self.draw_first_run_hint(ui, self.layout.clear.unwrap_or(rect));
         }
 
         // The pivot marker belongs to the camera, not to cage editing, so it is drawn in
@@ -881,7 +888,7 @@ impl App {
                     aspect,
                     rect,
                     self.hover,
-                    HOVER_COLOR,
+                    hover_colour(self.view.day),
                     HOVER_FILL,
                     2.0,
                 );
@@ -895,7 +902,7 @@ impl App {
                     aspect,
                     rect,
                     *part,
-                    SELECTION_COLOR,
+                    selection_colour(self.view.day),
                     SELECTION_FILL,
                     3.0,
                 );
@@ -940,7 +947,8 @@ impl App {
         let combs = self.comb_readings();
         comb_block::draw_combs(ui.painter(), &self.camera, aspect, rect, &combs);
         // A curvature map's scale, so a colour can be read as a number.
-        read_block::draw_curvature_legends(ui.painter(), rect, &self.curvature_legends());
+        let clear = self.layout.clear.unwrap_or(rect);
+        read_block::draw_curvature_legends(ui.painter(), clear, &self.curvature_legends());
         self.draw_surface_points(ui.painter(), aspect, rect);
         // **The centerline a selected loft built for itself, dashed** -- the same mark a
         // stale axis gets, and for a related reason: it is a line the document does not
@@ -1045,9 +1053,9 @@ impl App {
                     continue;
                 };
                 let (base, colour) = if self.is_picked(curve_id, i) {
-                    (4.5, SELECTION_COLOR)
+                    (4.5, selection_colour(self.view.day))
                 } else if hover == Some((curve_id, i)) {
-                    (4.0, HOVER_COLOR)
+                    (4.0, hover_colour(self.view.day))
                 } else if selected {
                     (3.0, CURVE_SELECTED_COLOR)
                 } else {
@@ -1086,7 +1094,7 @@ impl App {
             {
                 let here = Some(id) == selected_point;
                 let (radius, colour) =
-                    if here { (5.0, SELECTION_COLOR) } else { (3.0, GUIDE_COLOR) };
+                    if here { (5.0, selection_colour(self.view.day)) } else { (3.0, GUIDE_COLOR) };
                 ui.painter().circle_filled(screen, radius, colour);
                 ui.painter().circle_stroke(
                     screen,
@@ -1176,7 +1184,7 @@ impl App {
                     egui::Stroke::NONE,
                 ));
                 let edge = if here {
-                    egui::Stroke::new(1.5_f32, SELECTION_COLOR)
+                    egui::Stroke::new(1.5_f32, selection_colour(self.view.day))
                 } else {
                     egui::Stroke::new(1.0_f32, GUIDE_COLOR)
                 };
@@ -1213,7 +1221,7 @@ impl App {
                 );
                 ui.painter().rect_filled(
                     egui::Rect::from_min_size(where_at, galley.size()).expand(4.0),
-                    3.0,
+                    0.0,
                     egui::Color32::from_black_alpha(190),
                 );
                 ui.painter().galley(where_at, galley, egui::Color32::WHITE);
@@ -1248,6 +1256,12 @@ impl App {
             // Faces only. An edge or a corner names no single plane, so it keeps orienting
             // and nothing else.
             let grid_before = self.view.show_grid;
+            let mut cycle = false;
+            let picture = self.cube_picture.picture(
+                ui.ctx(),
+                &self.wgpu_render_state,
+                &view_cube::CubeView::new(&self.camera, view_cube::view_cube_rect(rect)),
+            );
             if let Some(region) = show_view_cube(
                 ui,
                 &mut self.camera,
@@ -1255,6 +1269,9 @@ impl App {
                 &mut self.view.show_grid,
                 response,
                 self.presses.cube,
+                self.view.mode,
+                &mut cycle,
+                picture,
             ) && let Some(plane) = plane_of_face(region)
             {
                     // **A face click leaves a sketch, and says so.** It used to swap the
@@ -1275,6 +1292,9 @@ impl App {
                 }
             if self.view.show_grid != grid_before {
                 self.say_grid();
+            }
+            if cycle {
+                self.dispatch("view.cycle_mode", &Args::new());
             }
         }
         // The press the cube was asked about is over once the button is up. Its click, if it

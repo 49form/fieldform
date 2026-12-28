@@ -2142,6 +2142,18 @@ impl PointEmitter<'_> {
             }
             at
         });
+        // The ring walk's two, pushed here by both passes so they count in step.
+        let ring = match &prune {
+            Ok(_) if rounding.is_some() => pattern_ring_floor(document, graph, input, &numbers),
+            _ => None,
+        }
+        .map(|(half, d)| {
+            let at = params.len();
+            params.push(ParamRef::Literal(half));
+            params.push(ParamRef::Literal(d));
+            at
+        });
+        let reads_join = reads_its_join(document, graph, *node_id, &numbers.layout);
         // The mask's one slot, pushed here by both passes so they count in step.
         let mask = (masks_copies(rounding.is_some(), *parent) && !*mask_taken).then(|| {
             *mask_taken = true;
@@ -2197,6 +2209,8 @@ impl PointEmitter<'_> {
                         rounding,
                         exponent,
                         prune: prune.clone(),
+                        ring,
+                        reads_join,
                         mask,
                         first: fi,
                         left_out: extras.left_out,
@@ -2247,6 +2261,8 @@ impl PointEmitter<'_> {
                         rounding,
                         exponent,
                         prune: prune.clone(),
+                        ring,
+                        reads_join,
                         mask,
                         first: fi,
                         left_out: extras.left_out,
@@ -2291,6 +2307,8 @@ impl PointEmitter<'_> {
                         rounding,
                         exponent,
                         prune: prune.clone(),
+                        ring,
+                        reads_join,
                         mask,
                         first: fi,
                         left_out: extras.left_out,
@@ -3513,14 +3531,33 @@ impl NodeEmitter<'_> {
                 Some(r) => {
                     let e = info.exponent;
                     let inv = 1.0 / e;
-                    let walk = info.walk(&n.to_string(), Some(&format!("max(pv{n}, params[{r}])")), |q| {
+                    let above = info.matters_below(&format!("pv{n}"), r);
+                    let keep = if info.reads_join {
+                        format!("        pk{n} = join_offer(pk{n}, d{n});\n")
+                    } else {
+                        String::new()
+                    };
+                    let accumulate = |q: &str| {
                         format!(
-                            "        let d{n} = pattern_sub_{n}({q});\n\
+                            "        let d{n} = pattern_sub_{n}({q});\n{keep}\
                              \x20       pv{n} = min(pv{n}, d{n});\n\
                              \x20       pi{n} = pi{n} + pow(max(params[{r}] - d{n}, 0.0), \
                              {e:?});\n"
                         )
-                    });
+                    };
+                    let walk = match info.ring_slots(tapers(graph)) {
+                        Some(ring) => {
+                            let counted = if cfg!(feature = "march-stats") {
+                                "        stat_sub_calls = stat_sub_calls + 1u;\n"
+                            } else {
+                                ""
+                            };
+                            info.ring_walk(&n.to_string(), ring, &above, |q, _| {
+                                format!("{counted}{}", accumulate(q))
+                            })
+                        }
+                        None => info.walk(&n.to_string(), Some(&above), accumulate),
+                    };
                     // Divided by W^(1/n) exactly as the field divides it; see
                     // `pattern_join_divisor` in the prelude for why the window's size.
                     let (walk, block) = if tapers(graph) {
@@ -3538,6 +3575,17 @@ impl NodeEmitter<'_> {
                                  let pr{n} = (max(ke{n}, pv{n}) - pow(pi{n}, {inv:?})) \
                                  / {};\n",
                                 info.taper_divisor(r, rho)
+                            ),
+                        )
+                    } else if info.reads_join {
+                        let bound = info.join_bound(r, &format!("jh{n}"), &format!("pk{n}"));
+                        (
+                            walk,
+                            format!(
+                                "    var pv{n} = 1e30;\n    var pi{n} = 0.0;\n    \
+                                 var pk{n} = join_none();\n{{walk}}    \
+                                 let jh{n} = max(params[{r}], pv{n}) - pow(pi{n}, {inv:?});\n    \
+                                 let pr{n} = {bound}.x;\n"
                             ),
                         )
                     } else {
@@ -4539,6 +4587,17 @@ fn normal_function(
                     params += PRUNE_SLOTS;
                 }
                 let prune: Result<usize, String> = Err(String::new());
+                // The ring walk's two are read here: a hit pixel's normal needs the same few
+                // copies its value did, and the subtree with a normal is the dearer one.
+                let ring = (pruned
+                    && rounding.is_some()
+                    && pattern_ring_floor(document, graph, input, &numbers).is_some())
+                .then(|| {
+                    let at = params;
+                    params += 2;
+                    at
+                });
+                let reads_join = reads_its_join(document, graph, *node_id, &numbers.layout);
                 // Counted as the value pass pushed it; this pass walks every copy regardless.
                 if masks_copies(rounding.is_some(), *parent) && !mask_taken {
                     mask_taken = true;
@@ -4586,6 +4645,8 @@ fn normal_function(
                                 rounding,
                                 exponent,
                                 prune: prune.clone(),
+                                ring,
+                                reads_join,
                                 mask,
                                 first,
                                 left_out: extras.left_out,
@@ -4629,6 +4690,8 @@ fn normal_function(
                                 rounding,
                                 exponent,
                                 prune: prune.clone(),
+                                ring,
+                                reads_join,
                                 mask,
                                 first,
                                 left_out: extras.left_out,
@@ -4670,6 +4733,8 @@ fn normal_function(
                                 rounding,
                                 exponent,
                                 prune: prune.clone(),
+                                ring,
+                                reads_join,
                                 mask,
                                 first,
                                 left_out: extras.left_out,
@@ -5556,6 +5621,77 @@ fn normal_function(
                              {walk}"
                         ));
                         (format!("pv{n}"), format!("pg{n}"))
+                    }
+                    // **The normal of a value that is the distance to the join.** Falling
+                    // together by `t`, the copies reach the join with weights `(c - a)^(n-1)`,
+                    // `c` the nearest reading plus `tau` (`join_bound`); and the gradient of
+                    // that distance is the weighted *mean* of theirs. At the surface `c` is the
+                    // radius, which is what the first walk weighed by, so a hit pays for one
+                    // walk. Off it, which only a block above reads, a second weighs by `c`.
+                    Some(r) if info.reads_join => {
+                        let e = info.exponent;
+                        let inv = 1.0 / e;
+                        let above = info.matters_below(&format!("pv{n}"), r);
+                        let walked = |tag: &str, each: &dyn Fn(&str, &str) -> String| {
+                            match info.ring_slots(false) {
+                                Some(ring) => info.ring_walk(tag, ring, &above, |q, index| {
+                                    let out = info
+                                        .point
+                                        .instance_normal_at(&format!("w{n}.xyz"), &format!("f32({index})"));
+                                    each(q, &out)
+                                }),
+                                None => info.walk(tag, None, |q| {
+                                    let out = info
+                                        .point
+                                        .instance_normal_at(&format!("w{n}.xyz"), &format!("f32(s{tag})"));
+                                    each(q, &out)
+                                }),
+                            }
+                        };
+                        let first = walked(&n.to_string(), &|q, out| {
+                            format!(
+                                "        let w{n} = pattern_subn_{n}({q});\n\
+                                 \x20       let g{n} = {out};\n\
+                                 \x20       if (w{n}.w < pv{n}) {{ pv{n} = w{n}.w; pg{n} = g{n}; }}\n\
+                                 \x20       pk{n} = join_offer(pk{n}, w{n}.w);\n\
+                                 \x20       let x{n} = max(params[{r}] - w{n}.w, 0.0);\n\
+                                 \x20       let y{n} = join_weight(x{n}, {e:?});\n\
+                                 \x20       pi{n} = pi{n} + y{n} * x{n};\n\
+                                 \x20       pw{n} = pw{n} + vec4<f32>(y{n} * g{n}, y{n});\n"
+                            )
+                        });
+                        let second = walked(&format!("{n}b"), &|q, out| {
+                            format!(
+                                "        let w{n} = pattern_subn_{n}({q});\n\
+                                 \x20       let g{n} = {out};\n\
+                                 \x20       let y{n} = join_weight(max(jc{n} - w{n}.w, 0.0), {e:?});\n\
+                                 \x20       pw{n} = pw{n} + vec4<f32>(y{n} * g{n}, y{n});\n"
+                            )
+                        });
+                        let bound = info.join_bound(r, &format!("jh{n}"), &format!("pk{n}"));
+                        let divisor = info.join_divisor(r);
+                        blocks_before.push(format!(
+                            "    var pv{n} = 1e30;\n    var pg{n} = vec3<f32>(0.0, 0.0, 1.0);\n\
+                             \x20   var pi{n} = 0.0;\n    var pw{n} = vec4<f32>(0.0);\n\
+                             \x20   var pk{n} = join_none();\n{first}\
+                             \x20   let jh{n} = max(params[{r}], pv{n}) - pow(pi{n}, {inv:?});\n\
+                             \x20   let jb{n} = {bound};\n\
+                             \x20   let pr{n} = jb{n}.x;\n\
+                             \x20   let jc{n} = pv{n} + jb{n}.y;\n\
+                             \x20   var pgr{n} = pg{n};\n\
+                             \x20   if (pk{n}.near.y < max(jc{n}, params[{r}])) {{\n\
+                             \x20       if (jh{n} > 0.0 && abs(jc{n} - params[{r}]) > 1e-3 * params[{r}]) {{\n\
+                             \x20           pw{n} = vec4<f32>(0.0);\n{second}\
+                             \x20       }}\n\
+                             \x20       pgr{n} = pw{n}.xyz / max(pw{n}.w, 1e-30);\n\
+                             \x20       seam_scale = join_seam_scale(length(pgr{n}) / max(length(pg{n}), 1e-9));\n\
+                             \x20   }}\n\
+                             \x20   if (jh{n} <= 0.0 && pi{n} > 0.0) {{\n\
+                             \x20       pgr{n} = pw{n}.xyz / (pow(pi{n}, {:?}) * {divisor});\n\
+                             \x20   }}\n",
+                            (e - 1.0) / e
+                        ));
+                        (format!("pr{n}"), format!("pgr{n}"))
                     }
                     // The n-ary form of `smooth_min_normal`: each instance's gradient weighted
                     // by how far *inside* the fillet it is, to the power n − 1, and the sum
@@ -7587,6 +7723,61 @@ fn pattern_prune_floor(
     Ok(([centre.x, centre.y, centre.z], radius, divisor.max(1.0)))
 }
 
+/// What says how far away a ring's copy is from its angle alone: how far the body reaches from the
+/// half-plane that starts at the ring's axis and passes through the body's own angle, and what
+/// its reading is divided by. `None` where the ring is not one to be walked by angle.
+///
+/// A copy turned `Δ` from the point stands about its own half-plane, which is `r sin Δ` from the
+/// point -- `r` itself past a quarter turn -- so the copy is no nearer than that less this reach.
+/// A blade that comes in to the axis has a sphere round it holding the whole ring, so
+/// [`pattern_prune_floor`]'s test never leaves one out; by angle, all are left out but the few
+/// either side of the point. What may be asked is what that one argued.
+///
+/// Of the box's corners, because the distance to a half-plane is convex and is greatest at one.
+fn pattern_ring_floor(
+    document: &fieldform_scene::Document,
+    graph: &Graph,
+    input: &Operand,
+    numbers: &PatternNumbers,
+) -> Option<(f64, f64)> {
+    let fieldform_field::PatternShape::Ring { at, axis, arc: false, .. } = &numbers.layout.shape
+    else {
+        return None;
+    };
+    let (_, _, divisor) = pattern_prune_floor(document, graph, input).ok()?;
+    let (lo, hi) = fieldform_field::graph_extent(document, graph, input.source()?).as_box()?;
+    // The body's own angle: the first copy's, less the steps from the body to it.
+    let (sin, cos) = (numbers.origin - numbers.bias * numbers.step).sin_cos();
+    let mut half = 0.0f64;
+    for corner in 0..8 {
+        let p = nalgebra::Point3::new(
+            if corner & 1 == 0 { lo.x } else { hi.x },
+            if corner & 2 == 0 { lo.y } else { hi.y },
+            if corner & 4 == 0 { lo.z } else { hi.z },
+        );
+        let local = axis.inverse_transform_vector(&(p - at));
+        let along = local.x * cos + local.y * sin;
+        let across = local.y * cos - local.x * sin;
+        half = half.max(if along >= 0.0 { across.abs() } else { along.hypot(across) });
+    }
+    // Padded as the prune's sphere is, and for the same reason.
+    let half = half * (1.0 + 1e-3) + 1e-3;
+    half.is_finite().then_some((half, divisor))
+}
+
+/// The field's own answer to whether a rounded pattern reads the distance to its join.
+fn reads_its_join(
+    document: &fieldform_scene::Document,
+    graph: &Graph,
+    id: NodeId,
+    layout: &fieldform_field::PatternLayout,
+) -> bool {
+    graph.node(id).is_some_and(|node| {
+        let radius = fillet_radius(document, node);
+        fieldform_field::pattern_reads_its_join(document, graph, id, layout, radius)
+    })
+}
+
 /// A pattern's window, as the ingredients of a loop rather than a list of unrolled steps.
 struct PatternLoop {
     /// The point the pattern is sampled at, which every step is measured from.
@@ -7632,6 +7823,12 @@ struct PatternLoop {
     point: PatternPoint,
     /// The first of the prune's five slots, or why this pattern's loop is left unpruned.
     prune: Result<usize, String>,
+    /// The first of the two slots a rounded ring is walked outward by, from the copy nearest the
+    /// point until the rest are too far round to matter: see [`pattern_ring_floor`].
+    ring: Option<usize>,
+    /// Whether the value outside is the distance to the join: the field's own
+    /// `pattern_reads_its_join`, asked of the same graph.
+    reads_join: bool,
     /// The slot holding how fast one copy's value can change, when this pattern's copies are
     /// masked cell by cell. See [`COPY_MASK`].
     mask: Option<usize>,
@@ -7998,6 +8195,79 @@ impl PatternLoop {
         )
     }
 
+    /// The call that gives a rounded fold's value where it is the distance to its join, and
+    /// beside it how far past the nearest copy a copy still has a part in the answer.
+    fn join_bound(&self, radius: usize, form: &str, kept: &str) -> String {
+        format!(
+            "join_bound({form}, params[{radius}], {kept}, params[{}] - params[{}], {:?})",
+            self.point.count(),
+            self.left_out,
+            self.exponent,
+        )
+    }
+
+    /// The reading at and above which a copy has no part in a rounded fold, `least` being the
+    /// running minimum: the radius or that minimum for the form, and a radius past the nearest
+    /// copy as well where the value is the distance to the join.
+    fn matters_below(&self, least: &str, radius: usize) -> String {
+        if self.reads_join {
+            format!("(max({least}, 0.0) + params[{radius}])")
+        } else {
+            format!("max({least}, params[{radius}])")
+        }
+    }
+
+    /// The ring walk's slots, where this loop is one to be walked by angle. Not where the radius
+    /// tapers, which rewrites the loop's text for the radius each point gets.
+    fn ring_slots(&self, tapering: bool) -> Option<usize> {
+        self.ring.filter(|_| self.whole && !tapering)
+    }
+
+    /// The loop that walks a ring outward from the copy nearest the point, and stops where every
+    /// copy further round reads `above` or more: see [`pattern_ring_floor`].
+    ///
+    /// The point is taken into the ring's frame once, and each copy turns it from there. Handed
+    /// to `accumulate` are the copy's point and its number.
+    fn ring_walk(
+        &self,
+        tag: &str,
+        ring: usize,
+        above: &str,
+        accumulate: impl Fn(&str, &str) -> String,
+    ) -> String {
+        let PatternPoint::Radial { at, euler, count, step, origin, bias, .. } = &self.point else {
+            unreachable!("only a ring has slots to be walked by angle");
+        };
+        let (parent, first) = (self.parent, self.first);
+        let skipped = match self.skip {
+            Some(slot) => format!("        if (pattern_skipped({slot}u, rk{tag})) {{ continue; }}\n"),
+            None => String::new(),
+        };
+        let each = accumulate(&format!("q{tag}"), &format!("rk{tag}"));
+        format!(
+            "    // pattern {tag}: radial, whole loop, walked outward by angle\n\
+             \x20   let rm{tag} = euler_rotation({euler});\n\
+             \x20   let rl{tag} = (p{parent} - {at}) * rm{tag};\n\
+             \x20   let rr{tag} = length(rl{tag}.xy);\n\
+             \x20   let ra{tag} = (atan2(rl{tag}.y, rl{tag}.x) - params[{origin}]) / params[{step}];\n\
+             \x20   let rn{tag} = round(ra{tag});\n\
+             \x20   let pc{tag} = i32(params[{count}]);\n\
+             \x20   for (var s{tag} = 0; s{tag} < pc{tag}; s{tag} = s{tag} + 1) {{\n\
+             \x20       let rh{tag} = (s{tag} + 1) / 2;\n\
+             \x20       let ru{tag} = {above};\n\
+             \x20       if (pattern_ring_floor(rr{tag}, (f32(rh{tag}) - 0.5) * params[{step}], \
+             {ring}u) >= ru{tag}) {{ break; }}\n\
+             \x20       let ro{tag} = select(rh{tag}, -rh{tag}, (s{tag} & 1) == 0);\n\
+             \x20       if (pattern_ring_floor(rr{tag}, abs(f32(ro{tag}) + rn{tag} - ra{tag}) \
+             * params[{step}], {ring}u) >= ru{tag}) {{ continue; }}\n\
+             \x20       let rk{tag} = (i32(rn{tag}) + ro{tag} + 2 * pc{tag}) % pc{tag};\n\
+             \x20       if (rk{tag} < i32(params[{first}])) {{ continue; }}\n{skipped}\
+             \x20       let q{tag} = rm{tag} * pattern_turned(rl{tag}, \
+             -params[{step}] * (f32(rk{tag}) + params[{bias}])) + {at};\n{each}\
+             \x20   }}\n"
+        )
+    }
+
     /// What the loop is, for the comment the generator leaves beside it.
     fn shape(&self) -> &'static str {
         match (&self.point, self.whole) {
@@ -8291,8 +8561,10 @@ fn body_reads_short(graph: &Graph, bodies: &[NodeId]) -> String {
         })
         .map(|(i, _)| format!("body == {i}u"))
         .collect();
-    let test = if short.is_empty() { "false".to_string() } else { short.join(" || ") };
-    format!("fn body_reads_short(body: u32) -> bool {{\n    return {test};\n}}\n")
+    let any = !short.is_empty();
+    let test = if any { short.join(" || ") } else { "false".to_string() };
+    // The floor's shadow is marched past every body at once, so it asks of the part.
+    format!("fn body_reads_short(body: u32) -> bool {{\n    return {test};\n}}\nfn part_reads_short() -> bool {{\n    return {any};\n}}\n")
 }
 
 /// The identifier-shaped tokens in a line, so `params[3]` yields `params` and never `p`.

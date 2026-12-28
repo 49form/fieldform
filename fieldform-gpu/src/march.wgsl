@@ -928,6 +928,10 @@ struct Marched {
     // The ray came to rest on a section's field plane with nothing before it: `t` is the plane
     // and `here` the field's reading there. Never a hit as well.
     planar: bool,
+    // The ray came to a field plane that has faded and went on behind it, and `through` is the
+    // field's reading on the plane. Whatever it then found is the rest of this.
+    passed: bool,
+    through: f32,
 }
 
 // Where a ray first comes to a section plane that shows the field (`Camera.eye.w`), between
@@ -994,12 +998,22 @@ fn march_ray(
     origin: vec3<f32>,
     dir: vec3<f32>,
     start: f32,
-    far: f32,
+    upto: f32,
     epsilon: f32,
     budget: u32,
-    plane_at: f32,
+    stop_plane: f32,
+    past: f32,
 ) -> Marched {
     var t = start;
+    // The plane still ahead and where the ray gives up, both of which change once: where a faded
+    // plane is passed and the ray goes on to `past`. Negative `past` is a plane that is the end.
+    var plane_at = stop_plane;
+    var far = upto;
+    var passed = false;
+    var through = 0.0;
+    let masked = tile_live;
+    let was_exact = exact_reads;
+    let was_whole = whole_reads;
     var hit = false;
     // See `RELAX_REST`. `reach` is the step that brought the ray here when it was a long one,
     // and nought when it was plain; `before` is the reading it was taken from.
@@ -1069,7 +1083,7 @@ fn march_ray(
     }
     // A turn of the loop is one reading: a step, or a look or a landing, of which there is at
     // most one look a step and one landing a ray.
-    for (var turn = 0u; turn < 2u * budget + 2u; turn = turn + 1u) {
+    for (var turn = 0u; turn < 2u * budget + 3u; turn = turn + 1u) {
         if !looking && !landed {
             if step >= budget {
                 // The budget is spent. Short of a surface that is a ray that found nothing; while
@@ -1153,6 +1167,24 @@ fn march_ray(
         let q = origin + dir * at;
         let raw = field_here(q, !landed);
         if landed {
+            // **A plane that has faded lets the ray go on**: its reading is kept, to be painted
+            // over whatever the ray comes to behind it, and what the landing put down is taken up.
+            if planar && past >= 0.0 && !passed {
+                through = raw;
+                passed = true;
+                planar = false;
+                landed = false;
+                plane_at = -1.0;
+                far = past;
+                tile_live = masked;
+                exact_reads = was_exact;
+                whole_reads = was_whole;
+                reach = 0.0;
+                came_by = 0.0;
+                refused_at = -1.0;
+                rest = 0u;
+                continue;
+            }
             // Read straight after the call that set it. A section's cut face still belongs to the
             // body it cut, which is what makes a highlighted body stay highlighted through a
             // section, so the reading is the field's and not the scene's.
@@ -1343,7 +1375,7 @@ fn march_ray(
     if t_normal < 0.0 {
         t_normal = t;
     }
-    return Marched(hit, !hit && !planar && t <= far, t, t_normal, here, owned, planar);
+    return Marched(hit, !hit && !planar && t <= far, t, t_normal, here, owned, planar, passed, through);
 }
 
 // What the primary ray found, for whichever entry point asked.
@@ -1395,6 +1427,11 @@ fn trace_primary(gid: vec3<u32>) -> Primary {
     }
     let pixel = vec2<u32>(column, row);
     let index = row * width + column;
+
+    // Nothing painted over this pixel until a ray comes to a field plane.
+    if planes_fade() {
+        extras[2u * camera.frame.x * camera.frame.y + index] = 0u;
+    }
 
     // **The cull is a statement about the primary ray and nothing else.** It is loaded here and
     // cleared before every return below, and the occlusion and the shadow -- marched by `occlude`,
@@ -1460,15 +1497,34 @@ fn trace_primary(gid: vec3<u32>) -> Primary {
     // side the section cuts away there is nothing to march through first, so the ray starts on it.
     let plane = field_plane_ahead(origin, dir, t, leave);
     var stop = far;
+    var past = -1.0;
+    var keep = 1.0;
     if plane.x >= 0.0 {
         stop = plane.x;
         if plane.y < 0.0 {
             t = plane.x;
         }
+        // **Only a ray that came from the side cut away goes on**: from the side kept, everything
+        // behind the plane is what the section removed, so there is nothing to go on to, and the
+        // lighting pass mixes the plane with the backdrop instead.
+        if planes_fade() && plane.y < 0.0 {
+            keep = slice_keep(origin + dir * plane.x);
+            if keep < 0.999 {
+                past = far;
+            }
+        }
     }
 
     // The loop itself, shared with a reflected ray: see `march_ray`.
-    let marched = march_ray(origin, dir, t, stop, epsilon, budget, plane.x);
+    let marched = march_ray(origin, dir, t, stop, epsilon, budget, plane.x, past);
+    // **What the lighting pass is to paint over this pixel**, past the occlusion's words: the
+    // field's reading on the plane and how much of the plane shows. Written for a ray that went
+    // on past one; every other pixel was left as nothing above.
+    if marched.passed {
+        let pixels = camera.frame.x * camera.frame.y;
+        extras[pixels + index] = bitcast<u32>(marched.through);
+        extras[2u * pixels + index] = bitcast<u32>(keep);
+    }
     hit = marched.hit;
     t = marched.t;
     let t_normal = marched.t_normal;
@@ -1666,7 +1722,7 @@ fn reflect_march(@builtin(global_invocation_id) gid: vec3<u32>) {
             far = min(far, max(-b + sqrt(disc), 0.0));
         }
     }
-    let marched = march_ray(origin, dir, 0.0, far, camera.lens.w, u32(camera.reflect.x), -1.0);
+    let marched = march_ray(origin, dir, 0.0, far, camera.lens.w, u32(camera.reflect.x), -1.0, -1.0);
     if !marched.hit {
         reflections[index] = vec4<f32>(0.0, 0.0, 0.0, select(-1.0, -2.0, marched.exhausted));
         return;
@@ -1845,6 +1901,12 @@ fn occlude(
     extras[index] = pack2x16float(read);
 }
 
+// The steps a floor point's ray may take toward one light. Four times the part's own shadow: a
+// floor ray runs the part's whole height beside it, and a field that reads a fifth of the
+// distance, as a written one may, used up forty-eight a third of the way up, and everything above
+// cast nothing. A ray that ends sooner costs what it did.
+const CATCHER_STEPS: u32 = 192u;
+
 // **The shadow catcher's reading, in an entry point of its own** (backlog item 164): at a pixel that
 // missed the part and meets the light-and-shadow block's plane, how much of the plane's point
 // lights reaches it, marched toward each in turn. The reading goes in that pixel's `extras` word,
@@ -1856,17 +1918,26 @@ fn occlude(
 // every document whether it had a light-and-shadow block or not. An entry point of its own is a
 // pipeline the driver compiles beside the others, and one nothing asks for is never compiled.
 //
-// A point light is marched as far as it is, `SHADOW_STEPS` at most, softened as a light the
+// A point light is marched as far as it is, `CATCHER_STEPS` at most, softened as a light the
 // catcher's falloff wide would soften it (softness its distance over the falloff, 2 to 128), and
 // faded with the distance to what casts it over ten falloffs; the readings are weighed by how much
 // of each light reaches the plane, so a light below it or past its reach casts nothing.
+//
+// **A part that holds a written field shadows the floor only where a ray comes to it.** The
+// penumbra is read from the clearance over the distance travelled, which needs a reading that is
+// the distance. A written field's is a bound, and can be far under it: a knot written about the
+// torus it winds on reads about a millimetre clear all over that torus, and the floor took the
+// whole of it for something in the way. So there a ray is shadowed only where the reading says it
+// has arrived, and the shadow's soft edge comes from the still's samples instead, each of which
+// aims a little differently across the width the penumbra would have had (`catcher_sample`).
 fn caught(p: vec3<f32>, n: vec3<f32>) -> f32 {
+    let hits_only = part_reads_short();
     let scale = max(camera.occlusion.w, 1.0);
     let base = camera.occlusion.y;
     let start = p + n * (base * 0.004);
     let lights = min(u32(camera.catcher_look.z), 5u);
     var light = 0u;
-    var aim = catcher_aim(p, 0u);
+    var aim = catcher_sample(p, 0u, hits_only);
     var weight = catcher_weight(p, n, 0u);
     var lit = 1.0;
     var nearest = 0.0;
@@ -1874,15 +1945,18 @@ fn caught(p: vec3<f32>, n: vec3<f32>) -> f32 {
     var t = base * 0.004;
     var lit_sum = 0.0;
     var weight_sum = 0.0;
-    for (var i = 0u; i < lights * SHADOW_STEPS; i = i + 1u) {
+    for (var i = 0u; i < lights * CATCHER_STEPS; i = i + 1u) {
         let d = scene(start + aim.xyz * t);
-        let ratio = clamp(aim.w / camera.catcher_look.y, 2.0, 128.0) * d * scale / t;
+        var ratio = catcher_softness(aim.w) * d * scale / t;
+        if hits_only {
+            ratio = select(1.0, 0.0, d * scale <= base * 0.0005);
+        }
         if ratio < lit {
             lit = ratio;
             nearest = t;
         }
         steps = steps + 1u;
-        if lit < 0.005 || t > aim.w || steps >= SHADOW_STEPS {
+        if lit < 0.005 || t > aim.w || steps >= CATCHER_STEPS {
             let fade = 1.0 / (1.0 + pow(nearest / (10.0 * camera.catcher_look.y), 2.0));
             lit_sum = lit_sum + weight * (1.0 - (1.0 - clamp(lit, 0.0, 1.0)) * fade);
             weight_sum = weight_sum + weight;
@@ -1890,7 +1964,7 @@ fn caught(p: vec3<f32>, n: vec3<f32>) -> f32 {
             if light >= lights {
                 break;
             }
-            aim = catcher_aim(p, light);
+            aim = catcher_sample(p, light, hits_only);
             weight = catcher_weight(p, n, light);
             lit = 1.0;
             nearest = 0.0;
@@ -1901,6 +1975,27 @@ fn caught(p: vec3<f32>, n: vec3<f32>) -> f32 {
         t = t + clamp(d, base * 0.002, base * 0.08);
     }
     return select(1.0, lit_sum / weight_sum, weight_sum > 0.0);
+}
+
+// How hard the catcher's shadow is from a light `far` away: the light the falloff wide.
+fn catcher_softness(far: f32) -> f32 {
+    return clamp(far / camera.catcher_look.y, 2.0, 128.0);
+}
+
+// The aim toward light `i`: at the light, or, where the soft edge is had from samples, at a place
+// across it that moves with the still's frame. The two steps are of a sequence that covers the
+// disc however few frames the still averages.
+fn catcher_sample(p: vec3<f32>, i: u32, spread: bool) -> vec4<f32> {
+    let aim = catcher_aim(p, i);
+    if !spread {
+        return aim;
+    }
+    let frame = max(camera.jitter.w, 0.0);
+    let out = sqrt(fract(0.5 + frame * 0.7548777)) / catcher_softness(aim.w);
+    let turn = 6.2831853 * fract(0.5 + frame * 0.5698403);
+    let side = normalize(cross(aim.xyz, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(aim.z) > 0.9)));
+    let up = cross(aim.xyz, side);
+    return vec4<f32>(normalize(aim.xyz + (side * cos(turn) + up * sin(turn)) * out), aim.w);
 }
 
 // Which way the catcher's light `i` is from `p`, and how far: xyz the unit direction, w the

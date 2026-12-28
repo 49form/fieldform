@@ -787,6 +787,17 @@ pub fn value_scale_with(
                     .source()
                     .map_or(1.0, |spine| super::sweep_lean(document, outline, spine, section))
         }
+        // A rounded pattern whose value outside is the distance to its join ([`super::join_bound`])
+        // reads short only inside itself, where the shading takes no sample. The steps are still
+        // bought at its divisor: a blend reads a little way into it.
+        Node::Pattern { fillet, .. }
+            if PatternLayout::of(document, graph, id).is_ok_and(|layout| {
+                let radius = document.resolve(&fillet.radius).unwrap_or(0.0).max(0.0);
+                super::pattern_reads_its_join(document, graph, id, &layout, radius)
+            }) =>
+        {
+            1.0
+        }
         _ => own_divisor(document, graph, id, node, morph_divisors),
     })
 }

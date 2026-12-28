@@ -44,7 +44,7 @@ mod pattern;
 mod resolve;
 mod sections;
 
-pub use blend::taper_ratio;
+pub use blend::{pattern_reads_its_join, taper_ratio};
 pub use compile::{red_cage_behind, CompileError, GraphField, Region};
 pub use extent::{graph_extent, operand_extent, part_extent};
 pub use lipschitz::{
@@ -77,7 +77,7 @@ pub use sections::{
     extrude_thin_inset, extrude_thin_rate, extrude_thinned, revolve_is_whole, revolve_wedge, sweep_lean_degrees, sweep_outline_section,
 };
 pub(crate) use resolve::resolve_point;
-use blend::{blend, blend_divisor, pattern_join_divisor, smooth_min_interval, tapered};
+use blend::{NearestCopies, JOIN_KEPT, join_bound, blend, blend_divisor, pattern_join_divisor, smooth_min_interval, tapered};
 use compile::{Amount, Op};
 use extent::place_at;
 use lipschitz::{

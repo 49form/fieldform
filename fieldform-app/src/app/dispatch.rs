@@ -296,10 +296,10 @@ impl App {
                 }
             }
             // One command for the viewport and the graph: whichever the panel shows is framed.
-            "view.frame_selection" if self.doc.graph_layout.shown => {
+            "view.frame_selection" if !self.layout.full_window && self.doc.graph_layout.shown => {
                 self.graph_view.request_frame(self.selected_body);
             }
-            "view.frame_all" if self.doc.graph_layout.shown => self.graph_view.request_frame(None),
+            "view.frame_all" if !self.layout.full_window && self.doc.graph_layout.shown => self.graph_view.request_frame(None),
             "view.frame_all" => match self.scene_bounds() {
                 Some((center, radius)) => self.camera.frame(center, radius),
                 None => self.warn("Nothing to frame"),
@@ -311,7 +311,7 @@ impl App {
                 self.say("Graph laid out again");
             }
             "view.frame_selection" => match self.framing_bounds() {
-                Some((center, radius)) => self.camera.frame(center, radius),
+                Some((center, radius)) => self.camera.aim(center, radius),
                 None => self.warn("Nothing to frame"),
             },
             "draw.plane" => self.set_drawing_plane(args),
@@ -354,6 +354,7 @@ impl App {
                 self.view.show_view_cube = !self.view.show_view_cube;
                 self.say(if self.view.show_view_cube { "ViewCube shown" } else { "ViewCube hidden" });
             }
+            "view.full_window" => self.toggle_full_window(),
             "view.tool_panel" => {
                 self.tools.floating_panel = !self.tools.floating_panel;
                 self.say(if self.tools.floating_panel {
@@ -362,6 +363,8 @@ impl App {
                     "A pending block opens in the list, its first number waiting to be typed"
                 });
             }
+            "view.ground_shadow" => self.toggle_ground_shadow(),
+            "view.theme" => self.theme_from_console(args),
             "view.idle_occlusion" => {
                 if !self.view.quality.occlusion() {
                     self.warn(

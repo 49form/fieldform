@@ -128,29 +128,6 @@ pub(crate) const VARIABLE_ON: egui::Color32 = egui::Color32::from_rgb(90, 190, 1
 /// The same green, dimmed: this value could be named and has not been.
 pub(crate) const VARIABLE_OFF: egui::Color32 = egui::Color32::from_rgb(96, 128, 104);
 
-/// One appearance channel: a number dragged within its range. Returns whether it changed.
-pub(crate) fn channel(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &mut f64,
-    range: std::ops::RangeInclusive<f64>,
-    hover: &str,
-) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.label(label);
-        let response = ui.add(
-            egui::DragValue::new(value)
-                .speed(0.005)
-                .range(range)
-                .max_decimals(3),
-        );
-        changed = response.changed();
-        response.on_hover_text(hover);
-    });
-    changed
-}
-
 /// A small red cross, for the buttons that take something out.
 ///
 /// **A red cross, and `U+00D7` rather than `U+2715`.** The multiplication X was not in the
@@ -180,4 +157,22 @@ pub(crate) fn remove_button(ui: &mut egui::Ui, tip: &str) -> bool {
 /// twenty-first will be written without it.
 pub(crate) fn mode_button(selected: bool, text: impl Into<egui::WidgetText>) -> egui::Button<'static> {
     egui::Button::selectable(selected, text.into()).frame_when_inactive(true)
+}
+
+/// One appearance channel, as a row of the Display table: its name, and a number dragged within
+/// its range at the right edge. Returns whether it changed.
+pub(crate) fn channel(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    hover: &str,
+) -> bool {
+    let mut changed = false;
+    crate::app::display_corner::pair(ui, label, |ui| {
+        let response = ui.add(egui::DragValue::new(value).speed(0.005).range(range).max_decimals(3));
+        changed = response.changed();
+        response.on_hover_text(hover);
+    });
+    changed
 }

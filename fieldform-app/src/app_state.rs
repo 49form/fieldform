@@ -149,6 +149,8 @@ pub(crate) struct ConsoleState {
     pub(crate) reports: u64,
     /// The viewport error already reported, so a standing one is not reported again next frame.
     pub(crate) traced_error_said: Option<String>,
+    /// How far the shader being compiled has come, while one is: rewritten, not logged.
+    pub(crate) compiling: Option<String>,
     /// Where the console is being mirrored, and how much of it is there.
     pub(crate) file: Option<std::path::PathBuf>,
     pub(crate) file_bytes: u64,
@@ -537,6 +539,40 @@ pub(crate) struct ImportState {
     pub(crate) pending: Option<PendingImport>,
 }
 
+/// What is on screen and where: the docked panels, or the viewport filling the window with
+/// things floating over it. Presentation only, never saved with a document.
+pub(crate) struct LayoutState {
+    pub(crate) full_window: bool,
+    /// The full-window layout's panel of blocks.
+    pub(crate) notebook_open: bool,
+    /// The full-window layout's panel of the graph.
+    pub(crate) graph_open: bool,
+    /// The shelf's panel; while a command is carried toward it, it shows whatever this says.
+    pub(crate) shelf_open: bool,
+    /// What of the viewport was last not under a docked panel.
+    pub(crate) clear: Option<egui::Rect>,
+    /// Where the blocks' panel and the graph's are, in [`crate::app::dock::Pane`]'s order.
+    pub(crate) places: [crate::app::dock::Place; 3],
+    /// A panel held by its title bar.
+    pub(crate) moving: Option<crate::app::dock::Moving>,
+    /// Where each panel's title bar was last drawn, for a test to take hold of.
+    #[cfg(test)]
+    pub(crate) header_at: [Option<egui::Rect>; 3],
+    /// Where each docked panel's inner edge was, for a test to drag.
+    #[cfg(test)]
+    pub(crate) edge_at: [Option<egui::Rect>; 3],
+    /// Where each panel's Dock button was, and the items of an open Dock menu.
+    #[cfg(test)]
+    pub(crate) dock_button: [Option<egui::Rect>; 3],
+    #[cfg(test)]
+    pub(crate) dock_items: Vec<(crate::app::dock::Dock, egui::Rect)>,
+    /// A number of the large readout being dragged or typed.
+    pub(crate) readout: Option<crate::app::readout::ReadoutEdit>,
+    /// Where the readout's first number was last drawn, for a test to press.
+    #[cfg(test)]
+    pub(crate) readout_at: Option<egui::Rect>,
+}
+
 /// How the part is looked at, which is no part of the document: the mode, the quality and what is drawn over the picture.
 pub(crate) struct ViewSettings {
     pub(crate) mode: ViewMode,
@@ -550,6 +586,15 @@ pub(crate) struct ViewSettings {
     /// is looked at and nothing about the part. On by default; the switch exists for the
     /// machine where a settled frame takes too long with it.
     pub(crate) idle_occlusion: bool,
+    /// Whether a floor under the part catches its shadow: on until turned off, and kept from one
+    /// session to the next.
+    pub(crate) ground_shadow: bool,
+    /// Whether the window is in the day theme rather than the night one. Kept from one session to
+    /// the next.
+    pub(crate) day: bool,
+    /// How bright the picture is drawn, one being what the room gives. Kept from one session to
+    /// the next.
+    pub(crate) brightness: f32,
     /// Whether a settled frame traces reflections (backlog item 54): a view setting like the
     /// one above, on by default, and off on Fast whatever it says. What a frame then traces is
     /// the material's to decide, so a matte part costs nothing either way.

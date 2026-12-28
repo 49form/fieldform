@@ -1002,7 +1002,8 @@ impl EnvironmentChoice {
         !matches!(self, EnvironmentChoice::Zebra | EnvironmentChoice::Normals | EnvironmentChoice::Headlight)
     }
 
-    pub(crate) fn environment(self) -> Box<dyn Environment> {
+    /// The room itself, for reading its radiance on the processor.
+    pub fn environment(self) -> Box<dyn Environment> {
         match self {
             EnvironmentChoice::Studio => Box::new(Studio::default()),
             EnvironmentChoice::Showroom => Box::new(Showroom),

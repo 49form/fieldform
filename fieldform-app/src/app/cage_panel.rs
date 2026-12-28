@@ -364,7 +364,7 @@ impl App {
     /// The cap's extent on screen, for placing the panel clear of it.
     fn cap_extent(&self) -> Option<egui::Rect> {
         let session = self.cage_session.as_ref()?;
-        let rect = self.viewport_rect?;
+        let rect = self.layout.clear?;
         let aspect = rect.width() / rect.height().max(1.0);
         let placement = self.control_placement();
         let mesh = self.cage();
@@ -391,7 +391,7 @@ impl App {
             let pointer = ctx.pointer_latest_pos().unwrap_or(egui::pos2(320.0, 120.0)) + egui::vec2(28.0, 28.0);
             let first = egui::Rect::from_min_size(pointer, egui::vec2(300.0, 70.0 + 26.0 * rows.len() as f32));
             let at = ctx.memory(|m| m.area_rect(window_id)).unwrap_or(first);
-            clear_of(at, avoid, ctx.content_rect())
+            clear_of(at, avoid, crate::app::dock::below_menu(ctx.content_rect()))
         });
         let fid = field_id(command.id);
         let mut confirm: Option<(&'static str, String)> = None;

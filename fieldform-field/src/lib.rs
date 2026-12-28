@@ -105,7 +105,7 @@ pub use graph_field::{
     sweep_cap_tube, sweep_frame, sweep_lands_on_its_section, sweep_law, sweep_lean,
     sweep_leaning_rate, sweep_offset, sweep_reach, sweep_reads_true,
     sweep_stretch, sweep_tube,
-    taper_ratio, wall_bakes_under,
+    pattern_reads_its_join, taper_ratio, wall_bakes_under,
     resolve_frame, resolve_pivot, resolve_place, resolve_place_for, rotation_from_z, on_curve, fraction_along,
     body_frame, ends_at, placement_above, turn_rotation, with_turns_flattened,
     may_divide, step_multiplier, step_multiplier_with, sweep_direction, sweep_lean_degrees,

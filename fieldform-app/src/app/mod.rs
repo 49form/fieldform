@@ -6,6 +6,8 @@ pub(crate) mod document_io;
 mod import;
 mod console;
 mod menu;
+pub(crate) mod appearance;
+pub(crate) mod display_corner;
 // What every surface that runs a command shares: the context it is offered in, and the one door.
 mod commanding;
 // The GUI's edits written as the console lines that make them.
@@ -66,3 +68,6 @@ mod grid_view;
 mod display_console;
 mod keys;
 mod viewport;
+pub(crate) mod dock;
+pub(crate) mod floating;
+pub(crate) mod readout;

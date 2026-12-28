@@ -254,3 +254,79 @@ fn a_field_plane_is_warm_inside_cool_outside_and_white_on_the_surface() {
     let (fifth, fourth) = (read(&rgba, &camera, BALL + 10.0), read(&rgba, &camera, BALL + 8.0));
     assert!(fifth[2] < fourth[2] - 25, "every fifth line is heavier: {fifth:?} against {fourth:?}");
 }
+
+/// **A faded plane shows what is behind it.** Asked for as a picture is, a ray from the side cut
+/// away goes on past the plane wherever it has begun to fade: onto the ball's own cut face where it
+/// meets the ball, and away past the scene where it does not. The middle of the disc is still the
+/// plane, and from the side kept nothing changes, there being nothing behind the plane to see.
+#[test]
+fn a_faded_field_plane_shows_the_body_behind_it() {
+    let renderer = match renderer() {
+        Ok(r) => r,
+        Err(RenderError::NoAdapter) => return skip("a_faded_field_plane_shows_the_body_behind_it"),
+        Err(e) => panic!("the renderer would not start on an adapter that exists: {e}"),
+    };
+    let edge = 2.0 * HALF / f64::from(SIZE);
+    // Where the fade begins: three tenths of the way out of the disc.
+    let whole = 0.3 * SCENE;
+    let mut above = camera(true, true);
+    above.field_fade = true;
+    let hits = renderer.render(&above, SIZE, SIZE, 512).expect("renders");
+    let (mut plane, mut cap, mut past) = (0usize, 0usize, 0usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let hit = &hits[(y * SIZE + x) as usize];
+            let rho = rho(&above, x, y);
+            if rho < whole - edge {
+                assert!(hit.field().is_some(), "pixel ({x}, {y}) at {rho:.2} mm is the plane: body {}", hit.body);
+                plane += 1;
+            } else if rho > whole + 3.0 && rho < BALL - edge {
+                assert!(hit.is_hit() && hit.body == 0 && hit.field().is_none(), "pixel ({x}, {y}) at {rho:.2} mm is the ball's cut face: body {}", hit.body);
+                assert!((hit.depth - 100.0).abs() < 1e-2, "which stands where the section is: depth {}", hit.depth);
+                cap += 1;
+            } else if rho > BALL + edge && rho < SCENE - edge && rho > whole + 3.0 {
+                assert!(!hit.is_hit(), "pixel ({x}, {y}) at {rho:.2} mm passes the ball and finds nothing: body {}", hit.body);
+                past += 1;
+            }
+        }
+    }
+    assert!(plane > 5_000 && cap > 5_000 && past > 30_000, "{plane} on the plane, {cap} on the cap, {past} past");
+
+    // In the picture the cut face is there under the paint: not the backdrop, and not the paint
+    // of a solid disc. The scene is drawn close about the ball, so that its rim is where the
+    // plane has all but gone.
+    let close = |fade: bool| {
+        let mut camera = Camera::looking_at(Point3::new(0.0, 0.0, 100.0), Point3::origin(), Vector3::y(), (Point3::origin(), 22.0), 45.0, 1.0);
+        camera.orthographic = true;
+        camera.half_height = HALF;
+        camera.start_at_scene = true;
+        camera.sections = Sections::of(&[(Vector3::z(), 0.0)]);
+        camera.field_planes = 1;
+        camera.field_step = STEP;
+        camera.field_fade = fade;
+        camera
+    };
+    let above = close(true);
+    let maps = fieldform_gpu::EnvironmentChoice::Studio.bake();
+    let mut shading = ShadingResources::new(renderer.device(), renderer.queue(), &maps).expect("the lighting pass");
+    let look = Look::studio(Material::default(), above.forward, above.right, above.up);
+    let mut drawn = |camera: &Camera| -> Vec<u8> {
+        renderer.present(&mut shading, camera, SIZE, SIZE, 512, &look, 0).expect("presents");
+        renderer.device().poll(wgpu::PollType::wait_indefinitely()).expect("the device answers");
+        renderer.read_display(&shading).expect("reads back").rgba
+    };
+    let faded = drawn(&above);
+    let solid = drawn(&close(false));
+    let row = SIZE / 2;
+    let at = |rgba: &[u8], mm: f64| -> [i32; 3] {
+        let x = (SIZE / 2..SIZE)
+            .min_by(|a, b| (rho(&above, *a, row) - mm).abs().total_cmp(&(rho(&above, *b, row) - mm).abs()))
+            .expect("a pixel");
+        let i = ((row * SIZE + x) * 4) as usize;
+        [i32::from(rgba[i]), i32::from(rgba[i + 1]), i32::from(rgba[i + 2])]
+    };
+    let apart = |a: [i32; 3], b: [i32; 3]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum::<i32>();
+    let (on_cap, past_it, disc) = (at(&faded, BALL - 2.0), at(&faded, BALL + 1.5), at(&solid, BALL - 2.0));
+    assert!(apart(on_cap, disc) > 30, "the plane has faded: {on_cap:?} against {disc:?}");
+    assert!(apart(on_cap, past_it) > 30, "and the face shows through it: {on_cap:?} against {past_it:?} beside");
+}

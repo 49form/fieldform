@@ -278,6 +278,9 @@ fn a_tiled_render_is_the_untiled_one_byte_for_byte() {
 #[test]
 fn a_transparent_image_composites_onto_black_and_white_without_a_halo() {
     let Some(mut app) = sphere_app() else { return };
+    // A transparent picture carries no floor shadow and an opaque one does, so the two are
+    // compared without it.
+    app.view.ground_shadow = false;
     let dir = scratch("alpha");
     let line = |name: &str, bg: &str| format!("snap file={} quality=still width=400 height=300 ss=2 bg={bg}", path_arg(&dir, name));
     for (name, bg) in [("alpha.png", "transparent"), ("black.png", "color:#000000"), ("white.png", "color:#ffffff")] {
@@ -328,6 +331,8 @@ fn a_transparent_image_composites_onto_black_and_white_without_a_halo() {
 #[test]
 fn a_flat_background_is_the_bytes_typed_and_an_odd_width_is_not_sheared() {
     let Some(mut app) = sphere_app() else { return };
+    // The sphere is found by what is not background, which a floor shadow would be as well.
+    app.view.ground_shadow = false;
     let dir = scratch("flat");
     let said = snap(&mut app, &format!("snap file={} quality=still width=1001 height=301 bg=color:#204060 format=png", path_arg(&dir, "flat.png")));
     assert!(wrote(&said), "{said:?}");
@@ -551,4 +556,30 @@ fn an_automatic_capture_is_said_in_the_console() {
     app.image_failed(None, true, "the drive is full".to_string());
     assert!(app.console.log.iter().any(|l| l.ok && l.text.contains("the drive is full")), "and so is a failed one");
     assert_eq!(app.console.warnings, warned, "as a line, not a warning");
+}
+
+/// **The floor stands under what is drawn, not under the box it is drawn in** (the owner,
+/// 2026-12-28). A written field's box is the region it was given: a table written into a region
+/// 1600 mm tall cast its shadow on a floor 800 mm under its feet. Here a ball of 10 mm in a
+/// region of 200.
+#[test]
+fn the_floor_is_under_the_part_and_not_under_its_box() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("expression text=\"sqrt(x*x + y*y + z*z) - 10\" size=200,200,200 'ball'");
+    app.run_command("display quality=balanced");
+    app.run_command("frameall");
+    for _ in 0..3 {
+        frame(&mut app, Vec::new());
+    }
+    assert!(app.view.ground_shadow, "on unless it is switched off");
+    let boxed = app.pick_bounds().0.z;
+    assert!(boxed < -90.0, "the box is the region's: {boxed}");
+    let dir = scratch("floor");
+    let said = snap(&mut app, &format!("snap file={} quality=still width=320 height=240", path_arg(&dir, "floor.png")));
+    assert!(wrote(&said), "{said:?}");
+    let floor = app.traced.floor_height().expect("the floor was read");
+    eprintln!("the floor under a 10 mm ball: {floor:.4}, its box's {boxed:.1}");
+    assert!((floor + 10.0).abs() < 0.25, "under the ball at -10 and not the box at {boxed}: {floor}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

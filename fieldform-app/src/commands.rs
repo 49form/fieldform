@@ -213,11 +213,20 @@ pub struct Ctx {
     pub agent_launched: bool,
     /// A pending block shows the floating tool panel, rather than only its rows in the list.
     pub floating_panel: bool,
+    /// The viewport fills the window and the panels float over it.
+    pub full_window: bool,
+    /// The blocks are on screen as the notebook's list.
+    pub notebook_shown: bool,
     pub idle_occlusion: bool,
+    pub ground_shadow: bool,
+    /// The window is in the day theme.
+    pub day: bool,
     pub idle_reflections: bool,
     pub grid_on: bool,
     /// The blocks panel shows the graph rather than the notebook.
     pub graph_shown: bool,
+    /// The shelf's panel is open.
+    pub shelf_shown: bool,
     /// A plane block is selected, or a placement holding one.
     pub plane_selected: bool,
     /// A curve is selected.
@@ -264,7 +273,7 @@ pub struct Command {
     /// Its keys out of the box, as text (`Ctrl+Shift+Z`); a person's bindings file overrides them.
     pub default_bindings: &'static [&'static str],
     pub kind: Kind,
-    /// Only in a build with this cargo feature on.
+    /// Only in a build with this cargo feature on, or this switch in the source (`built`).
     pub feature: Option<&'static str>,
 }
 
@@ -415,6 +424,8 @@ impl Command {
         match self.feature {
             None => true,
             Some("march-stats") => cfg!(feature = "march-stats"),
+            // Not a cargo feature: a switch in the source, off while the theme is not right.
+            Some("day-theme") => crate::app::appearance::DAY_OFFERED,
             Some(_) => false,
         }
     }
@@ -466,7 +477,7 @@ const VIEW: &[&str] = &["View"];
 const VIEW_MODE: &[&str] = &["View", "Display mode"];
 const VIEW_QUALITY: &[&str] = &["View", "Display quality"];
 const VIEW_CAGE: &[&str] = &["View", "Cage detail"];
-const VIEW_PANEL: &[&str] = &["View", "Blocks as"];
+const VIEW_THEME: &[&str] = &["View", "Theme"];
 const CREATE: &[&str] = &["Create"];
 const PRIMITIVES: &[&str] = &["Create", "Primitives"];
 const SWEEP: &[&str] = &["Create", "Sweep"];
@@ -494,7 +505,7 @@ const SUBMENUS: &[(&[&str], u8)] = &[
     (VIEW_MODE, 4),
     (VIEW_QUALITY, 5),
     (VIEW_CAGE, 5),
-    (VIEW_PANEL, 7),
+    (VIEW_THEME, 5),
     (PRIMITIVES, 0),
     (SWEEP, 0),
     (FEATURES, 0),
@@ -800,11 +811,24 @@ fn build() -> Vec<Command> {
                    every point inside it, and drag any picked point to move them all."),
         op("view.view_cube", "viewcube", "Show ViewCube").menu(VIEW, 2).checked(|c| c.view_cube)
             .hint("The orientation cube in the top-right of the viewport"),
+        op("view.full_window", "fullwindow", "Full-window layout").menu(VIEW, 2).checked(|c| c.full_window)
+            .hint("The viewport fills the window and the blocks, graph and command line float over it. \
+                   Off, they are docked beside it."),
         op("view.tool_panel", "toolpanel", "Floating tool panel").menu(VIEW, 2).checked(|c| c.floating_panel)
             .hint("A small window of the block's numbers beside the pointer while it is being made. \
                    Off, the block opens in the list with its first number ready to type."),
         // Greyed out while Display quality is Fast, which holds both off whatever this says.
         // The tick is kept underneath so the preference comes back with Balanced or Full.
+        cmd("view.theme.night", "view.theme", "theme", "Night theme").args(&[("mode", "night")])
+            .menu(VIEW_THEME, 0).checked(|c| !c.day).feature("day-theme")
+            .hint("Light words and controls over a dark viewport."),
+        cmd("view.theme.day", "view.theme", "theme", "Day theme").args(&[("mode", "day")])
+            .menu(VIEW_THEME, 0).checked(|c| c.day).feature("day-theme")
+            .hint("Dark words and controls over a near-white viewport."),
+        op("view.ground_shadow", "groundshadow", "Ground shadow").menu(VIEW, 2)
+            .when(occlusion_possible).checked(|c| c.ground_shadow)
+            .hint("A level floor under the part that catches its shadow once the view is still. It is \
+                   drawn with the shadows, so nothing shows while those are off."),
         op("view.idle_occlusion", "occlusion", "Shadows and occlusion when idle").menu(VIEW, 2)
             .when(occlusion_possible).checked(|c| c.idle_occlusion)
             .hint("Once the view has been still for a moment the frame is traced again with \
@@ -817,11 +841,12 @@ fn build() -> Vec<Command> {
                    reflects the rest of the model: one more ray traced through the field from every \
                    pixel, refined with the still. A matte part costs nothing. Turn it off if a \
                    settled chrome part takes too long on this machine."),
-        op("view.grid", "grid", "Grid on the drawing plane").menu(VIEW, 2).checked(|c| c.grid_on)
-            .hint("A grid on the plane you are drawing on, shown in an orthographic view, as fine \
-                   as the zoom allows in steps of 1, 2 and 5 mm. Hold Shift while dragging a \
-                   control point or placing a line to snap to it; Ctrl snaps to a curve's end \
-                   instead. Off, there is nothing to snap to. Also under the ViewCube."),
+        op("view.grid", "grid", "Grid").menu(VIEW, 2).checked(|c| c.grid_on)
+            .hint("A grid to see size and depth by. In a perspective view it is a floor under \
+                   the part, or lies on the plane you are drawing on, and fades into the \
+                   distance. In a square-on orthographic view it is on the drawing plane, \
+                   numbered in millimetres, and Shift snaps a dragged control point or a placed \
+                   line to it; Ctrl snaps to a curve's end instead. Also under the ViewCube."),
         // Clickable modes, not only the Tab cycle: one setting with three values, so grouped.
         cmd("view.mode.polygon", "view.display", "display", "Cage").args(&[("mode", "polygon")])
             .menu(VIEW_MODE, 0).checked(|c| c.view_mode == "polygon")
@@ -870,18 +895,21 @@ fn build() -> Vec<Command> {
         op("view.frame_all", "frameall", "Frame all").menu(VIEW, 6)
             .keys(&["A", "Home"])
             .hint("Fits the view to everything, in the viewport or in the graph."),
-        // The blocks panel's second view (the notebook graph view spec §2). One setting with two
-        // values, so grouped like the display modes. The console has no bare word, so it is
+        // The panels, each ticked while it is on screen. The console has no bare word, so it is
         // `view show=graph` rather than the spec's `view graph`.
-        op("view.panel", "view", "Blocks as")
-            .hint("`view show=graph` draws the blocks as a graph, `view show=notebook` as the list; \
-                   `map=on|off` the minimap."),
-        cmd("view.panel.notebook", "view.panel", "view", "Notebook").args(&[("show", "notebook")])
-            .menu(VIEW_PANEL, 0).checked(|c| !c.graph_shown)
+        op("view.panel", "view", "Panels")
+            .hint("`view show=graph` shows a panel, `hide=` puts it away and `toggle=` does either: \
+                   notebook, graph or shelf. `dock=left|right|top|bottom|float` puts it there in the \
+                   full-window layout, `map=on|off` the graph's minimap."),
+        cmd("view.panel.notebook", "view.panel", "view", "Blocks").args(&[("toggle", "notebook")])
+            .menu(VIEW, 7).checked(|c| c.notebook_shown)
             .hint("The blocks as a list, nested inside the blocks that read them."),
-        cmd("view.panel.graph", "view.panel", "view", "Graph").args(&[("show", "graph")])
-            .menu(VIEW_PANEL, 0).checked(|c| c.graph_shown)
+        cmd("view.panel.graph", "view.panel", "view", "Graph").args(&[("toggle", "graph")])
+            .menu(VIEW, 7).checked(|c| c.graph_shown)
             .hint("The same blocks as nodes and wires, laid out left to right."),
+        cmd("view.panel.shelf", "view.panel", "view", "Shelf").args(&[("toggle", "shelf")])
+            .menu(VIEW, 7).checked(|c| c.shelf_shown)
+            .hint("Your own strip of commands: drag one onto it from a menu or the palette."),
         op("view.find", "find", "Find in graph").menu(VIEW, 6).keys(&["Ctrl+F"])
             .when(graph_shown)
             .hint("`find 'ball'` lights the graph's nodes whose name contains the text and brings them \

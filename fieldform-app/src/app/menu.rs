@@ -18,33 +18,61 @@ impl App {
     /// used to hold sixty hand-built buttons beside a console table and a keymap that listed
     /// the same set again.
     pub(crate) fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        egui::MenuBar::new().ui(ui, |ui| self.menu_titles(ui));
+    }
+
+    /// The same bar no wider than its titles, for the full-window layout to centre: a
+    /// [`egui::MenuBar`] takes all the width there is.
+    pub(crate) fn bare_menu_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            egui::containers::menu::menu_style(ui.style_mut());
+            self.menu_titles(ui);
+        });
+    }
+
+    /// The top-level menus, in a row.
+    fn menu_titles(&mut self, ui: &mut egui::Ui) {
         // Every top-level menu goes through `bars`, so that once one is open the pointer
         // moving onto another opens that one — see `menu_hover`.
         let mut bars = menu_hover::BarMenus::default();
         let mut chosen: Option<&'static commands::Command> = None;
         let mut typed: Option<String> = None;
-        egui::MenuBar::new().ui(ui, |ui| {
-            for (title, items) in commands::menu_bar() {
-                bars.menu(ui, title, |ui| {
-                    // The library's rows, above the registry's own entries: the one menu whose
-                    // contents are read from folders rather than from the table.
-                    if title == "Extensions" {
-                        let rows = crate::extensions::rows::menu_rows(self.extensions.library.as_ref());
-                        if let Some(line) = extension_rows(ui, &rows) {
-                            typed = Some(line);
-                        }
-                        ui.separator();
-                    }
-                    // Asked only while a menu is open, since counting what a two-body tool can
-                    // take is not free and the bar is drawn every frame.
-                    let ctx = self.command_context();
-                    if let Some(c) = menu_items(ui, &items, &ctx) {
-                        chosen = Some(c);
-                    }
-                });
-            }
-        });
+        for (title, items) in commands::menu_bar() {
+            bars.menu(ui, title, |ui| {
+                self.menu_contents(ui, title, &items, &mut chosen, &mut typed);
+            });
+        }
         bars.follow_pointer(ui.ctx());
+        self.act_on_menu(chosen, typed);
+    }
+
+    /// One top-level menu's rows.
+    fn menu_contents(
+        &mut self,
+        ui: &mut egui::Ui,
+        title: &str,
+        items: &[commands::MenuItem],
+        chosen: &mut Option<&'static commands::Command>,
+        typed: &mut Option<String>,
+    ) {
+        // The library's rows, above the registry's own entries: the one menu whose contents are
+        // read from folders rather than from the table.
+        if title == "Extensions" {
+            let rows = crate::extensions::rows::menu_rows(self.extensions.library.as_ref());
+            if let Some(line) = extension_rows(ui, &rows) {
+                *typed = Some(line);
+            }
+            ui.separator();
+        }
+        // Asked only while a menu is open, since counting what a two-body tool can take is not
+        // free and the bar is drawn every frame.
+        let ctx = self.command_context();
+        if let Some(c) = menu_items(ui, items, &ctx) {
+            *chosen = Some(c);
+        }
+    }
+
+    fn act_on_menu(&mut self, chosen: Option<&'static commands::Command>, typed: Option<String>) {
         if let Some(c) = chosen {
             self.invoke_command(c);
         }
@@ -61,7 +89,17 @@ impl App {
         egui::Window::new("About fieldform")
             .open(&mut self.show_about)
             .resizable(false)
+            .collapsible(false)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .constrain_to(crate::app::dock::below_menu(ctx.content_rect()))
             .show(ctx, |ui| {
+                if let Some(mark) = about_mark(ui.ctx()) {
+                    ui.vertical_centered(|ui| {
+                        ui.add(egui::Image::new(&mark).fit_to_exact_size(egui::vec2(96.0, 96.0)));
+                    });
+                    ui.add_space(6.0);
+                }
                 ui.label(format!("fieldform {}", env!("CARGO_PKG_VERSION")));
                 ui.label("A field-based CAD kernel: geometry is a function, not a mesh.");
                 ui.separator();
@@ -183,8 +221,11 @@ fn menu_items(
                 let available = (c.context)(ctx);
                 let label = commands::label(c, ctx);
                 let right = egui::RichText::new(commands::menu_shortcut_text(c)).weak();
+                // A command that turns a thing on and off draws as a tick box, not as one choice
+                // among several.
+                let tick = c.args.iter().all(|(key, _)| *key == "toggle");
                 let response = match c.checked.map(|on| on(ctx)) {
-                    Some(on) if c.args.is_empty() => {
+                    Some(on) if tick => {
                         let mut ticked = on;
                         let checkbox = egui::Checkbox::new(
                             &mut ticked,
@@ -216,4 +257,22 @@ fn menu_items(
         }
     }
     chosen
+}
+
+/// The window icon as a picture the interface can draw, made once and kept with the context.
+/// `None` where the embedded file does not decode, which the About window then does without.
+fn about_mark(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = egui::Id::new("about_mark");
+    if let Some(kept) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        return Some(kept);
+    }
+    let icon = crate::window_icon();
+    if icon.width == 0 {
+        return None;
+    }
+    let size = [icon.width as usize, icon.height as usize];
+    let image = egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
+    let mark = ctx.load_texture("about_mark", image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|data| data.insert_temp(id, mark.clone()));
+    Some(mark)
 }

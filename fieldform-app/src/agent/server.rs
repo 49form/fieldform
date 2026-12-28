@@ -310,13 +310,15 @@ where
     // Registered before the handshake, so the indicator is up while a client is still introducing
     // itself and not only once it has asked for something.
     clients.fetch_add(1, Ordering::SeqCst);
-    struct Leave(Arc<AtomicUsize>);
+    (handler.wake)();
+    struct Leave(Arc<AtomicUsize>, Waker);
     impl Drop for Leave {
         fn drop(&mut self) {
             self.0.fetch_sub(1, Ordering::SeqCst);
+            (self.1)();
         }
     }
-    let _leave = Leave(clients);
+    let _leave = Leave(clients, handler.wake.clone());
     let gone = disconnect.notified();
     tokio::pin!(gone);
     // `enable` so a disconnect sent during the handshake is not missed.
@@ -447,8 +449,26 @@ impl crate::App {
         }
     }
 
+    /// Says in the console when a client connects and when the last one goes, which is where a
+    /// person sees that an agent can edit what they have open (the MCP server spec §9.1).
+    fn say_who_is_connected(&mut self) {
+        let host = self.agent_link.host.as_ref();
+        let connected = host.is_some_and(|h| h.clients() > 0);
+        if connected == self.agent_link.state.connected {
+            return;
+        }
+        let attached = host.is_some_and(|h| h.mode == HostMode::Attach);
+        self.agent_link.state.connected = connected;
+        self.say(match (connected, attached) {
+            (true, true) => "An agent is connected and can edit this document. Edit > Allow agent puts it out.",
+            (true, false) => "An agent is connected.",
+            (false, _) => "Agent disconnected.",
+        });
+    }
+
     /// Answers every job that has arrived, between frames. The document is only touched here.
     pub(crate) fn drive_agent(&mut self) {
+        self.say_who_is_connected();
         let Some(mode) = self.agent_link.host.as_ref().map(|h| h.mode) else { return };
         self.finish_snapshot();
         // A picture in flight holds everything else: the next call could aim the camera elsewhere.

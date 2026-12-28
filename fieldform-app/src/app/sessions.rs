@@ -29,6 +29,18 @@ fn laid_out_from_what_it_is_made_of(op: &str, key: &str) -> bool {
     matches!((op, key), ("create.revolve", "axis" | "origin"))
 }
 
+/// Whether `key` is one `op` sizes to what its block joins, and so is not remembered: a boolean's
+/// fillet.
+///
+/// **A new boolean is a plain one, whatever the last was** (the owner's ruling, 2026-12-27). A
+/// reach is a length on the bodies it was chosen for. Remembered, a G2 reach of 41.5 mm kept once
+/// went onto every boolean after it, parts of 25 mm among them: a union inflated, a subtraction
+/// with nothing left of it and an intersection a third its size, reported as the booleans being
+/// wrong. Which of the three operations it was is still remembered.
+fn sized_to_what_it_joins(op: &str, key: &str) -> bool {
+    matches!((op, key), ("create.boolean", "radius" | "g" | "second"))
+}
+
 /// What a pending session needs to be kept or taken back.
 pub(crate) struct Session {
     pub(crate) command: &'static commands::Command,
@@ -132,7 +144,10 @@ impl App {
                 .keys
                 .iter()
                 .filter(|(k, _)| {
-                    !MADE_FROM.contains(k) && *k != "wrap" && !laid_out_from_what_it_is_made_of(session.command.op, k)
+                    !MADE_FROM.contains(k)
+                        && *k != "wrap"
+                        && !laid_out_from_what_it_is_made_of(session.command.op, k)
+                        && !sized_to_what_it_joins(session.command.op, k)
                 })
                 .fold(Args::new(), |a, (k, v)| a.with(k, console::parse_value(v)));
             self.tools.last_values.insert(session.command.id, remembered);

@@ -626,13 +626,22 @@ impl OrbitCamera {
         self.scene_radius = radius.max(1e-6);
     }
 
-    /// Re-centers on `center`, keeping the current view direction and up vector but setting
-    /// the distance so a sphere of `radius` comfortably fills the frame. Bound to `/`.
+    /// Frames a sphere that is the whole scene: [`Self::aim`], and the scene is that sphere.
     pub(crate) fn frame(&mut self, center: Point3<f32>, radius: f32) {
+        self.set_scene(center, radius);
+        self.aim(center, radius);
+    }
+
+    /// Re-centers on `center`, keeping the current view direction and up vector but setting
+    /// the distance so a sphere of `radius` comfortably fills the frame.
+    ///
+    /// **The scene is left as it is**, which is what framing part of a part wants: the clip
+    /// planes and the march's range are fitted to the scene, and shrunk to a selection they
+    /// cut everything round it away.
+    pub(crate) fn aim(&mut self, center: Point3<f32>, radius: f32) {
         let view_dir = -self.forward(); // unit vector from target toward eye, preserved
         const PADDING: f32 = 1.3;
         let distance = (radius / (FOVY * 0.5).sin()).max(0.5) * PADDING;
-        self.set_scene(center, radius);
         self.target = center;
         self.eye = center + view_dir * distance;
         // Re-anchor the pivot too, so a later click that misses the model falls back to

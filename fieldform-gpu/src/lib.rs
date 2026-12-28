@@ -56,9 +56,9 @@ pub use render::{field_band_step, FIELD_PLANE,
     DrawnUnit, Sections, SkipGridReading, UnitOf,
     TileMaskReading, MAX_SECTIONS,
 };
-pub use shading::present_units;
+pub use shading::{mirrored, present_units};
 pub use shading::{
-    halton_jitter, DisplayImage, DisplayImageF32, BodyPaint, CurvatureColour, Draft, Highlights, Isophotes, Light, Look, Paint, PointLight, Rig, RigPlane, StudioLamp,
+    halton_jitter, DisplayImage, DisplayImageF32, BodyPaint, FloorGrid, CurvatureColour, Draft, Highlights, Isophotes, Light, Look, Paint, PointLight, Rig, RigPlane, StudioLamp,
     PresentFormat,
     ShadingResources, SubmissionCost, SubmissionTicket,
 };

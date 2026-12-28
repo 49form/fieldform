@@ -514,11 +514,13 @@ impl App {
             let mut applied = None;
             let mut tidy = false;
             // Opened beside the viewport, not over the panel it was opened from.
-            let at = self.viewport_rect.map_or(egui::pos2(380.0, 80.0), |r| r.left_top() + egui::vec2(16.0, 16.0));
+            let at = self.layout.clear.map_or(egui::pos2(380.0, 80.0), |r| r.left_top() + egui::vec2(16.0, 16.0));
             egui::Window::new(title)
                 .id(egui::Id::new(("formula window", id.raw())))
                 .open(&mut keep)
+                .collapsible(false)
                 .default_pos(at)
+                .constrain_to(crate::app::dock::below_menu(ctx.content_rect()))
                 .default_size([560.0, 360.0])
                 .resizable(true)
                 .show(ctx, |ui| {

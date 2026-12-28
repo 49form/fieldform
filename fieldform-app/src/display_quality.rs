@@ -476,14 +476,6 @@ impl ViewMode {
         }
     }
 
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            ViewMode::Polygon => "Mode: Cage (Tab to cycle)",
-            ViewMode::Field => "Mode: Field (Tab to cycle)",
-            ViewMode::Overlay => "Mode: Field + Cage (Tab to cycle)",
-        }
-    }
-
     /// Whether cage elements are selectable/editable and their highlights drawn.
     pub(crate) fn cage_is_editable(self) -> bool {
         matches!(self, ViewMode::Polygon | ViewMode::Overlay)

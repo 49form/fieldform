@@ -44,6 +44,11 @@
 //! and shows the field across it (`Camera::field_planes`): every pixel resting on the plane is
 //! then judged by what the shader read there against what the CPU field reads at the same
 //! point, which is the two fields compared over a whole slice rather than along a surface.
+//! A hit whose normal is not a number is counted and the first dozen are listed by pixel and
+//! point; `FIELDFORM_HITS_PIXELS=x,y;x,y` prints the normal at named pixels as the shader left it,
+//! and `FIELDFORM_LOAD_WGSL=<path>` compiles a source edited by hand in place of the generated one,
+//! so a value the normal pass computes can be marked and read back. That is how a cone's normal of
+//! nought on its own surface was found under a vase's NaN hits.
 
 use fieldform_gpu::{generate, Camera, Renderer};
 use fieldform_scene::{Node, ParamRef};
@@ -188,7 +193,49 @@ fn judge_hits(
             (f64::from(grey) * (1.0 - red) + (255.0 - f64::from(grey)) * blue) as u8,
         ]);
     }
-    turns.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    turns.sort_by(f64::total_cmp);
+    // A normal that is no direction at all sorts past every angle, and is counted and not judged.
+    let none = turns.iter().filter(|t| t.is_nan()).count();
+    turns.truncate(turns.len() - none);
+    // `FIELDFORM_HITS_PIXELS=x,y;x,y` prints the normal the shader left at those pixels, as it
+    // left it, which is what a marked source loaded by `FIELDFORM_LOAD_WGSL` reports through.
+    if let Ok(list) = std::env::var("FIELDFORM_HITS_PIXELS") {
+        for pair in list.split(';') {
+            let xy: Vec<u32> = pair.split(',').map(|v| v.trim().parse().expect("a pixel")).collect();
+            let hit = &hits[(xy[1] * w + xy[0]) as usize];
+            println!("  pixel ({}, {}): normal ({:?}, {:?}, {:?})", xy[0], xy[1], hit.normal.x, hit.normal.y, hit.normal.z);
+        }
+    }
+    if none > 0 {
+        println!("{none} hits have no normal: what the shader left there is not a number");
+        // Where they are, so the pass that left them can be found: the pixel, the point, what
+        // the field reads there and its gradient by differences, which is a direction wherever
+        // the surface has one.
+        for (i, hit) in hits.iter().enumerate().filter(|(_, h)| h.is_hit() && !h.normal.iter().all(|c| c.is_finite())).take(12) {
+            let at = camera.eye + ray_of(i) * hit.depth;
+            let step = 0.01;
+            let g = Vector3::new(
+                cpu.distance(at + Vector3::x() * step) - cpu.distance(at - Vector3::x() * step),
+                cpu.distance(at + Vector3::y() * step) - cpu.distance(at - Vector3::y() * step),
+                cpu.distance(at + Vector3::z() * step) - cpu.distance(at - Vector3::z() * step),
+            )
+            .try_normalize(1e-12)
+            .unwrap_or_else(Vector3::zeros);
+            println!(
+                "  pixel ({}, {}): at ({:.3}, {:.3}, {:.3}), field {:.4} mm, gradient ({:.3}, {:.3}, {:.3}), body {}",
+                i as u32 % w,
+                i as u32 / w,
+                at.x,
+                at.y,
+                at.z,
+                cpu.distance(at),
+                g.x,
+                g.y,
+                g.z,
+                hit.body,
+            );
+        }
+    }
     let at = |f: f64| turns.get(((turns.len() as f64 - 1.0) * f) as usize).copied().unwrap_or(0.0);
     let over = |deg: f64| turns.iter().filter(|t| **t > deg).count();
     readings.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -820,6 +867,12 @@ fn main() {
                 "" => {}
                 other => panic!("no variant named {other}"),
             }
+        }
+        // `FIELDFORM_LOAD_WGSL=<path>` compiles a hand-edited source in place of the generated
+        // one, which is how a pass is asked which of its values went wrong: dump, mark, load.
+        if let Some(path) = std::env::var_os("FIELDFORM_LOAD_WGSL") {
+            program.source = std::fs::read_to_string(&path).expect("the load path is readable");
+            println!("  loaded {}", path.to_string_lossy());
         }
         if let Some(path) = std::env::var_os("FIELDFORM_DUMP_WGSL") {
             std::fs::write(&path, &program.source).expect("the dump path is writable");

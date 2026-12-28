@@ -203,7 +203,22 @@ impl App {
         (model, selected)
     }
 
-    pub(crate) fn graph_panel(&mut self, ui: &mut egui::Ui) {
+    /// Whether the graph is on screen, in whichever layout.
+    pub(crate) fn graph_visible(&self) -> bool {
+        if self.layout.full_window { self.layout.graph_open } else { self.doc.graph_layout.shown }
+    }
+
+    /// Puts the list of blocks on screen, in whichever layout.
+    pub(crate) fn show_notebook(&mut self) {
+        if self.layout.full_window {
+            self.layout.notebook_open = true;
+        } else {
+            self.doc.graph_layout.shown = false;
+        }
+    }
+
+    /// The graph, `height` points tall above its toolbar.
+    pub(crate) fn graph_panel(&mut self, ui: &mut egui::Ui, height: f32) {
         let (model, selected) = self.graph_model();
         // **Followed here as the notebook follows it, and remembered apart from it**, so that going
         // to the other view finds the selection there too. Every block is a node of its own, so
@@ -214,7 +229,6 @@ impl App {
                 self.graph_view.request_bring(id);
             }
         }
-        let height = (ui.clip_rect().height() - 36.0).max(160.0);
         let outcome = self.graph_view.show(ui, &model, selected, height, &mut self.doc.graph_layout);
         for (op, args) in outcome.commands {
             self.dispatch(op, &args);
@@ -236,7 +250,7 @@ impl App {
         }
         if let Some(block) = outcome.open_record {
             self.select_block(block);
-            self.doc.graph_layout.shown = false;
+            self.show_notebook();
         }
         if let Some(c) = outcome.clicked_curve {
             self.select_curve(c);
@@ -247,7 +261,7 @@ impl App {
         // V1's double-click is "show in notebook": the user is never stuck in a view-only graph.
         if let Some(id) = outcome.open_in_notebook {
             self.select_body(Some(id));
-            self.doc.graph_layout.shown = false;
+            self.show_notebook();
         }
     }
 }
@@ -256,7 +270,7 @@ impl App {
     /// `find 'ball'` (Ctrl+F with no name): lights the nodes whose name contains the text and brings
     /// them into view. Without text it only puts the keyboard in the field. Presentation only (G3).
     pub(crate) fn find_from_console(&mut self, args: &fieldform_ops::Args) {
-        if !self.doc.graph_layout.shown {
+        if !self.graph_visible() {
             self.warn("Find searches the graph — `view show=graph` first");
             return;
         }
@@ -278,20 +292,68 @@ impl App {
         }
     }
 
-    /// `view show=graph|notebook map=on|off`: the blocks panel's two views and its minimap. Presentation only, so it is not an undo step (G3).
+    /// `view show=|hide=|toggle=notebook|graph|shelf dock=left|right|top|bottom|float map=on|off`:
+    /// which panels are on screen, where the full-window layout puts them, and the minimap.
+    /// Presentation only, so it is not an undo step (G3).
     pub(crate) fn panel_from_console(&mut self, args: &fieldform_ops::Args) {
-        if let Some(show) = args.get("show").and_then(|v| v.as_str().map(str::to_ascii_lowercase)) {
+        let word = |key: &str| args.get(key).and_then(|v| v.as_str().map(str::to_ascii_lowercase));
+        if let Some(toggle) = word("toggle") {
+            self.toggle_panel(&toggle);
+            return;
+        }
+        // `dock=` moves the view `show=` names, showing it if it was put away.
+        let dock = args.get("dock").and_then(|v| v.as_str().map(str::to_ascii_lowercase));
+        let dock = match dock {
+            None => None,
+            Some(_) if !self.layout.full_window => {
+                self.warn("The classic layout has no panels to move — `fullwindow` first");
+                return;
+            }
+            Some(word) => {
+                let Some(dock) = crate::app::dock::Dock::from_word(&word) else {
+                    self.warn(format!("No place called {word} — left, right, top, bottom or float"));
+                    return;
+                };
+                let shown = args.get("show").and_then(|v| v.as_str().map(str::to_ascii_lowercase));
+                let Some(pane) = shown.as_deref().and_then(crate::app::dock::Pane::from_word) else {
+                    self.warn("`dock=` moves the view `show=` names: `view show=graph dock=left`");
+                    return;
+                };
+                Some((pane, dock))
+            }
+        };
+        if let Some(show) = word("show") {
             match show.as_str() {
                 "graph" => {
                     // Framed on arrival: the panel's size is only known once it is drawn.
-                    if !self.doc.graph_layout.shown {
+                    if !self.graph_visible() {
                         self.graph_view.request_frame(None);
                     }
-                    self.doc.graph_layout.shown = true;
+                    if self.layout.full_window {
+                        self.layout.graph_open = true;
+                    } else {
+                        self.doc.graph_layout.shown = true;
+                    }
                 }
-                "notebook" | "list" => self.doc.graph_layout.shown = false,
+                "notebook" | "list" => self.show_notebook(),
+                "shelf" => self.layout.shelf_open = true,
                 other => {
-                    self.warn(format!("No view called {other} — graph or notebook"));
+                    self.warn(format!("No view called {other} — graph, notebook or shelf"));
+                    return;
+                }
+            }
+        }
+        if let Some(hide) = word("hide") {
+            if !self.layout.full_window && hide != "shelf" {
+                self.warn("The docked panel always shows one of the two — `fullwindow` first");
+                return;
+            }
+            match hide.as_str() {
+                "graph" => self.layout.graph_open = false,
+                "notebook" | "list" => self.layout.notebook_open = false,
+                "shelf" => self.layout.shelf_open = false,
+                other => {
+                    self.warn(format!("No view called {other} — graph, notebook or shelf"));
                     return;
                 }
             }
@@ -299,10 +361,56 @@ impl App {
         if let Some(map) = args.get("map").and_then(|v| v.as_str().map(str::to_ascii_lowercase)) {
             self.graph_view.set_minimap(!matches!(map.as_str(), "off" | "no" | "false" | "0"));
         }
-        self.say(if self.doc.graph_layout.shown {
-            "Blocks shown as a graph".to_string()
-        } else {
-            "Blocks shown as a list".to_string()
-        });
+        // Which are shown is remembered with where they are.
+        let shelf = [word("show"), word("hide")].into_iter().flatten().find(|w| w == "shelf").is_some();
+        if (self.layout.full_window || shelf) && dock.is_none() && (word("show").is_some() || word("hide").is_some()) {
+            self.keep_places();
+        }
+        if let Some((pane, dock)) = dock {
+            self.set_dock(pane, dock);
+            let title = pane.title();
+            self.say(match dock {
+                crate::app::dock::Dock::Float => format!("{title} floating"),
+                side => format!("{title} docked {}", side.word()),
+            });
+            return;
+        }
+        if shelf {
+            self.say(if self.layout.shelf_open { "Shelf shown" } else { "Shelf put away" });
+            return;
+        }
+        let said = match (self.layout.full_window, self.layout.notebook_open, self.layout.graph_open) {
+            (true, true, true) => "Blocks shown as a list and as a graph",
+            (true, false, false) => "Blocks put away",
+            (true, true, false) => "Blocks shown as a list",
+            (true, false, true) => "Blocks shown as a graph",
+            (false, ..) if self.doc.graph_layout.shown => "Blocks shown as a graph",
+            (false, ..) => "Blocks shown as a list",
+        };
+        self.say(said);
+    }
+
+    /// The menu's tick: puts away what is shown and shows what is put away.
+    fn toggle_panel(&mut self, word: &str) {
+        let full = self.layout.full_window;
+        let (shown, word) = match word {
+            "notebook" | "list" => {
+                (if full { self.layout.notebook_open } else { !self.doc.graph_layout.shown }, "notebook")
+            }
+            "graph" => (self.graph_visible(), "graph"),
+            "shelf" => (self.layout.shelf_open, "shelf"),
+            other => {
+                self.warn(format!("No view called {other} — graph, notebook or shelf"));
+                return;
+            }
+        };
+        // The classic layout's side panel holds one of the two, so putting one away shows the other.
+        let (key, word) = match (shown, full, word) {
+            (false, ..) => ("show", word),
+            (true, false, "notebook") => ("show", "graph"),
+            (true, false, "graph") => ("show", "notebook"),
+            (true, ..) => ("hide", word),
+        };
+        self.panel_from_console(&fieldform_ops::Args::new().with(key, fieldform_ops::Value::Str(word.into())));
     }
 }

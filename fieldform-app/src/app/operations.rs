@@ -31,7 +31,7 @@ impl App {
         self.mark_changed();
         self.rebuild_render_resources();
         let (centre, radius) = cage_bounds(self.cage());
-        self.camera.frame(centre, radius);
+        self.camera.aim(centre, radius);
         self.say("Added a cage");
     }
 
@@ -985,19 +985,20 @@ impl App {
     /// right and is exactly what makes the stale picture confusing: everything responds, and the
     /// shape is the one from before the change.
     ///
-    /// It was already said in the console. The owner asked for it where it cannot be missed:
-    /// "we should probably have a very visible note that the shader is compiling".
+    /// Said on the console's line under the log, rewritten as it goes, and nowhere over the
+    /// picture: the owner's ruling, 2026-12-27, that status belongs in the console.
     ///
     /// **After a beat, not immediately.** A shader the driver has seen before comes back from its
-    /// own disk cache in about ten milliseconds, and a banner that flashed on every rebuild would
-    /// be noise in front of the model. A quarter of a second is under the threshold where a wait
+    /// own disk cache in about ten milliseconds, and a line that flashed on every rebuild would
+    /// be noise. A quarter of a second is under the threshold where a wait
     /// starts to feel like a fault, so anything that appears is a wait worth knowing about.
     ///
-    /// On the foreground layer, so it is over the traced image whatever order the viewport paints
-    /// in, and it carries the seconds so a long compile reads as slow rather than as hung.
-    pub(crate) fn compiling_notice(&self, ui: &egui::Ui, rect: egui::Rect) {
+    /// It carries the seconds so a long compile reads as slow rather than as hung. The boxes are
+    /// the one part of it on the picture, on the foreground layer, over the traced image.
+    pub(crate) fn report_compiling(&mut self, ui: &egui::Ui, rect: egui::Rect) {
         const SHOW_AFTER: std::time::Duration = std::time::Duration::from_millis(250);
         let Some(waited) = self.traced.is_compiling().filter(|w| *w >= SHOW_AFTER) else {
+            self.console.compiling = None;
             return;
         };
         let painter = ui.ctx().layer_painter(egui::LayerId::new(
@@ -1051,20 +1052,7 @@ impl App {
                 }
             }
         }
-        let galley =
-            painter.layout_no_wrap(text, egui::FontId::proportional(13.0), egui::Color32::WHITE);
-        let pad = egui::vec2(10.0, 6.0);
-        let at = egui::pos2(rect.center().x - galley.size().x * 0.5, rect.top() + 12.0);
-        let box_rect = egui::Rect::from_min_size(at - pad, galley.size() + pad * 2.0);
-        // Amber rather than red: nothing is wrong, something is pending.
-        painter.rect_filled(box_rect, 6.0, egui::Color32::from_rgba_unmultiplied(40, 32, 8, 225));
-        painter.rect_stroke(
-            box_rect,
-            6.0,
-            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(200, 160, 60)),
-            egui::StrokeKind::Inside,
-        );
-        painter.galley(at, galley, egui::Color32::WHITE);
+        self.console.compiling = Some(text);
     }
 
     /// The line under an operand list that says why a block might be missing from it.

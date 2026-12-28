@@ -27,6 +27,8 @@ pub(crate) const MAX_LINES: usize = 500;
 /// The state an agent call needs between calls.
 #[derive(Default)]
 pub(crate) struct AgentState {
+    /// Whether the console has been told that a client is connected.
+    pub(crate) connected: bool,
     /// Set while a call runs: every file a line names goes through [`paths::resolve`].
     pub(crate) guard: Option<Guard>,
     /// The history depth right after the last entry an agent call kept. `undo` takes back only

@@ -366,8 +366,13 @@ impl App {
         let mut draft: Option<String> = ui.data(|d| d.get_temp::<String>(draft_id));
         let response = ui
             .horizontal(|ui| {
-                let chevron = if section.collapsed { "\u{25b8}" } else { "\u{25be}" };
-                if ui.small_button(chevron).on_hover_text(if section.collapsed { "Show its blocks" } else { "Hide its blocks" }).clicked() {
+                // Painted, as a block's fold is: the interface's font has no small triangle and
+                // drew an empty square.
+                let size = egui::vec2(ui.spacing().indent, ui.spacing().icon_width);
+                let (_, fold) = ui.allocate_exact_size(size, egui::Sense::click());
+                let openness = if section.collapsed { 0.0 } else { 1.0 };
+                egui::collapsing_header::paint_default_icon(ui, openness, &fold);
+                if fold.on_hover_text(if section.collapsed { "Show its blocks" } else { "Hide its blocks" }).clicked() {
                     let action = if section.collapsed { "expand" } else { "collapse" };
                     self.run_command(&format!("notebook {action}=\"{}\"", section.name));
                 }
@@ -423,7 +428,7 @@ impl App {
             self.put_block_in_section(&Block::Node(dragged.id), section.id);
         }
         if egui::DragAndDrop::has_payload_of_type::<crate::blocks::list::DraggedBlock>(ui.ctx()) && response.contains_pointer() {
-            ui.painter().rect_stroke(response.rect, 2.0, ui.visuals().selection.stroke, egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(response.rect, 0.0, ui.visuals().selection.stroke, egui::StrokeKind::Inside);
         }
     }
 

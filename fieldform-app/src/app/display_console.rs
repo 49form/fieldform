@@ -42,6 +42,13 @@ impl App {
 
     /// `display quality=<fast|balanced|full|enchilada>`, or `display` alone to hear which.
     pub(crate) fn display_from_console(&mut self, args: &Args) {
+        // `display brightness=150`, in per cent: the slider in the Display section.
+        if let Some(wanted) = args.get("brightness").map(|v| v.text()) {
+            self.brightness_from_console(&wanted);
+            if ["mode", "quality", "cage"].iter().all(|key| args.get(key).is_none()) {
+                return;
+            }
+        }
         // `display mode=field`: the View menu's Display mode, which a click could set and a line
         // could only cycle. Beside `quality` because the menu puts the two side by side.
         if let Some(wanted) = args.get("mode").and_then(|v| v.as_str().map(str::to_string)) {

@@ -1037,7 +1037,7 @@ impl App {
                 .path
                 .last()
                 .and_then(|&p| project(&position(mesh, p)))
-                .unwrap_or(rect.left_top() + egui::vec2(12.0, 24.0));
+                .unwrap_or(self.layout.clear.unwrap_or(rect).left_top() + egui::vec2(12.0, 24.0));
             painter.text(at + egui::vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM, why, egui::FontId::proportional(12.0), ERROR_COLOR);
         }
     }

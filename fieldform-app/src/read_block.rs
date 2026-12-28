@@ -799,7 +799,7 @@ pub(crate) fn draw_curvature_legends(painter: &egui::Painter, rect: egui::Rect, 
         let left = rect.left() + 14.0;
         let bottom = rect.bottom() - 18.0 - gap * i as f32;
         let bar = egui::Rect::from_min_size(egui::pos2(left, bottom - height), egui::vec2(width, height));
-        painter.rect_filled(bar.expand(3.0), 3.0, egui::Color32::from_black_alpha(140));
+        painter.rect_filled(bar.expand(3.0), 0.0, egui::Color32::from_black_alpha(140));
         let steps = 60;
         for s in 0..steps {
             let t = (s as f64 + 0.5) / steps as f64 * 2.0 - 1.0;

@@ -125,6 +125,180 @@
         assert_eq!(step_multiplier(&doc, &pair(5.0)), 1.0);
     }
 
+    /// Rounded patterns whose every copy is read, and a radius that reaches several of them: a
+    /// ring of blades that meet at its axis, one of bars that reach into their neighbours, and a
+    /// row, at both shapes a pattern may be joined with.
+    fn joined_patterns() -> Vec<(String, fieldform_scene::Graph, NodeId)> {
+        use fieldform_scene::{Continuity, PatternKind, Place};
+        let lit = ParamRef::Literal;
+        let mut out = Vec::new();
+        for continuity in [Continuity::G1, Continuity::G2] {
+            for (what, centre, size, count, step) in [
+                ("blades", [-45.0, 0.0, 0.0], [90.0, 1.2, 60.0], 41.0, None),
+                ("bars", [40.0, 0.0, 0.0], [10.0, 60.0, 10.0], 8.0, None),
+                ("a row", [0.0, 0.0, 0.0], [40.0, 12.0, 12.0], 5.0, Some([14.0, 0.0, 0.0])),
+            ] {
+                let mut graph = fieldform_scene::Graph::empty();
+                let body = graph.add(Node::Cuboid {
+                    edge: Default::default(),
+                    centre: Place::At(centre.map(lit)),
+                    size: size.map(lit),
+                    turn: fieldform_scene::no_turn(),
+                });
+                let pattern = graph.add(Node::Pattern {
+                    options: Default::default(),
+                    input: body.into(),
+                    count: lit(count),
+                    kind: match step {
+                        Some(step) => PatternKind::Linear { step: step.map(lit) },
+                        None => PatternKind::Radial { frame: Default::default() },
+                    },
+                    join: true,
+                    fillet: Fillet { radius: lit(5.0), continuity, second: None },
+                });
+                out.push((format!("{what}, {continuity:?}"), graph, pattern));
+            }
+        }
+        out
+    }
+
+    /// Points spread over a box a little larger than any of [`joined_patterns`], by a sequence
+    /// that repeats nothing.
+    fn spread(count: usize) -> impl Iterator<Item = Point3<f64>> {
+        (1..=count).map(|i| {
+            let along = |root: f64| (i as f64 * root).fract() * 2.0 - 1.0;
+            Point3::new(
+                110.0 * along(0.754_877_666_2),
+                110.0 * along(0.569_840_290_9),
+                45.0 * along(0.438_579_021_3),
+            )
+        })
+    }
+
+    /// **The longer reading leaves the surface where it was.** Outside, a rounded pattern reads the
+    /// distance to its join, which is never less than its form over the divisor; inside, that
+    /// form to the bit; and the two change sign at the same place.
+    #[test]
+    fn a_pattern_that_reads_its_join_has_the_surface_its_form_has() {
+        let doc = Document::new();
+        for (what, graph, _) in joined_patterns() {
+            let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("compiles").with_joins_read();
+            let form = GraphField::compile_graph(&doc, &graph, 1e-3).expect("compiles");
+            let (mut longer, mut inside) = (0.0f64, 0);
+            for p in spread(20_000) {
+                let (v, f) = (field.distance(p), form.distance(p));
+                if f <= 0.0 {
+                    inside += 1;
+                    assert_eq!(v, f, "{what} at {p}: inside, the form");
+                } else {
+                    assert!(v >= f, "{what} at {p}: {v} is less than the form's {f}");
+                    longer = longer.max(v / f);
+                }
+            }
+            assert!(inside > 20, "{what}: the premise, some of the points are inside");
+            assert!(longer > 1.5, "{what}: never more than {longer} times the form");
+        }
+    }
+
+    /// **And it is a bound still**: between any two points it changes by no more than they are
+    /// apart, so no reading claims more room than there is.
+    #[test]
+    fn a_pattern_that_reads_its_join_moves_no_faster_than_a_distance() {
+        let doc = Document::new();
+        for (what, graph, _) in joined_patterns() {
+            let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("compiles").with_joins_read();
+            let mut steepest = 0.0f64;
+            for (i, p) in spread(20_000).enumerate() {
+                // Steps from a hundredth of a millimetre to thirty, in every direction.
+                let t = i as f64 * 2.399_963;
+                let up = ((i as f64 * 0.618_034).fract() * 2.0 - 1.0).clamp(-1.0, 1.0);
+                let flat = (1.0 - up * up).sqrt();
+                let step = 0.01 * 3000f64.powf((i as f64 * 0.414_214).fract());
+                let q = p + Vector3::new(flat * t.cos(), flat * t.sin(), up) * step;
+                steepest = steepest.max((field.distance(p) - field.distance(q)).abs() / step);
+            }
+            assert!(steepest <= 1.0 + 2e-3, "{what}: rises {steepest} a millimetre");
+        }
+    }
+
+    /// An interval over a box holds every reading in it, on both sides of the surface.
+    #[test]
+    fn a_pattern_that_reads_its_join_is_inside_its_interval() {
+        let doc = Document::new();
+        for (what, graph, _) in joined_patterns() {
+            let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("compiles").with_joins_read();
+            for (i, p) in spread(1_500).enumerate() {
+                let half = Vector3::repeat(0.2 + 9.0 * (i as f64 * 0.618_034).fract());
+                let (lo, hi) = field.interval(p - half, p + half);
+                for q in spread(12) {
+                    let at = p + half.component_mul(&q.coords.component_div(&Vector3::new(110.0, 110.0, 45.0)));
+                    let v = field.distance(at);
+                    assert!(v >= lo - 1e-9 && v <= hi + 1e-9, "{what} at {at}: {v} outside {lo} to {hi}");
+                }
+            }
+        }
+    }
+
+    /// Whatever is made from a pattern's reading *away* from its surface keeps the form it was
+    /// drawn from, so no fillet, offset or wall moves; and what asks only for its surface, or how
+    /// deep inside it a point is, reads the join. The shading is told which.
+    #[test]
+    fn only_what_reads_a_pattern_at_its_surface_reads_its_join() {
+        use fieldform_scene::BooleanOp;
+        let doc = Document::new();
+        let (_, graph, pattern) = joined_patterns().remove(0);
+        let ball = |graph: &mut fieldform_scene::Graph| {
+            graph.add(Node::Sphere {
+                centre: fieldform_scene::Place::At([ParamRef::Literal(0.0); 3]),
+                radius: ParamRef::Literal(30.0),
+            })
+        };
+        let rounded = |k: f64| Fillet { radius: ParamRef::Literal(k), continuity: fieldform_scene::Continuity::G1, second: None };
+        type Build<'a> = &'a dyn Fn(&mut fieldform_scene::Graph);
+        let cases: [(&str, bool, Build); 9] = [
+            ("alone", true, &|_| {}),
+            ("a union", true, &|g| {
+                let b = ball(g);
+                g.add(Node::Boolean { op: BooleanOp::Union, inputs: vec![pattern.into(), b.into()] });
+            }),
+            ("a cut", true, &|g| {
+                let b = ball(g);
+                g.add(Node::Boolean { op: BooleanOp::Difference, inputs: vec![pattern.into(), b.into()] });
+            }),
+            ("a rounded cut", true, &|g| {
+                let b = ball(g);
+                g.add(Node::Blend { op: BooleanOp::Difference, inputs: vec![pattern.into(), b.into()], fillet: rounded(2.0) });
+            }),
+            ("cut from something", false, &|g| {
+                let b = ball(g);
+                g.add(Node::Boolean { op: BooleanOp::Difference, inputs: vec![b.into(), pattern.into()] });
+            }),
+            ("a rounded union", false, &|g| {
+                let b = ball(g);
+                g.add(Node::Blend { op: BooleanOp::Union, inputs: vec![pattern.into(), b.into()], fillet: rounded(2.0) });
+            }),
+            ("an offset", false, &|g| {
+                g.add(Node::Offset { input: pattern.into(), distance: ParamRef::Literal(1.0) });
+            }),
+            ("a mirror of it", true, &|g| {
+                g.add(Node::Mirror { input: pattern.into(), frame: Default::default(), join: true });
+            }),
+            ("an offset of a mirror of it", false, &|g| {
+                let m = g.add(Node::Mirror { input: pattern.into(), frame: Default::default(), join: true });
+                g.add(Node::Offset { input: m.into(), distance: ParamRef::Literal(1.0) });
+            }),
+        ];
+        for (what, reads, build) in cases {
+            let mut graph = graph.clone();
+            build(&mut graph);
+            let layout = PatternLayout::of(&doc, &graph, pattern).expect("a layout");
+            assert_eq!(pattern_reads_its_join(&doc, &graph, pattern, &layout, 5.0), reads, "{what}");
+            let (steps, shading) = (step_multiplier(&doc, &graph), value_scale_with(&doc, &graph, &[]));
+            assert!(steps > 6.0, "{what}: the budget is bought at the divisor, {steps}");
+            assert_eq!(shading, if reads { 1.0 } else { steps }, "{what}: what the shading scales by");
+        }
+    }
+
     /// **Rounding a fold costs nothing in the field the fold already was.**
     ///
     /// D8 asks every source whether it still moves at a millimetre per millimetre, and the
@@ -223,7 +397,7 @@
             join: true,
             fillet: Fillet::of(lit(k)),
         });
-        let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("compiles");
+let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("compiles");
         // What the fold divides its value by so as never to overstate (blend-integrity-spec
         // §3 A). The form below is the *undivided* one, which is what decides the shape, so
         // the comparison is made with the division taken back out.

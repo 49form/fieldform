@@ -378,3 +378,37 @@ fn reflected_direction(cam: Camera, pixel: vec2<u32>, n: vec3<f32>, v: vec3<f32>
     }
     return l;
 }
+
+// **How much of a field plane shows at `p`**: all of it in the middle of the disc the scene's
+// sphere cuts from it, fading to nothing at the rim, so the plane has no edge of its own and what
+// lies behind it shows through.
+fn slice_keep(p: vec3<f32>) -> f32 {
+    let radius = camera.scene.w;
+    if radius <= 0.0 {
+        return 1.0;
+    }
+    // How far the plane stands from the sphere's middle: of the section planes, the one `p` is on.
+    var nearest = 3.4e38;
+    var height = 0.0;
+    for (var i = 0u; i < 8u; i = i + 1u) {
+        let s = camera.sections[i];
+        if dot(s.xyz, s.xyz) < 0.5 {
+            break;
+        }
+        let gap = abs(dot(p, s.xyz) - s.w);
+        if gap < nearest {
+            nearest = gap;
+            height = dot(camera.scene.xyz, s.xyz) - s.w;
+        }
+    }
+    let offset = p - camera.scene.xyz;
+    let across = max(dot(offset, offset) - height * height, 0.0);
+    let disc = max(radius * radius - height * height, 1e-6);
+    return 1.0 - smoothstep(0.3, 0.95, sqrt(across / disc));
+}
+
+// Whether field planes fade and are painted over the picture, rather than standing as solid
+// discs in it: `Camera::field_fade`, in the word the planes' bits are in.
+fn planes_fade() -> bool {
+    return camera.eye.w > 256.0;
+}

@@ -1989,7 +1989,7 @@ impl App {
             painter.rect_filled(
                 egui::Rect::from_center_size(a, egui::vec2(9.0, 9.0)),
                 1.0,
-                SELECTION_COLOR,
+                selection_colour(self.view.day),
             );
         }
     }

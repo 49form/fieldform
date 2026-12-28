@@ -241,7 +241,7 @@ impl App {
             let colour = if fits { ui.visuals().selection.bg_fill } else { ui.visuals().error_fg_color };
             ui.painter().rect_stroke(
                 row.rect.expand(1.0),
-                2.0_f32,
+                0.0,
                 egui::Stroke::new(2.0_f32, colour),
                 egui::StrokeKind::Outside,
             );

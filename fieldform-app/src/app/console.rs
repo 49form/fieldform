@@ -20,13 +20,7 @@ impl App {
         // with the drag; a top-down layout would put a fixed-height log above a field that
         // wandered.
         let response = ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut self.console.input)
-                    .id(CONSOLE_INPUT_ID.with("console"))
-                    .desired_width(f32::INFINITY)
-                    .hint_text("command")
-                    .font(egui::TextStyle::Monospace),
-            );
+            let response = ui.add(self.console_edit("command"));
 
             // **Clamped to what is actually left.** `auto_shrink` false keeps the log filling
             // the panel, but filling is not the same as fitting: dragged to its smallest the
@@ -54,32 +48,52 @@ impl App {
                         // cannot do that, and truncating it loses the end of the sentence, which
                         // for a log is most of the point of having kept it.
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                        for line in &self.console.log {
-                            let shown = if line.said > 1 {
-                                format!("{}  \u{00d7} {}", line.text, line.said)
-                            } else {
-                                line.text.clone()
-                            };
-                            let text = egui::RichText::new(shown).monospace();
-                            if line.ok {
-                                ui.label(text.weak());
-                            } else {
-                                ui.label(text.color(ui.visuals().warn_fg_color));
-                            }
-                        }
-                        // The one line that is rewritten rather than added to.
-                        if let Some(doing) = &self.console.progress {
-                            ui.label(
-                                egui::RichText::new(doing)
-                                    .monospace()
-                                    .color(ui.visuals().strong_text_color()),
-                            );
-                        }
+                        self.console_lines(ui, usize::MAX);
                     });
                 });
             response
         })
         .inner;
+        self.after_console_edit(ui, &response);
+    }
+
+    /// The command line, wherever it is put: one field with one id in either layout, so the
+    /// history, completion and Tab behave the same in both.
+    pub(crate) fn console_edit<'a>(&'a mut self, hint: &'a str) -> egui::TextEdit<'a> {
+        egui::TextEdit::singleline(&mut self.console.input)
+            .id(CONSOLE_INPUT_ID.with("console"))
+            .desired_width(f32::INFINITY)
+            .hint_text(hint)
+            .font(egui::TextStyle::Monospace)
+    }
+
+    /// The last `count` lines the console said, oldest first, and what it is doing now.
+    pub(crate) fn console_lines(&self, ui: &mut egui::Ui, count: usize) {
+        let from = self.console.log.len().saturating_sub(count);
+        for line in self.console.log.iter().skip(from) {
+            let shown = if line.said > 1 {
+                format!("{}  \u{00d7} {}", line.text, line.said)
+            } else {
+                line.text.clone()
+            };
+            let text = egui::RichText::new(shown).monospace();
+            if line.ok {
+                ui.label(text.weak());
+            } else {
+                ui.label(text.color(ui.visuals().warn_fg_color));
+            }
+        }
+        // The one line that is rewritten rather than added to.
+        if let Some(doing) = &self.console.progress {
+            ui.label(egui::RichText::new(doing).monospace().color(ui.visuals().strong_text_color()));
+        }
+        if let Some(compiling) = &self.console.compiling {
+            ui.label(egui::RichText::new(compiling).monospace().color(ui.visuals().strong_text_color()));
+        }
+    }
+
+    /// What the field does after it has been drawn: the arrows, completion and Enter.
+    pub(crate) fn after_console_edit(&mut self, ui: &mut egui::Ui, response: &egui::Response) {
         // The arrows walk the history only while the field has the keyboard, so they still
         // scroll the panel when it does not.
         if response.has_focus() {

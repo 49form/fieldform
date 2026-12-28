@@ -337,6 +337,76 @@ fn pattern_join_divisor(k: f32, reach: f32, count: f32, first: f32, n: f32) -> f
     return pow(summed, 1.0 / n);
 }
 
+// ---- A rounded pattern's distance to its own join ----
+//
+// The nearest eight readings a rounded pattern has met, least first, matching `NearestCopies` in
+// fieldform-field.
+struct JoinKept {
+    near: vec4<f32>,
+    far: vec4<f32>,
+}
+
+fn join_none() -> JoinKept {
+    return JoinKept(vec4<f32>(1e30), vec4<f32>(1e30));
+}
+
+// One reading put in its place. Each place keeps what it had where the new reading is no nearer,
+// and otherwise takes the larger of the reading and the place before it.
+fn join_offer(kept: JoinKept, d: f32) -> JoinKept {
+    let before_near = vec4<f32>(-1e30, kept.near.xyz);
+    let before_far = vec4<f32>(kept.near.w, kept.far.xyz);
+    return JoinKept(
+        min(kept.near, max(before_near, vec4<f32>(d))),
+        min(kept.far, max(before_far, vec4<f32>(d))),
+    );
+}
+
+// `x^(n - 1)`, and nought at nought even for a chamfer, where the power is of nought by nought.
+fn join_weight(x: f32, n: f32) -> f32 {
+    return select(0.0, pow(max(x, 1e-30), n - 1.0), x > 0.0);
+}
+
+fn join_weights(x: vec4<f32>, n: f32) -> vec4<f32> {
+    return select(vec4<f32>(0.0), pow(max(x, vec4<f32>(1e-30)), vec4<f32>(n - 1.0)), x > vec4<f32>(0.0));
+}
+
+// A rounded pattern's value from its undivided form `h`, matching `join_bound` in fieldform-field,
+// where the argument is; and in `y` how far past the nearest copy a copy has a part in it.
+//
+// Outside, how far every copy's reading has to fall together for the form to read nought, which is
+// a distance to the join and never more than the distance there is. Inside, the divided form. `held`
+// is how many copies there are, which is all of them read: a windowed pattern does not come here.
+fn join_bound(h: f32, k: f32, kept: JoinKept, held: f32, n: f32) -> vec2<f32> {
+    if k <= 0.0 {
+        return vec2<f32>(h, 0.0);
+    }
+    let divisor = pow(max(held, 1.0), 1.0 / n);
+    if h <= 0.0 {
+        return vec2<f32>(h / divisor, k);
+    }
+    let least = kept.near.x;
+    let near = kept.near - least;
+    let far = kept.far - least;
+    // One copy alone within a radius of the nearest: the nearest is the answer.
+    if near.y >= k {
+        return vec2<f32>(least, k);
+    }
+    let past = vec4<f32>(1.0, 1.0, 1.0, 1.0 + max(held - 8.0, 0.0));
+    var tau = k;
+    for (var i = 0; i < 4; i = i + 1) {
+        let x = max(tau - near, vec4<f32>(0.0));
+        let y = max(tau - far, vec4<f32>(0.0));
+        let u = join_weights(x, n);
+        let v = join_weights(y, n) * past;
+        let norm = pow(dot(u, x) + dot(v, y), 1.0 / n);
+        let slope = (dot(u, vec4<f32>(1.0)) + dot(v, vec4<f32>(1.0))) / pow(norm, n - 1.0);
+        // The last step falls by the whole of what is left, which lands at or below the answer.
+        tau = tau - (norm - k) / select(1.0, slope, i < 3);
+    }
+    tau = max(tau, k / divisor);
+    return vec2<f32>(max(h / divisor, least - k + tau), tau);
+}
+
 // ---- Critical surfaces (blend-integrity-spec, section 6) ----
 //
 // How far the point `field` was last called with is from the nearest critical surface, less that
@@ -361,6 +431,14 @@ var<private> taper_hit: bool = false;
 // readings by it. An estimate, as occlusion is, and exact on the bisector; the shadow is left
 // alone, since its march goes toward the light and not along the normal.
 var<private> seam_scale: f32 = 1.0;
+
+// The same for copies joined to each other, from how much of the nearest copy's slope the mean of
+// their gradients keeps. The whole of the shortfall is put back down to a right angle, and less
+// of it as the faces close past one: at the foot of a slot between two blades the gradients all
+// but cancel, and a reading there is short because there is a blade in the way.
+fn join_seam_scale(kept: f32) -> f32 {
+    return clamp(min(1.0 / max(kept, 1e-6), 2.0 * kept), 1.0, 1.4142135);
+}
 
 // `2 / |ĝa + ĝb|`, which is `1 / cos(θ/2)`, capped: past 120° a seam is nearly flat and a
 // reading scaled three times is a crevice erased, which is the wrong picture the other way.
@@ -986,7 +1064,22 @@ fn axis_cone_normal(p: vec3<f32>, r_bottom: f32, r_top: f32, height: f32) -> vec
     let db = dot(f[1], f[1]);
     let cap_is_nearer = da < db;
     let offset = select(f[1], f[0], cap_is_nearer);
-    let len = max(sqrt(min(da, db)), 1e-9);
+    let reach = sqrt(min(da, db));
+    // **On the surface the offset is nought and has no direction**, so the face's own normal is
+    // the answer: the slant's, square to the side in the (radial, axial) plane, or the cap's. It
+    // is what the offset's direction is everywhere the face is the nearest feature, so this only
+    // fills the hole. A hit lands there exactly in `f32` often enough to see -- 28 of 325,000 on
+    // a vase -- and nought here was a NaN after `normalize`. Below a millionth of the cone's size
+    // the offset is rounding, not a direction. Matches `AxisCone::normal`.
+    if reach <= 1e-6 * (height + r_bottom + r_top) {
+        if cap_is_nearer {
+            return vec3<f32>(0.0, 0.0, select(1.0, -1.0, p.z < 0.0));
+        }
+        let side = vec2<f32>(height, r_bottom - r_top);
+        let unit = side / max(length(side), 1e-9);
+        return radial_direction(p) * unit.x + vec3<f32>(0.0, 0.0, unit.y);
+    }
+    let len = reach;
     // The cap offset was measured with the two caps folded together, so its axial part is
     // unfolded back onto the side the point is actually on.
     let axial = select(offset.y, -offset.y, cap_is_nearer && p.z < 0.0);
@@ -9549,6 +9642,23 @@ fn pattern_floor(q: vec3<f32>, slot: u32) -> f32 {
         return -1e30;
     }
     return outside / params[slot + 4u];
+}
+
+// The least a ring's copy can read, standing `turned` round from a point `r` off the axis. The
+// slots hold how far the body reaches from the half-plane through its own angle, and its divisor.
+fn pattern_ring_floor(r: f32, turned: f32, slot: u32) -> f32 {
+    let outside = r * sin(clamp(turned, 0.0, 1.5707963267948966)) - params[slot];
+    if outside <= 0.0 {
+        return -1e30;
+    }
+    return outside / params[slot + 1u];
+}
+
+// A point in a ring's own frame, turned about its axis.
+fn pattern_turned(local: vec3<f32>, turn: f32) -> vec3<f32> {
+    let c = cos(turn);
+    let s = sin(turn);
+    return vec3<f32>(local.x * c - local.y * s, local.x * s + local.y * c, local.z);
 }
 
 // The copy of a ring a point's angle belongs to, in `0 ..< count`, matching `Fold::cell` in

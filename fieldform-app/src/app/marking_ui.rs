@@ -8,6 +8,7 @@
 //! centre, released in its direction, which is the same gesture on the other hand. The Keys panel
 //! lists the conflict.
 
+use crate::theme::chrome;
 use crate::*;
 use marking::Subject;
 
@@ -40,6 +41,19 @@ pub(crate) struct JoinPreview {
 
 /// How far from the centre the slots' labels sit.
 const RADIUS: f32 = 84.0;
+
+/// The radius of the disc the menu is drawn on, wide enough for a long label at a side.
+const DISC: f32 = 136.0;
+
+/// The eighth of the disc that slot `i` answers to, as a shape from the centre.
+fn wedge(centre: egui::Pos2, i: usize, fill: egui::Color32) -> egui::Shape {
+    const STEPS: usize = 12;
+    let arc = (0..=STEPS).map(|k| {
+        let turn = (i as f32 - 0.5 + k as f32 / STEPS as f32) * std::f32::consts::FRAC_PI_4;
+        centre + egui::vec2(turn.sin(), -turn.cos()) * DISC
+    });
+    egui::Shape::convex_polygon(std::iter::once(centre).chain(arc).collect(), fill, egui::Stroke::NONE)
+}
 
 impl App {
     /// What the selection is, for the marking menu's table (§7.2).
@@ -344,7 +358,7 @@ impl App {
                 (c, ok)
             })
         };
-        let size = RADIUS * 2.9;
+        let size = DISC * 2.0 + 2.0;
         let rect = egui::Rect::from_center_size(menu.at, egui::vec2(size, size));
         let delta_of = |p: egui::Pos2| (p.x - menu.at.x, p.y - menu.at.y);
         let in_centre = |p: egui::Pos2| {
@@ -360,11 +374,19 @@ impl App {
                 let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
                 let pointer = response.hover_pos().or(response.interact_pointer_pos());
                 let hovered = pointer.and_then(|p| marking::slot_at(delta_of(p)));
-                let visuals = ui.visuals().clone();
+                let c = chrome::of(ui.visuals().dark_mode);
                 let painter = ui.painter();
-                painter.circle_filled(menu.at, RADIUS * 1.42, visuals.window_fill.gamma_multiply(0.94));
-                painter.circle_stroke(menu.at, RADIUS * 1.42, visuals.window_stroke);
-                painter.circle_stroke(menu.at, marking::DEAD_ZONE, egui::Stroke::new(1.0_f32, visuals.weak_text_color()));
+                // One disc, a little clear, with the slot under the pointer lit as its slice of it.
+                painter.circle_filled(menu.at, DISC, c.panel.gamma_multiply(0.8));
+                if let Some(i) = hovered
+                    && (i == marking::MORE || entry(i).is_some_and(|(_, ok)| ok.is_ok()))
+                {
+                    painter.add(wedge(menu.at, i, c.brass.gamma_multiply(0.38)));
+                }
+                painter.circle_stroke(menu.at, DISC, egui::Stroke::new(1.0_f32, c.border));
+                painter.circle_filled(menu.at, marking::DEAD_ZONE, c.panel);
+                painter.circle_stroke(menu.at, marking::DEAD_ZONE, egui::Stroke::new(1.0_f32, c.border_hover));
+                painter.circle_filled(menu.at, 3.5, c.brass);
                 for i in 0..8 {
                     let (dx, dy) = marking::slot_offset(i, RADIUS);
                     let pos = menu.at + egui::vec2(dx, dy);
@@ -378,16 +400,12 @@ impl App {
                             None => continue,
                         }
                     };
-                    let lit = hovered == Some(i) && enabled;
-                    if lit {
-                        painter.circle_filled(pos, 30.0, visuals.selection.bg_fill.gamma_multiply(0.6));
-                    }
-                    let colour = if lit {
-                        visuals.strong_text_color()
+                    let colour = if hovered == Some(i) && enabled {
+                        c.ink_strong
                     } else if enabled {
-                        visuals.text_color()
+                        c.ink_control
                     } else {
-                        visuals.weak_text_color()
+                        c.ink_weak
                     };
                     painter.text(pos, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(13.0), colour);
                 }

@@ -411,6 +411,8 @@ impl TracedView {
             camera.field_planes = 0;
             let mut look = offscreen::frame_look(&snapshot, &camera);
             look.selected = view.selected;
+            look.backdrop = view.backdrop;
+            look.grid = view.grid;
             look.outline_radius = (2.0 * shrink).round().clamp(1.0, 3.0) as u32;
             look.line_width = fieldform_gpu::Paint::SCREEN_WIDTH * shrink;
             let drawn: Vec<fieldform_gpu::DrawnUnit<'_>> = opening

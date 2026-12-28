@@ -82,7 +82,7 @@ pub(crate) fn window(
         let pointer = ctx.pointer_latest_pos().unwrap_or(egui::pos2(320.0, 120.0)) + egui::vec2(28.0, 28.0);
         let first = egui::Rect::from_min_size(pointer, egui::vec2(300.0, 70.0 + 26.0 * rows.len() as f32));
         let at = ctx.memory(|m| m.area_rect(window_id)).unwrap_or(first);
-        clear_of(at, None, ctx.content_rect())
+        clear_of(at, None, crate::app::dock::below_menu(ctx.content_rect()))
     });
     let fid = field_id("click tool");
     let mut confirm: Option<(&'static str, String)> = None;

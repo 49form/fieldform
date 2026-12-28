@@ -14,6 +14,11 @@
 //! "only the nearest instance" would be wrong, a row walked through its window, and a rounded
 //! ring, whose fold is a sum and must be pruned by a different rule than a minimum.
 //!
+//! **A rounded ring is held to a rounding error and not to the bit.** Pruned, it is walked outward
+//! from the copy nearest the point rather than in the order its copies are numbered, and the point
+//! is turned from the ring's frame rather than taken in and out of it for each; a sum in another
+//! order is another number in its last places. A copy wrongly left out is a hundred times that.
+//!
 //! Run with:
 //! `cargo run --release -p fieldform-io --features march-stats --example pattern_prune_equality -- <file.fieldform>…`
 
@@ -33,6 +38,7 @@ fn lit(v: f64) -> ParamRef {
 fn overlapping_ring(fillet: Fillet) -> (Document, Graph) {
     let mut graph = Graph::empty();
     let bar = graph.add(Node::Cuboid {
+        edge: Default::default(),
         centre: Place::At([lit(40.0), lit(0.0), lit(0.0)]),
         // Sixty long across a sector that is thirty-one wide at this radius.
         size: [lit(10.0), lit(60.0), lit(10.0)],
@@ -49,11 +55,33 @@ fn overlapping_ring(fillet: Fillet) -> (Document, Graph) {
     (Document::new(), graph)
 }
 
+/// Forty-one thin blades that meet at their axis, joined over a radius several of them wide: the
+/// sphere round one holds them all, so only the walk by angle leaves any out.
+fn blades() -> (Document, Graph) {
+    let mut graph = Graph::empty();
+    let blade = graph.add(Node::Cuboid {
+        edge: Default::default(),
+        centre: Place::At([lit(-45.0), lit(0.0), lit(130.0)]),
+        size: [lit(90.0), lit(1.2), lit(280.0)],
+        turn: fieldform_scene::no_turn(),
+    });
+    graph.add(Node::Pattern {
+        options: Default::default(),
+        input: blade.into(),
+        count: ParamRef::Literal(41.0),
+        kind: PatternKind::Radial { frame: Frame::default() },
+        join: true,
+        fillet: Fillet { radius: lit(5.0), continuity: Continuity::G1, second: None },
+    });
+    (Document::new(), graph)
+}
+
 /// Four bars in a row, each six steps long, so the window covers the whole row and the fold
 /// walks every instance — nearest first, outward, skipping what falls off either end.
 fn short_row() -> (Document, Graph) {
     let mut graph = Graph::empty();
     let bar = graph.add(Node::Cuboid {
+        edge: Default::default(),
         centre: Place::At([lit(0.0), lit(0.0), lit(0.0)]),
         size: [lit(60.0), lit(8.0), lit(8.0)],
         turn: fieldform_scene::no_turn(),
@@ -73,6 +101,7 @@ fn short_row() -> (Document, Graph) {
 fn overlapping_row() -> (Document, Graph) {
     let mut graph = Graph::empty();
     let bar = graph.add(Node::Cuboid {
+        edge: Default::default(),
         centre: Place::At([lit(0.0), lit(0.0), lit(0.0)]),
         size: [lit(30.0), lit(8.0), lit(8.0)],
         turn: fieldform_scene::no_turn(),
@@ -95,6 +124,7 @@ fn overlapping_row() -> (Document, Graph) {
 fn skipping_arc(fillet: Fillet) -> (Document, Graph) {
     let mut graph = Graph::empty();
     let bar = graph.add(Node::Cuboid {
+        edge: Default::default(),
         centre: Place::At([lit(40.0), lit(0.0), lit(0.0)]),
         size: [lit(10.0), lit(60.0), lit(10.0)],
         turn: fieldform_scene::no_turn(),
@@ -121,6 +151,7 @@ fn skipping_arc(fillet: Fillet) -> (Document, Graph) {
 fn centred_run_with_gaps() -> (Document, Graph) {
     let mut graph = Graph::empty();
     let bar = graph.add(Node::Cuboid {
+        edge: Default::default(),
         centre: Place::At([lit(0.0), lit(0.0), lit(0.0)]),
         size: [lit(30.0), lit(8.0), lit(8.0)],
         turn: fieldform_scene::no_turn(),
@@ -148,6 +179,7 @@ fn centred_run_with_gaps() -> (Document, Graph) {
 fn skewed_grid() -> (Document, Graph) {
     let mut graph = Graph::empty();
     let bar = graph.add(Node::Cuboid {
+        edge: Default::default(),
         centre: Place::At([lit(0.0), lit(0.0), lit(0.0)]),
         size: [lit(14.0), lit(6.0), lit(6.0)],
         turn: fieldform_scene::no_turn(),
@@ -266,11 +298,36 @@ fn check(label: &str, doc: &Document, graph: &Graph, margin: f64) -> usize {
         println!("| {label} | — | — | skipped: the graph wants more than spines, which is all this check supplies |");
         return 0;
     };
-    let differ = pruned.iter().zip(&plain).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
+    // Two thousandths of a millimetre in a scene three hundred across, for a ring whose sum was
+    // taken in another order; nothing at all for any other.
+    let by_angle = how.iter().any(|said| said.contains("walked outward by angle"));
+    let slack = if by_angle { ((bounds.1 - bounds.0).norm() * 6e-6) as f32 } else { 0.0 };
+    let apart = |a: f32, b: f32| if by_angle { (a - b).abs() > slack } else { a.to_bits() != b.to_bits() };
+    // A ring walked by angle is held to the kernel's own field as well, read as the shader reads
+    // it: two walks that both left out the same copy would agree with each other.
+    if by_angle {
+        let field = fieldform_field::GraphField::compile_graph(doc, graph, 1e-3).expect("compiles").with_joins_read();
+        let n = GRID as usize;
+        let along = |k: usize, lo: f64, hi: f64| lo + (hi - lo) * k as f64 / (n - 1) as f64;
+        let worst = (0..n * n * n)
+            .step_by(7)
+            .map(|i| {
+                let p = Point3::new(
+                    along(i % n, bounds.0.x, bounds.1.x),
+                    along((i / n) % n, bounds.0.y, bounds.1.y),
+                    along(i / (n * n), bounds.0.z, bounds.1.z),
+                );
+                (fieldform_field::ScalarField::distance(&field, p) - f64::from(pruned[i])).abs()
+            })
+            .fold(0.0, f64::max);
+        println!("    furthest from the kernel's own field: {worst:.5} mm, allowed {:.5}", slack * 2.0);
+        assert!(worst <= f64::from(slack) * 2.0, "{label}: the shader and the kernel read different fields");
+    }
+    let differ = pruned.iter().zip(&plain).filter(|(a, b)| apart(**a, **b)).count();
     // Where and by how much, for whoever has to fix the prune: a pruned value above the plain
     // one is an instance skipped that should have been taken.
     let n = GRID as usize;
-    for (i, (a, b)) in pruned.iter().zip(&plain).enumerate().filter(|(_, (a, b))| a.to_bits() != b.to_bits()).take(6) {
+    for (i, (a, b)) in pruned.iter().zip(&plain).enumerate().filter(|(_, (a, b))| apart(**a, **b)).take(6) {
         let (x, y, z) = (i % n, (i / n) % n, i / (n * n));
         let at = |k: usize, lo: f64, hi: f64| lo + (hi - lo) * k as f64 / (n - 1) as f64;
         println!(
@@ -329,15 +386,17 @@ fn main() {
     }
     let (doc, graph) = overlapping_ring(Fillet::hard());
     scenes.push(("synthetic: eight bars about Z, each overlapping its neighbours' sectors".into(), doc, graph));
-    let (doc, graph) = overlapping_ring(Fillet { radius: lit(4.0), continuity: Continuity::G1 });
+    let (doc, graph) = overlapping_ring(Fillet { radius: lit(4.0), continuity: Continuity::G1, second: None });
     scenes.push(("synthetic: the same ring, copies rounded into each other at 4 mm".into(), doc, graph));
+    let (doc, graph) = blades();
+    scenes.push(("synthetic: forty-one blades meeting at their axis, joined at 5 mm".into(), doc, graph));
     let (doc, graph) = short_row();
     scenes.push(("synthetic: four long bars in a short row".into(), doc, graph));
     let (doc, graph) = overlapping_row();
     scenes.push(("synthetic: twelve bars in a row, three steps long each".into(), doc, graph));
     let (doc, graph) = skipping_arc(Fillet::hard());
     scenes.push(("synthetic: nine bars over an arc, centred, two skipped".into(), doc, graph));
-    let (doc, graph) = skipping_arc(Fillet { radius: lit(4.0), continuity: Continuity::G1 });
+    let (doc, graph) = skipping_arc(Fillet { radius: lit(4.0), continuity: Continuity::G1, second: None });
     scenes.push(("synthetic: the same arc, copies rounded into each other at 4 mm".into(), doc, graph));
     let (doc, graph) = centred_run_with_gaps();
     scenes.push(("synthetic: fourteen bars along a centred whole run, three skipped".into(), doc, graph));
@@ -354,5 +413,5 @@ fn main() {
         wrong += check(&format!("{label}, box grown threefold each way"), doc, graph, 3.0);
     }
     assert_eq!(wrong, 0, "the pruned field differs from the unpruned one: the prune is wrong");
-    println!("\nEvery point of every scene is the same to the bit.");
+    println!("\nEvery point of every scene is the same: to the bit, or to a rounding error where a ring is walked by angle.");
 }

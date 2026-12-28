@@ -697,9 +697,9 @@ impl GraphView {
         // placed on the canvas by hand moves the cursor, and the toolbar followed it.
         let (toolbar, _) = ui.allocate_exact_size(egui::vec2(size.x, 26.0), egui::Sense::hover());
         let painter = ui.painter_at(rect);
-        // The panel's own colour, so the graph reads as part of the window; the grid is what says
-        // it is a graph. Drawn once the camera for this frame is settled, below.
-        painter.rect_filled(rect, 0.0, ui.visuals().panel_fill);
+        // No fill: the graph stands on whatever holds it, the side panel's colour or the picture
+        // behind a floating card. The grid is what says it is a graph, drawn once the camera for
+        // this frame is settled, below.
 
         let layout = self.laid_out(model).clone();
         if let Some(only) = self.frame_request.take() {
@@ -747,7 +747,9 @@ impl GraphView {
             .collect();
 
         let visuals = ui.visuals().clone();
-        let chip = visuals.selection.bg_fill;
+        // The selection's bright line colour, not its fill: the fill is dimmed to sit behind text,
+        // and a wire drawn in it all but vanished.
+        let chip = visuals.selection.stroke.color;
         let owned = visuals.widgets.noninteractive.fg_stroke.color;
         let selecting = selected;
 
@@ -755,13 +757,18 @@ impl GraphView {
         // Wires first, so nodes sit on top. Dimmed unless they touch the selection (§6).
         for w in &model.wires {
             let (Some(&f), Some(&t)) = (index.get(&w.from), index.get(&w.to)) else { continue };
-            let a = egui::pos2(rects[f].right(), rects[f].top() + HEADER * 0.5 * self.zoom);
+            // A node with nothing under its name is met at its middle, where the name is.
+            let meet = |i: usize| {
+                let n = &model.nodes[i];
+                if n.rows.is_empty() && n.number.is_none() { rects[i].center().y } else { rects[i].top() + HEADER * 0.5 * self.zoom }
+            };
+            let a = egui::pos2(rects[f].right(), meet(f));
             // A chip lands on its own row of the reader, so each input of a block has its wire;
             // anything else lands on the header.
             let row = model.nodes[t].rows.iter().position(|c| c.from == w.from && c.kind == w.kind);
             let b = match row {
                 Some(k) => egui::pos2(rects[t].left(), rects[t].top() + (HEADER + ROW * k as f32 + ROW * 0.5 + 3.0) * self.zoom),
-                None => egui::pos2(rects[t].left(), rects[t].top() + HEADER * 0.5 * self.zoom),
+                None => egui::pos2(rects[t].left(), meet(t)),
             };
             let touches = selecting.is_some_and(|s| s == w.from || s == w.to);
             let dim = (selecting.is_some() && !touches)
@@ -769,11 +776,12 @@ impl GraphView {
             let base = if w.kind == WireKind::Chip { chip } else { owned };
             let colour = if dim { base.gamma_multiply(0.25) } else { base };
             let dx = ((b.x - a.x).abs() * 0.5).max(30.0 * self.zoom);
+            let width = if touches { 3.0 } else { 2.2 } * self.zoom.max(0.6);
             painter.add(egui::epaint::CubicBezierShape::from_points_stroke(
                 [a, a + egui::vec2(dx, 0.0), b - egui::vec2(dx, 0.0), b],
                 false,
                 egui::Color32::TRANSPARENT,
-                egui::Stroke::new(if touches { 2.2 } else { 1.4 } * self.zoom.max(0.6), colour),
+                egui::Stroke::new(width, colour),
             ));
         }
 
@@ -812,36 +820,36 @@ impl GraphView {
             }
 
             let picked = selected == Some(n.id);
-            let (header_fill, body_fill) = if n.variable {
-                (visuals.selection.bg_fill.gamma_multiply(0.8), visuals.faint_bg_color)
-            } else {
-                (visuals.widgets.inactive.bg_fill, visuals.window_fill)
-            };
             // **The card's stroke is the row's**: the family's, or the warning or the error
             // stroke where the block has a problem, by the one rule both views draw with
             // (`theme::frame_paint`). Selection never changes it; a selected card wears the
             // selection ring just inside, whether or not it is flagged.
             let paint = crate::theme::frame_paint(n.family, &n.status, &visuals);
-            let radius = 4.0 * self.zoom;
-            painter.rect_filled(r, radius, body_fill);
+            let radius = 0.0;
+            let chrome = crate::theme::chrome::of(visuals.dark_mode);
+            let fill = if n.variable { chrome.brass_dim } else { chrome.control };
+            painter.rect_filled(r, radius, fill);
             if picked {
-                painter.rect_stroke(r.shrink(2.5), radius, visuals.selection.stroke, egui::StrokeKind::Inside);
+                painter.rect_stroke(r.shrink(2.5), radius, egui::Stroke::new(1.5_f32, visuals.selection.stroke.color), egui::StrokeKind::Inside);
             }
             if let Status::Warning(why) | Status::Error(why) = &n.status {
                 response.clone().on_hover_text(why);
             }
             let header = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), HEADER * self.zoom));
-            painter.rect_filled(header, radius, header_fill);
-            // The frame over both, and the family's bar down the header's left edge -- the same
-            // two elements a row wears in the notebook.
-            crate::theme::FramePaint { bar: None, ..paint }.paint(&painter, r);
+            // Where the name and the marks sit: in the middle of a pill, else along its head.
+            let face = if n.rows.is_empty() && n.number.is_none() { r } else { header };
+            // The frame round it, and the family's bar inside the header's left end -- the same
+            // two elements a row wears in the notebook, set in so that the curve leaves them room.
+            crate::theme::FramePaint { bar: None, ..paint }.paint_rounded(&painter, r, radius);
             if let Some((colour, hollow)) = paint.bar {
-                let bar = crate::theme::bar_rect(header);
-                let rounding = egui::CornerRadius { nw: radius.min(255.0) as u8, ..Default::default() };
+                let bar = egui::Rect::from_min_max(
+                    face.left_top() + egui::vec2(5.0, 5.0) * self.zoom,
+                    face.left_bottom() + egui::vec2(8.0, -5.0) * self.zoom,
+                );
                 if hollow {
-                    painter.rect_stroke(bar, rounding, egui::Stroke::new(1.0_f32, colour), egui::StrokeKind::Inside);
+                    painter.rect_stroke(bar, 0.0, egui::Stroke::new(1.0_f32, colour), egui::StrokeKind::Inside);
                 } else {
-                    painter.rect_filled(bar, rounding, colour);
+                    painter.rect_filled(bar, 0.0, colour);
                 }
             }
             // The owned bracket: a block pulled out of its parent keeps a mark saying it is
@@ -854,17 +862,17 @@ impl GraphView {
             }
             let font = egui::FontId::proportional((12.5 * self.zoom).clamp(7.0, 22.0));
             painter.text(
-                header.left_center() + egui::vec2(6.0 * self.zoom, 0.0),
+                face.left_center() + egui::vec2(14.0 * self.zoom, 0.0),
                 egui::Align2::LEFT_CENTER,
                 &n.label,
                 font.clone(),
                 visuals.strong_text_color(),
             );
             // From the right edge: the V of a variable, then the eye, then the padlock.
-            let mut slot = 11.0_f32;
+            let mut slot = 15.0_f32;
             if n.variable {
                 let v = egui::Rect::from_center_size(
-                    header.right_center() - egui::vec2(slot * self.zoom, 0.0),
+                    face.right_center() - egui::vec2(slot * self.zoom, 0.0),
                     egui::vec2(16.0, 16.0) * self.zoom.max(0.6),
                 );
                 painter.text(v.center(), egui::Align2::CENTER_CENTER, "V", font.clone(), visuals.selection.stroke.color);
@@ -875,7 +883,7 @@ impl GraphView {
             if let Some(on) = n.eye {
                 let from_right = slot;
                 let eye = egui::Rect::from_center_size(
-                    header.right_center() - egui::vec2(from_right * self.zoom, 0.0),
+                    face.right_center() - egui::vec2(from_right * self.zoom, 0.0),
                     egui::vec2(16.0, 16.0) * self.zoom.max(0.6),
                 );
                 painter.text(
@@ -894,7 +902,7 @@ impl GraphView {
             }
             if let Some(locked) = n.locked {
                 let lock = egui::Rect::from_center_size(
-                    header.right_center() - egui::vec2(slot * self.zoom, 0.0),
+                    face.right_center() - egui::vec2(slot * self.zoom, 0.0),
                     egui::vec2(16.0, 16.0) * self.zoom.max(0.6),
                 );
                 let l = ui.interact(lock, ui.id().with(("graph_lock", n.id)), egui::Sense::click());
@@ -979,7 +987,7 @@ impl GraphView {
         if let Some(lit) = &lit {
             for (i, n) in model.nodes.iter().enumerate() {
                 if !lit.contains(&n.id) && rects[i].intersects(rect) {
-                    painter.rect_filled(rects[i], 4.0 * self.zoom, visuals.panel_fill.gamma_multiply(0.7));
+                    painter.rect_filled(rects[i], 0.0, visuals.panel_fill.gamma_multiply(0.7));
                 }
             }
         }
@@ -992,9 +1000,9 @@ impl GraphView {
                     continue;
                 }
                 if found.contains(&n.id) {
-                    painter.rect_stroke(rects[i].expand(3.0), 6.0 * self.zoom, visuals.selection.stroke, egui::StrokeKind::Outside);
+                    painter.rect_stroke(rects[i].expand(3.0), 0.0, visuals.selection.stroke, egui::StrokeKind::Outside);
                 } else {
-                    painter.rect_filled(rects[i], 4.0 * self.zoom, visuals.panel_fill.gamma_multiply(0.7));
+                    painter.rect_filled(rects[i], 0.0, visuals.panel_fill.gamma_multiply(0.7));
                 }
             }
         }
@@ -1027,7 +1035,7 @@ impl GraphView {
                         to_map(egui::pos2(x + layout.size[i][0], y + layout.size[i][1])),
                     );
                     let fill = if n.variable { visuals.selection.bg_fill } else { visuals.widgets.inactive.bg_fill };
-                    painter.rect_filled(r, 1.0, fill);
+                    painter.rect_filled(r, 0.0, fill);
                 }
                 // The part of the sheet in view, in the map's own space.
                 let seen = egui::Rect::from_min_max(
@@ -1035,7 +1043,7 @@ impl GraphView {
                     to_map(egui::pos2((rect.width() - self.pan.x) / self.zoom, (rect.height() - self.pan.y) / self.zoom)),
                 )
                 .intersect(map);
-                painter.rect_stroke(seen, 1.0, visuals.selection.stroke, egui::StrokeKind::Inside);
+                painter.rect_stroke(seen, 0.0, visuals.selection.stroke, egui::StrokeKind::Inside);
                 let click = ui.interact(map, ui.id().with("graph_minimap"), egui::Sense::click_and_drag());
                 if (click.clicked() || click.dragged())
                     && let Some(p) = click.interact_pointer_pos()

@@ -8,13 +8,16 @@
 //! the two one-sided distances as a multiple of the chord asked for (worst, and the 99th
 //! percentile), and the mesh's volume against the closed form beside the most its distance allows.
 //!
+//! The ring of blades joined to each other has no volume on paper, so its volume columns read NaN;
+//! it is here for the other columns, being a field whose value outside is not its value inside.
+//!
 //! `cargo run --release -p fieldform-field --example mesh_export_judged [shape]`
 
 use std::f64::consts::PI;
 use std::time::Instant;
 
-use fieldform_field::{judge_mesh, tessellate, Cancel, Progress, ScalarField};
-use fieldform_scene::MeshDetail;
+use fieldform_field::{judge_mesh, tessellate, Cancel, GraphField, Progress, ScalarField};
+use fieldform_scene::{Document, Fillet, Graph, MeshDetail, Node, ParamRef, PatternKind, Place};
 use nalgebra::{Point3, Vector3};
 
 struct Sdf<F: Fn(Point3<f64>) -> f64 + Send + Sync>(F);
@@ -30,6 +33,27 @@ struct Case {
     field: Box<dyn ScalarField + Sync>,
     half: Vector3<f64>,
     volume: f64,
+}
+
+/// `count` thin blades about Z that meet at the axis, joined at a radius several of them wide.
+fn blades(count: f64) -> GraphField {
+    let lit = ParamRef::Literal;
+    let mut graph = Graph::empty();
+    let blade = graph.add(Node::Cuboid {
+        edge: Default::default(),
+        centre: Place::At([lit(-15.0), lit(0.0), lit(0.0)]),
+        size: [lit(30.0), lit(1.2), lit(20.0)],
+        turn: fieldform_scene::no_turn(),
+    });
+    graph.add(Node::Pattern {
+        options: Default::default(),
+        input: blade.into(),
+        count: lit(count),
+        kind: PatternKind::Radial { frame: Default::default() },
+        join: true,
+        fillet: Fillet::of(lit(2.0)),
+    });
+    GraphField::compile_graph(&Document::new(), &graph, 1e-3).expect("compiles")
 }
 
 fn cases() -> Vec<Case> {
@@ -77,6 +101,12 @@ fn cases() -> Vec<Case> {
             field: Box::new(Sdf(|p: Point3<f64>| (p.x.hypot(p.y) - 30.0).hypot(p.z) - 5.0)),
             half: Vector3::new(35.0, 35.0, 5.0),
             volume: 2.0 * PI * PI * 30.0 * 25.0,
+        },
+        Case {
+            name: "joined blades",
+            field: Box::new(blades(17.0)),
+            half: Vector3::new(31.0, 31.0, 11.0),
+            volume: f64::NAN,
         },
     ]
 }

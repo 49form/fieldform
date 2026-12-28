@@ -3037,7 +3037,7 @@ impl App {
             };
             ui.painter().rect_stroke(
                 response.rect.expand(1.0),
-                2.0_f32,
+                0.0,
                 egui::Stroke::new(
                     2.0_f32,
                     if welcome {

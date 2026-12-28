@@ -419,6 +419,21 @@ fn headlight_material(m: &Material) -> Material {
     }
 }
 
+/// A grid on a plane behind the part, its lines fading with distance from the eye.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FloorGrid {
+    /// A point of the plane, which the lines are counted from.
+    pub origin: [f32; 3],
+    /// The plane's first unit axis; lines run along it and along `across`.
+    pub along: [f32; 3],
+    /// The plane's second unit axis.
+    pub across: [f32; 3],
+    /// Millimetres between lines. Every fifth and the two through `origin` are stronger.
+    pub pitch: f32,
+    /// The distances from the eye at which the lines begin to fade, and where they are gone.
+    pub fade: [f32; 2],
+}
+
 /// How a frame is lit and shown: everything about the picture that is not the geometry.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
@@ -438,6 +453,10 @@ pub struct Look {
     pub environment_intensity: f32,
     /// What a miss shows, in linear RGB.
     pub background: [f32; 3],
+    /// Whether the background is a pool of light falling off toward the corners, about that
+    /// colour, rather than that colour flat. Off unless a caller asks: a saved picture and a test
+    /// read one colour behind the part.
+    pub backdrop: bool,
     /// Whether the picture's alpha is coverage rather than one: a miss contributes nothing and
     /// a hit contributes its colour at alpha one, averaged over the still's frames into a
     /// premultiplied image that the lighting pass un-premultiplies before it tonemaps. For a
@@ -467,6 +486,8 @@ pub struct Look {
     /// clearcoat, the exposure and the tonemap are all skipped rather than configured away. See
     /// `shade.wgsl` for why the tonemap in particular has to be skipped and not merely neutral.
     pub normals: bool,
+    /// The grid behind the part, where there is one. The viewport's alone.
+    pub grid: Option<FloorGrid>,
 }
 
 impl Look {
@@ -583,12 +604,14 @@ impl Look {
             // The dark neutral the viewport has always had, decoded from its display value
             // (24, 26, 30) so the background does not shift when the shading does.
             background: [0.0093, 0.0107, 0.0137],
+            backdrop: false,
             transparent: false,
             outline: [1.0, 0.85, 0.25],
             outline_radius: 2,
             paints: Vec::new(),
             line_width: Paint::SCREEN_WIDTH,
             normals: false,
+            grid: None,
         }
     }
 
@@ -631,7 +654,8 @@ impl Look {
                 self.background[2],
                 if self.transparent { 1.0 } else { 0.0 },
             ],
-            outline: [self.outline[0], self.outline[1], self.outline[2], 0.0],
+            // `w` is the backdrop's falloff, in the spare of a vec4 the pass reads anyway.
+            outline: [self.outline[0], self.outline[1], self.outline[2], if self.backdrop { 1.0 } else { 0.0 }],
             frame: [
                 self.selected.unwrap_or(u32::MAX),
                 accumulated,
@@ -659,6 +683,10 @@ impl Look {
                 Some(l) => [l.color[0] * l.intensity, l.color[1] * l.intensity, l.color[2] * l.intensity, 0.0],
                 None => [0.0; 4],
             }),
+            grid: self.grid.map_or([[0.0; 4]; 3], |g| {
+                let with = |v: [f32; 3], w: f32| [v[0], v[1], v[2], w];
+                [with(g.origin, g.pitch), with(g.along, g.fade[0]), with(g.across, g.fade[1])]
+            }),
         }
     }
 }
@@ -680,6 +708,7 @@ struct ShadingUniform {
     ramp: [[f32; 4]; 5],
     paints: [PaintUniform; Paint::MAX_PAINTS],
     points: [[f32; 4]; 2 * PointLight::MAX],
+    grid: [[f32; 4]; 3],
 }
 
 /// One entry of the `paints` table in `shade.wgsl`, field for field.
@@ -998,7 +1027,8 @@ impl FrameTargets {
             height,
             gbuffer: storage("gbuffer", pixels * 16),
             owners: storage("owners", pixels * 4),
-            extras: storage("extras", pixels * 4),
+            // A word of occlusion a pixel, then two for a faded field plane painted over it.
+            extras: storage("extras", pixels * 12),
             hdr: storage("hdr", pixels * 16),
             reflections: None,
             present,
@@ -2403,7 +2433,8 @@ impl Renderer {
     /// pixels a still spends its occlusion and shadow on, which the lit image cannot say.
     pub fn read_extras(&self, shading: &ShadingResources) -> Result<Vec<[f32; 2]>, RenderError> {
         let targets = shading.targets().ok_or(RenderError::Readback)?;
-        let bytes = targets.extras.size();
+        // The occlusion's words are the first third; the field plane's follow.
+        let bytes = targets.extras.size() / 3;
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("extras-readback"),
             size: bytes,
@@ -2435,6 +2466,45 @@ impl Renderer {
         readback.unmap();
         Ok(out)
     }
+}
+
+/// What a polished metal of `base` colour shows at a point of a surface: the room along the
+/// `reflected` direction, weighted by how much it mirrors at that angle, and taken through the
+/// lighting pass's own tonemap and transfer curve -- so that something painted beside the
+/// viewport matches a mirror inside it. Returns display values, nought to one.
+pub fn mirrored(room: &dyn crate::Environment, base: [f32; 3], reflected: Vector3<f32>, normal_dot_view: f32) -> [f32; 3] {
+    let light = room.radiance(reflected);
+    let graze = (1.0 - normal_dot_view.clamp(0.0, 1.0)).powi(5);
+    let lit = [0, 1, 2].map(|k| light[k] * (base[k] + (1.0 - base[k]) * graze));
+    display_colour(lit)
+}
+
+/// The lighting pass's tonemap (`agx` in `shade.wgsl`) followed by the sRGB curve.
+fn display_colour(linear: [f32; 3]) -> [f32; 3] {
+    // Columns, as the shader writes them.
+    const INSET: [[f32; 3]; 3] = [
+        [0.842_479_06, 0.042_328_242, 0.042_375_655],
+        [0.078_433_6, 0.878_468_63, 0.078_433_6],
+        [0.079_223_745, 0.079_166_13, 0.879_143],
+    ];
+    const OUTSET: [[f32; 3]; 3] = [
+        [1.196_879, -0.052_896_85, -0.052_971_636],
+        [-0.098_020_88, 1.151_903_1, -0.098_043_45],
+        [-0.099_029_74, -0.098_961_18, 1.151_073_7],
+    ];
+    const MIN_EV: f32 = -12.473_93;
+    const MAX_EV: f32 = 4.026_069;
+    let times = |m: [[f32; 3]; 3], v: [f32; 3]| [0, 1, 2].map(|k| m[0][k] * v[0] + m[1][k] * v[1] + m[2][k] * v[2]);
+    let x = times(INSET, linear.map(|c| c.max(1e-10))).map(|c| {
+        let x = (c.log2().clamp(MIN_EV, MAX_EV) - MIN_EV) / (MAX_EV - MIN_EV);
+        let x2 = x * x;
+        let x4 = x2 * x2;
+        15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.002_32
+    });
+    times(OUTSET, x).map(|c| {
+        let c = c.max(0.0).powf(2.2).min(1.0);
+        if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+    })
 }
 
 #[cfg(test)]
@@ -2494,7 +2564,7 @@ mod tests {
     /// The uniform is read by the shader field for field, so its size is a fact about both.
     #[test]
     fn the_shading_uniform_is_the_size_the_shader_declares() {
-        assert_eq!(std::mem::size_of::<ShadingUniform>(), (12 + 2 + 5 + 8 * 5 + 2 * PointLight::MAX) * 16);
+        assert_eq!(std::mem::size_of::<ShadingUniform>(), (12 + 2 + 5 + 8 * 5 + 2 * PointLight::MAX + 3) * 16);
     }
 
     /// A timestamp pair is scaled by the tick, and one the GPU wrote backwards is refused

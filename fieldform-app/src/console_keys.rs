@@ -682,7 +682,7 @@ pub const VERBS: &[Verb] = &[
     // is another way of writing `sphere 'ball'`, and here it is the thing being set. The grammar
     // used to decide, and swallowed `name=` for every verb — which is why
     // `environment name=zebra` listed the environments instead of choosing one.
-    Verb { op: "view.panel", keys: Keys::Declared { reads: &[switch("show"), switch("map")], not_read: &[] } },
+    Verb { op: "view.panel", keys: Keys::Declared { reads: &[switch("show"), switch("hide"), switch("toggle"), switch("dock"), switch("map")], not_read: &[] } },
     Verb { op: "view.find", keys: Keys::Declared { reads: &[switch("name")], not_read: &[] } },
     Verb { op: "view.environment", keys: Keys::Declared { reads: &[switch("name")], not_read: &[] } },
     // The surface reads (`read_block.rs`): a body painted with a diagnostic. `body=` names it,
@@ -1094,7 +1094,8 @@ pub const VERBS: &[Verb] = &[
     },
     Verb { op: "profile.break", keys: Keys::Declared { reads: &[switch("slave"), switch("curve"), switch("kind")], not_read: &[] } },
     Verb { op: "profile.realign", keys: Keys::Declared { reads: &[switch("slave"), switch("curve"), switch("kind")], not_read: &[] } },
-    Verb { op: "view.display", keys: Keys::Declared { reads: &[switch("mode"), switch("quality"), switch("cage")], not_read: &[] } },
+    Verb { op: "view.display", keys: Keys::Declared { reads: &[switch("mode"), switch("quality"), switch("cage"), switch("brightness")], not_read: &[] } },
+    Verb { op: "view.theme", keys: Keys::Declared { reads: &[switch("mode")], not_read: &[] } },
     Verb { op: "view.grid", keys: Keys::Declared { reads: &[switch("on")], not_read: &[] } },
     // `sectionfield`: a section's own box, whether its plane shows the field. `on=` says which
     // way, for a script, which a bare word that flips whatever it finds cannot; `section=` is the
@@ -1147,6 +1148,7 @@ pub const VERBS: &[Verb] = &[
     Verb { op: "view.frame_all", keys: Keys::Declared { reads: &[], not_read: &[] } },
     Verb { op: "view.frame_selection", keys: Keys::Declared { reads: &[], not_read: &[] } },
     Verb { op: "view.graph_layout", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "view.ground_shadow", keys: Keys::Declared { reads: &[], not_read: &[] } },
     Verb { op: "view.idle_occlusion", keys: Keys::Declared { reads: &[], not_read: &[] } },
     Verb { op: "view.idle_reflections", keys: Keys::Declared { reads: &[], not_read: &[] } },
     // Only where the build has it: without the feature `marchstats` is no console word, and a
@@ -1158,6 +1160,7 @@ pub const VERBS: &[Verb] = &[
     Verb { op: "view.show_all", keys: Keys::Declared { reads: &[], not_read: &[] } },
     Verb { op: "view.tool_panel", keys: Keys::Declared { reads: &[], not_read: &[] } },
     Verb { op: "view.view_cube", keys: Keys::Declared { reads: &[], not_read: &[] } },
+    Verb { op: "view.full_window", keys: Keys::Declared { reads: &[], not_read: &[] } },
 ];
 
 /// How a block kind is reached from the console.
@@ -3644,6 +3647,10 @@ pub(crate) mod tests {
         // And every declared verb is a word the console knows.
         let commands = crate::console_commands();
         for verb in VERBS {
+            // The theme's verb keeps its row while the day theme is switched off.
+            if verb.op == "view.theme" && !crate::app::appearance::DAY_OFFERED {
+                continue;
+            }
             assert!(commands.iter().any(|(_, op)| *op == verb.op), "{} is in the key table but not in the console's commands", verb.op);
         }
     }

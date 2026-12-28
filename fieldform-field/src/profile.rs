@@ -875,7 +875,37 @@ fn lie_on_each_other(a: &fieldform_scene::Curve, b: &fieldform_scene::Curve) -> 
 /// A curve as the points a profile or a wall is built from, turning no more than `turn_degrees`
 /// at a joint. One rule for both, so a wall along a loop and a profile of the same loop are
 /// built from the same polyline; [`profile_loop_turning`] says why the floor is what it is.
+///
+/// **Sampled once per change to the curve, not once per reader.** An open block's panel asks
+/// which side of its loop is the inside on every frame, and a wall's chain samples every open
+/// curve in the document to answer: a thin loft of three sections among twelve curves spent
+/// about 39 ms of each frame here, with nothing moving. The curve itself is held beside its
+/// points and compared whole, so an edited one -- or another document's under the same id -- is
+/// sampled again and no stale points are ever handed back.
 fn sampled_to(curve: &fieldform_scene::Curve, turn_degrees: f64) -> Vec<Point3<f64>> {
+    type Sampled = std::collections::HashMap<(fieldform_scene::CurveId, u64), (fieldform_scene::Curve, Vec<Point3<f64>>)>;
+    static SAMPLED: std::sync::LazyLock<std::sync::Mutex<Sampled>> = std::sync::LazyLock::new(Default::default);
+    /// More curves than a document holds; past it the lot is dropped and sampled afresh.
+    const KEPT: usize = 1024;
+    let key = (curve.id, turn_degrees.to_bits());
+    if let Ok(kept) = SAMPLED.lock()
+        && let Some((of, points)) = kept.get(&key)
+        && of == curve
+    {
+        return points.clone();
+    }
+    let points = sampled_afresh(curve, turn_degrees);
+    if let Ok(mut kept) = SAMPLED.lock() {
+        if kept.len() >= KEPT && !kept.contains_key(&key) {
+            kept.clear();
+        }
+        kept.insert(key, (curve.clone(), points.clone()));
+    }
+    points
+}
+
+/// [`sampled_to`]'s work, with nothing kept.
+fn sampled_afresh(curve: &fieldform_scene::Curve, turn_degrees: f64) -> Vec<Point3<f64>> {
     let floor = (curve.length(0.5) * 1e-5).max(1e-4);
     curve.tessellate_to_angle(turn_degrees, floor)
 }
@@ -2800,6 +2830,24 @@ pub(crate) fn baked_normalization(profile: &Profile) -> Normalization {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **Kept points are the curve's own, and an edited curve is sampled again**: under one id,
+    /// a curve moved, moved back and asked at another angle answers each time as if nothing
+    /// had been kept.
+    #[test]
+    fn a_kept_sampling_is_the_curves_own_and_an_edit_samples_it_again() {
+        let id = fieldform_scene::CurveId::new();
+        let arch = |top: f64| {
+            let points = vec![Point3::origin(), Point3::new(10.0, top, 0.0), Point3::new(20.0, 0.0, 0.0)];
+            fieldform_scene::Curve::new(id, "arch", 2, points, vec![1.0; 3], vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], false)
+                .expect("a curve")
+        };
+        for (top, degrees) in [(10.0, 1.0), (10.0, 1.0), (25.0, 1.0), (10.0, 1.0), (10.0, 5.0), (10.0, 1.0)] {
+            let curve = arch(top);
+            assert_eq!(sampled_to(&curve, degrees), sampled_afresh(&curve, degrees), "top {top} at {degrees} degrees");
+        }
+        assert_ne!(sampled_to(&arch(10.0), 1.0), sampled_to(&arch(25.0), 1.0), "the edit is seen");
+    }
 
     /// A circle of `radius` about `at`, flattened into `sides` segments.
     fn circle(at: Point2<f64>, radius: f64, sides: usize) -> Profile {

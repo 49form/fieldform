@@ -553,7 +553,7 @@ fn main() {
 
         let roots = doc.folded_bodies(graph);
         let bodies: Vec<GraphField> =
-            roots.iter().map(|&r| GraphField::compile_graph(doc, &only_body(graph, r), 0.01).expect("compiles")).collect();
+            roots.iter().map(|&r| GraphField::compile_graph(doc, &only_body(graph, r), 0.01).expect("compiles").with_joins_read()).collect();
         let bounds = match fieldform_field::part_extent(doc, graph) {
             fieldform_field::Extent::Bounded { lo, hi } => (lo, hi),
             _ => panic!("{name}: unbounded; this gate wants a scene sphere"),

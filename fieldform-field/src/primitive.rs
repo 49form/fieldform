@@ -515,8 +515,21 @@ impl AxisCone {
         } else {
             (cb, db.sqrt())
         };
-        if len < 1e-12 {
-            return None;
+        // On the surface the offset is nought and has no direction, so the face's own normal is
+        // the answer: the slant's, square to the side, or the cap's -- what the offset's direction
+        // is everywhere that face is the nearest feature. The shader's `axis_cone_normal` does
+        // the same, where answering nought made a NaN of the hit's normal.
+        if len <= 1e-12 * (self.height + self.bottom_radius + self.top_radius) {
+            if cap_is_nearer {
+                return Some(Vector3::new(0.0, 0.0, if p.z < 0.0 { -1.0 } else { 1.0 }));
+            }
+            let side = [self.height, self.bottom_radius - self.top_radius];
+            let length = (side[0] * side[0] + side[1] * side[1]).sqrt();
+            if length < 1e-12 {
+                return None;
+            }
+            let across = radial_direction(p.coords).unwrap_or_else(Vector3::x) * (side[0] / length);
+            return Some(across + Vector3::new(0.0, 0.0, side[1] / length));
         }
         // The cap offset was measured with the two caps folded together, so its axial part
         // has to be unfolded back onto the side the point is actually on.
@@ -1923,6 +1936,27 @@ mod tests {
         let worst = gradient_deviation(&cone, &points, 1e-4);
         assert!(worst < 1e-6, "worst gradient deviation {worst}");
         assert_normals_match_the_gradient(&cone, &points, "cone");
+    }
+
+    /// **A point exactly on a cone's surface has that face's normal** (bug 206): the offset to
+    /// the nearest feature is nought there and has no direction. The shader answered nought,
+    /// which `normalize` made a NaN, and this answered `None`; both now give the face's own.
+    #[test]
+    fn a_point_on_a_cones_surface_has_its_faces_normal() {
+        let core = AxisCone { bottom_radius: 2.0, top_radius: 1.0, height: 2.0 };
+        let side = Vector3::new(2.0, 0.0, 1.0) / 5.0_f64.sqrt();
+        for (p, want) in [
+            (Point3::new(1.5, 0.0, 0.0), side),
+            (Point3::new(1.25, 0.0, 0.5), side),
+            (Point3::new(0.0, 1.5, 0.0), Vector3::new(0.0, side.x, side.z)),
+            (Point3::new(0.5, 0.0, 1.0), Vector3::z()),
+            (Point3::new(1.0, 0.0, -1.0), -Vector3::z()),
+        ] {
+            let (ca, cb, _) = core.features(p);
+            assert_eq!(ca[0].hypot(ca[1]).min(cb[0].hypot(cb[1])), 0.0, "{p} is on the surface");
+            let got = core.normal(p).unwrap_or_else(|| panic!("{p} has a normal"));
+            assert!((got - want).norm() < 1e-12, "{p}: {got} where the face's is {want}");
+        }
     }
 
     /// The apex case, which the two-radius form has to get right or a plain cone is unusable.

@@ -143,7 +143,7 @@ impl App {
         let mut pick: Option<Fault> = None;
         let mut thresholds = self.doc.validation;
         let mut only_errors = self.check.only_errors;
-        egui::Window::new("Check Model").open(&mut open).default_width(380.0).show(ctx, |ui| {
+        egui::Window::new("Check Model").collapsible(false).constrain_to(crate::app::dock::below_menu(ctx.content_rect())).open(&mut open).default_width(380.0).show(ctx, |ui| {
             if checking {
                 ui.label(egui::RichText::new("checking the surface…").weak());
             }
@@ -235,7 +235,7 @@ impl App {
         }
         let centre = Point3::from(points.iter().map(|p| p.coords).sum::<nalgebra::Vector3<f32>>() / points.len() as f32);
         let radius = points.iter().map(|p| (p - centre).norm()).fold(0.0f32, f32::max).max(1.0);
-        self.camera.frame(centre, radius);
+        self.camera.aim(centre, radius);
     }
 
     /// The marks on the cage: red always, amber while the panel is open or just after an edit.

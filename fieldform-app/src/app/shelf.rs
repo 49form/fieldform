@@ -5,8 +5,11 @@
 //! **The shelf is a person's own strip of commands, empty until they build it.** There is no
 //! default toolbar: a command goes on the shelf by being dragged there from a menu row or a
 //! palette row, comes off by its right-click menu, and the shelf keeps registry ids and nothing
-//! else, in the settings file. A command has no icon art yet, so it shows its name.
+//! else, in the settings file. A command has no icon art yet, so it shows its name. In the
+//! full-window layout it is a panel like the others (`app::dock`).
 
+use crate::app::dock::Dock;
+use crate::theme::chrome;
 use crate::*;
 
 /// What a menu row or a palette row carries while it is dragged toward the shelf.
@@ -36,7 +39,15 @@ impl App {
 
     /// Puts a command on the end of the shelf, if it is not there already.
     pub(crate) fn shelf_add(&mut self, id: &'static str) {
-        if self.tools.shelf.contains(&id) || commands::by_id(id).is_none() {
+        if commands::by_id(id).is_none() {
+            return;
+        }
+        // What is dropped on a shelf that was put away brings it back.
+        if !self.layout.shelf_open {
+            self.layout.shelf_open = true;
+            self.keep_places();
+        }
+        if self.tools.shelf.contains(&id) {
             return;
         }
         self.tools.shelf.push(id);
@@ -49,21 +60,25 @@ impl App {
         self.save_shelf();
     }
 
-    /// The shelf, under the menu bar: shown when it holds something, and as a place to drop onto
-    /// while a command is being dragged.
-    pub(crate) fn shelf_strip(&mut self, ui: &mut egui::Ui) {
-        let dragging = egui::DragAndDrop::has_payload_of_type::<ShelfItem>(ui.ctx());
+    /// The shelf's buttons, and a place to drop a command onto: the strip under the classic
+    /// layout's menu with no `panel`, or a panel's whole room, docked as it says.
+    pub(crate) fn shelf_strip(&mut self, ui: &mut egui::Ui, panel: Option<Dock>) {
+        let stacked = matches!(panel, Some(Dock::Left | Dock::Right));
         self.tools.shelf_drawn.clear();
-        if self.tools.shelf.is_empty() && !dragging {
-            return;
-        }
         let ctx = self.command_context();
         let shelf = self.tools.shelf.clone();
         let mut run: Option<&'static commands::Command> = None;
         let mut remove: Option<&'static str> = None;
         let mut drawn = Vec::new();
-        let (_, dropped) = ui.dnd_drop_zone::<ShelfItem, _>(egui::Frame::NONE.inner_margin(2.0), |ui| {
-            ui.horizontal_wrapped(|ui| {
+        let room = ui.available_rect_before_wrap();
+        let layout = if stacked {
+            egui::Layout::top_down_justified(egui::Align::Center)
+        } else {
+            egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true)
+        };
+        let shown = ui.horizontal(|ui| {
+            ui.set_min_width(ui.available_width());
+            ui.with_layout(layout, |ui| {
                 if shelf.is_empty() {
                     ui.label(egui::RichText::new("Drop a command here to keep it on the shelf").weak());
                 }
@@ -93,7 +108,13 @@ impl App {
             });
         });
         self.tools.shelf_drawn = drawn;
-        if let Some(item) = dropped {
+        // A panel takes a drop anywhere in it, the classic strip over its own buttons.
+        let zone = if panel.is_some() { room.union(shown.response.rect) } else { shown.response.rect };
+        let zone = ui.interact(zone, ui.id().with("shelf_drop"), egui::Sense::hover());
+        if zone.dnd_hover_payload::<ShelfItem>().is_some() {
+            ui.painter().rect_stroke(zone.rect, 0.0, egui::Stroke::new(1.5_f32, chrome::of(ui.visuals().dark_mode).brass), egui::StrokeKind::Inside);
+        }
+        if let Some(item) = zone.dnd_release_payload::<ShelfItem>() {
             self.shelf_add(item.0);
         }
         if let Some(id) = remove {

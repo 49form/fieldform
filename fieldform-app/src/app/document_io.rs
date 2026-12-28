@@ -89,19 +89,27 @@ impl App {
         };
 
         match fieldform_io::open(&path) {
-            Ok((doc, archive)) => {
+            Ok((mut doc, archive)) => {
                 let Some(part) = doc.parts.keys().next().copied() else {
                     self.warn("That document has no parts");
                     return;
                 };
-                let Some(cage) = doc
+                // A document with no cage at all is given the one a new document holds: the
+                // starting cube, named by no block, so nothing draws it and Create > Cage puts it
+                // back (item 193). The application always needs a cage to call active, and a
+                // document it saved has always held one; one written by anything else -- a
+                // script, another build, a generator of lofts -- need not, and a part of
+                // primitives, curves or imports needs none to be drawn. It was refused with
+                // "That document has no cage to edit", which named a need of the editor's, not a
+                // fault of the file's.
+                let cage = match doc
                     .parts
                     .get(&part)
                     .and_then(|p| p.graph.referenced_cages().first().copied())
                     .or_else(|| doc.cages.keys().next().copied())
-                else {
-                    self.warn("That document has no cage to edit");
-                    return;
+                {
+                    Some(cage) => cage,
+                    None => doc.add_cage(Cage::cube_of(DEFAULT_BODY_MM)),
                 };
 
                 self.note_document_replaced();

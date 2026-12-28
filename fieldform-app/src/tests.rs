@@ -1411,7 +1411,7 @@
     #[test]
     fn the_view_cube_controls_do_not_overlap_or_leave_the_viewport() {
         use crate::{
-            view_cube_controls_rect, view_cube_grid_rect, view_cube_home_rect,
+            view_cube_controls_rect, view_cube_grid_rect, view_cube_home_rect, view_cube_mode_rect,
             view_cube_projection_rect, view_cube_rect, VIEWCUBE_MIN_VIEWPORT,
         };
         use eframe::egui;
@@ -1425,6 +1425,7 @@
             ("home", view_cube_home_rect(cube)),
             ("projection", view_cube_projection_rect(cube)),
             ("grid", view_cube_grid_rect(cube)),
+            ("mode", view_cube_mode_rect(cube)),
         ];
         let all = view_cube_controls_rect(viewport);
         for (i, (name, rect)) in controls.iter().enumerate() {
@@ -7390,36 +7391,60 @@
         }
     }
 
-    /// The cube is a chamfered cube: twenty-six flat outlines, one for each region, each facing
-    /// along its own sign. A face is named once, an edge by the two faces that meet along it, a
-    /// corner by the three that meet at it -- and each is one polygon, so a corner is a shape the
-    /// cursor can be over rather than three slivers on three faces.
-    ///
-    /// A dead region -- one no outline names -- would be a target the user can see and cannot hit,
-    /// and it would be invisible in a screenshot.
+    /// The cube is one filleted surface and its twenty-six regions are parts of it: a face where
+    /// one coordinate is past the flat, an edge where two are, a corner where three. Every point of
+    /// every patch is on the surface and in the region it says, and all twenty-six have patches --
+    /// a region with none would be a target that cannot be seen or lit.
     #[test]
-    fn the_cube_has_twenty_six_flat_regions_each_facing_along_its_own_sign() {
-        use crate::view_cube::{region_outline, view_cube_regions, RegionKind};
+    fn the_cubes_surface_is_shared_out_among_twenty_six_regions() {
+        use crate::view_cube::{cube_field, cube_patches, region_of, view_cube_regions, RegionKind};
         let regions = view_cube_regions();
         let signs: HashSet<[i8; 3]> = regions.iter().map(|r| r.sign).collect();
         assert_eq!(signs.len(), 26, "six faces, twelve edges, eight corners");
         assert!(!signs.contains(&[0, 0, 0]), "the centre is not a region");
         let of_kind = |k: RegionKind| regions.iter().filter(|r| r.kind() == k).count();
-        assert_eq!(of_kind(RegionKind::Face), 6, "faces");
-        assert_eq!(of_kind(RegionKind::Edge), 12, "edges");
-        assert_eq!(of_kind(RegionKind::Corner), 8, "corners");
-        for region in regions {
-            let outline = region_outline(region);
-            let corners = if region.kind() == RegionKind::Corner { 3 } else { 4 };
-            assert_eq!(outline.len(), corners, "{:?}", region.sign);
-            // Flat, and facing its own sign: every vertex on one plane whose normal is the sign's.
-            let n = region.direction();
-            let depth = n.dot(&outline[0]);
-            assert!(depth > 0.5, "{:?} is not on the outside of the cube", region.sign);
-            for p in &outline {
-                assert!((n.dot(p) - depth).abs() < 1e-5, "{:?} is not flat", region.sign);
+        assert_eq!((of_kind(RegionKind::Face), of_kind(RegionKind::Edge), of_kind(RegionKind::Corner)), (6, 12, 8));
+        let patched: HashSet<[i8; 3]> = cube_patches().iter().map(|p| p.region.sign).collect();
+        assert_eq!(patched, signs);
+        for patch in cube_patches() {
+            // The middle of the patch: its boundary is shared with its neighbour.
+            let n = patch.points.len();
+            let rows = n / patch.across;
+            let middle = patch.points[(rows / 2) * patch.across + patch.across / 2];
+            assert_eq!(region_of(middle), patch.region);
+            for p in &patch.points {
+                assert!(cube_field(*p).abs() < 1e-5, "{p:?} is {} off the surface", cube_field(*p));
             }
         }
+    }
+
+    /// **Every region is outlined against every one it meets**: a face against its four edges, an
+    /// edge against two faces and two corners, a corner against three edges, each as one line.
+    #[test]
+    fn the_cubes_regions_are_each_outlined() {
+        use crate::view_cube::{region_borders, view_cube_regions, RegionKind};
+        assert_eq!(region_borders().len(), 48, "twelve edges beside two faces and eight corners beside three edges");
+        for region in view_cube_regions() {
+            let lines = region_borders().iter().filter(|b| b.regions.contains(&region)).count();
+            let meets = if region.kind() == RegionKind::Corner { 3 } else { 4 };
+            assert_eq!(lines, meets, "{}", region.name());
+        }
+    }
+
+    /// **The fillet leaves each face with no step in curvature.** Walked from the middle of a face
+    /// over an edge, the normal turns without a kink, and where the fillet begins it has hardly
+    /// begun to turn: a circular fillet turns at its full rate from the first step.
+    #[test]
+    fn the_cubes_edges_are_curvature_continuous() {
+        use crate::view_cube::{surface_point, FLAT};
+        let turned = |u: f32| {
+            let (_, n) = surface_point(nalgebra::Vector3::new(1.0, u, 0.0));
+            n.y.atan2(n.x)
+        };
+        assert!(turned(0.0).abs() < 1e-6 && turned(FLAT).abs() < 1e-6, "the flat is flat");
+        let step = (1.0 - FLAT) / 10.0;
+        assert!(turned(FLAT + step) < 0.02, "it leaves the face turning {} rad", turned(FLAT + step));
+        assert!((turned(1.0) - std::f32::consts::FRAC_PI_4).abs() < 1e-5, "half way round at the middle of the edge");
     }
 
     /// Every region has its own name, and the names say what they are: a face by itself, an edge
@@ -7442,40 +7467,6 @@
         assert_eq!(CubeRegion { sign: [1, 1, 1] }.name(), "Top · Back · Left");
     }
 
-    /// The area of a polygon given in order round it.
-    fn polygon_area(points: &[eframe::egui::Pos2]) -> f32 {
-        let twice: f32 = (0..points.len())
-            .map(|i| {
-                let (a, b) = (points[i], points[(i + 1) % points.len()]);
-                a.x * b.y - b.x * a.y
-            })
-            .sum();
-        twice.abs() * 0.5
-    }
-
-    /// The convex hull of some points, by Andrew's monotone chain.
-    fn convex_hull(mut pts: Vec<eframe::egui::Pos2>) -> Vec<eframe::egui::Pos2> {
-        pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-        let cross = |o: eframe::egui::Pos2, a: eframe::egui::Pos2, b: eframe::egui::Pos2| {
-            (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
-        };
-        let mut hull: Vec<eframe::egui::Pos2> = Vec::new();
-        for pass in 0..2 {
-            let start = hull.len();
-            for &p in &pts {
-                while hull.len() >= start + 2 && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
-                    hull.pop();
-                }
-                hull.push(p);
-            }
-            hull.pop();
-            if pass == 0 {
-                pts.reverse();
-            }
-        }
-        hull
-    }
-
     /// A spread of views of the cube, evenly over the sphere of directions, each with the usual up
     /// and a roll besides.
     fn cube_views(rect: eframe::egui::Rect) -> Vec<crate::view_cube::CubeView> {
@@ -7495,73 +7486,34 @@
         views
     }
 
-    /// **The regions on show tile the cube's outline, with no gap and no overlap.** This is what
-    /// makes the picture and the click one thing: there is no dead zone to aim at and see, and no
-    /// region lying over another to take the click meant for it. A convex solid seen
-    /// orthographically shows each front-facing polygon whole, so their areas add up to the
-    /// silhouette's -- the hull of the twenty-four vertices -- and a point inside it is over
-    /// exactly one of them.
+    /// **A point can be clicked exactly where the cube is drawn.** Inside the outline every point
+    /// is over a region and outside it none is, in every view, so there is no dead zone to aim at
+    /// and see, and nothing to click that is not there.
     #[test]
-    fn the_regions_on_show_tile_the_cubes_outline() {
-        use crate::view_cube::{point_in_convex_polygon, region_outline, screen_regions, view_cube_regions};
+    fn the_cube_can_be_clicked_exactly_where_it_is_drawn() {
+        use crate::view_cube::{point_in_convex_polygon, region_at, silhouette};
         use eframe::egui;
         let rect = egui::Rect::from_min_size(egui::pos2(300.0, 40.0), egui::vec2(100.0, 100.0));
         for (v, view) in cube_views(rect).iter().enumerate() {
-            let regions = screen_regions(view);
-            let all: Vec<egui::Pos2> = view_cube_regions()
-                .iter()
-                .flat_map(|r| region_outline(*r))
-                .map(|p| view.project(p))
-                .collect();
-            let hull = convex_hull(all);
-            let silhouette = polygon_area(&hull);
-            let covered: f32 = regions.iter().map(|r| polygon_area(&r.polygon)).sum();
-            // Nothing over anything: the pieces cannot add up to more than the whole.
-            assert!(covered <= silhouette * 1.001, "view {v}: {covered:.2} of {silhouette:.2} -- an overlap");
-            // And nothing missing, but for the sliver of a region within a few per cent of edge-on,
-            // which is left out on purpose.
-            assert!(covered >= silhouette * 0.96, "view {v}: {covered:.2} of {silhouette:.2} -- a gap");
-
-            // A grid of points over the square: those inside the outline are over a region, and
-            // not over two. The few that are not are the slivers left out on purpose.
-            let (mut inside, mut uncovered) = (0, 0);
-            for gx in 0..20 {
-                for gy in 0..20 {
-                    let p = egui::pos2(rect.min.x + 2.5 + gx as f32 * 4.9, rect.min.y + 2.5 + gy as f32 * 4.9);
-                    let covering = regions.iter().filter(|r| point_in_convex_polygon(p, &r.polygon)).count();
-                    assert!(covering <= 1, "view {v}: {p:?} is over {covering} regions");
-                    if point_in_convex_polygon(p, &hull) {
+            let outline = silhouette(view);
+            assert!(outline.len() >= 12, "view {v}: an outline of only {} points", outline.len());
+            let centre = rect.center();
+            // A point and a half either side of the outline, where the two could disagree.
+            for p in &outline {
+                let out = (*p - centre).normalized() * 1.5;
+                assert!(region_at(view, *p - out).is_some(), "view {v}: nothing just inside {p:?}");
+                assert!(region_at(view, *p + out).is_none(), "view {v}: something just outside {p:?}");
+            }
+            let mut inside = 0;
+            for gx in 0..10 {
+                for gy in 0..10 {
+                    let p = egui::pos2(rect.min.x + 5.0 + gx as f32 * 10.0, rect.min.y + 5.0 + gy as f32 * 10.0);
+                    if point_in_convex_polygon(p, &outline) {
                         inside += 1;
-                        uncovered += usize::from(covering == 0);
-                    } else {
-                        assert_eq!(covering, 0, "view {v}: {p:?} is outside the cube and over a region");
                     }
                 }
             }
-            assert!(inside > 50, "view {v}: the cube covers {inside} sample points");
-            assert!(uncovered * 100 <= inside * 6, "view {v}: {uncovered} of {inside} points inside the cube are over no region");
-        }
-    }
-
-    /// **The outline is one closed loop round the cube, in every view**, enclosing what the regions
-    /// cover. Stroked as a loop it has no ends to stick out of the corners, which are what a set
-    /// of separate segments showed.
-    #[test]
-    fn the_outline_is_one_closed_loop_round_the_cube() {
-        use crate::view_cube::{screen_regions, silhouette_loops};
-        use eframe::egui;
-        let rect = egui::Rect::from_min_size(egui::pos2(300.0, 40.0), egui::vec2(100.0, 100.0));
-        for (v, view) in cube_views(rect).iter().enumerate() {
-            let regions = screen_regions(view);
-            let loops = silhouette_loops(&regions);
-            assert_eq!(loops.len(), 1, "view {v}: {} loops", loops.len());
-            assert!(loops[0].len() >= 6, "view {v}: a loop of only {} points", loops[0].len());
-            let covered: f32 = regions.iter().map(|r| polygon_area(&r.polygon)).sum();
-            let enclosed = polygon_area(&loops[0]);
-            assert!(
-                (enclosed - covered).abs() <= covered * 0.02,
-                "view {v}: the loop encloses {enclosed:.1} and the regions cover {covered:.1}",
-            );
+            assert!(inside > 25, "view {v}: the cube covers {inside} sample points");
         }
     }
 
@@ -7570,51 +7522,45 @@
     /// ends together for every one, edges and corners as much as faces.
     #[test]
     fn seen_head_on_each_region_is_under_its_own_middle() {
-        use crate::view_cube::{region_at, screen_regions, view_cube_regions, CubeView};
+        use crate::view_cube::{anchor, region_at, view_cube_regions, CubeView};
         use eframe::egui;
         let rect = egui::Rect::from_min_size(egui::pos2(300.0, 40.0), egui::vec2(100.0, 100.0));
         for region in view_cube_regions() {
             let view = CubeView::looking(region.direction(), region.up(), rect);
-            let regions = screen_regions(&view);
-            let mine = regions.iter().find(|r| r.region == region).unwrap_or_else(|| panic!("{:?} is not on show head-on", region.sign));
-            let n = mine.polygon.len() as f32;
-            let middle = egui::pos2(
-                mine.polygon.iter().map(|p| p.x).sum::<f32>() / n,
-                mine.polygon.iter().map(|p| p.y).sum::<f32>() / n,
-            );
-            assert_eq!(region_at(&regions, middle), Some(region), "{:?}", region.sign);
-            assert!(polygon_area(&mine.polygon) > 20.0, "{:?} is too small to aim at: {:.1} points squared", region.sign, polygon_area(&mine.polygon));
+            assert_eq!(region_at(&view, view.project(anchor(region))), Some(region), "{:?}", region.sign);
         }
     }
 
-    /// **A corner is a target you can hit.** Seen along a corner's own direction it is a triangle
-    /// at the middle of the cube, and the smallest either kind ever shows -- an edge strip or a
-    /// corner on a face-on cube, where they are most foreshortened -- is still eight points
-    /// across. Held so that thinning the bevel to make the faces bigger cannot quietly take them
-    /// away: corners could not be selected at all when they were three slivers.
+    /// **A corner is a target you can hit.** On a face-on cube, where edges and corners are most
+    /// foreshortened, each is still eight points across. Held so that drawing the fillet in to make
+    /// the faces bigger cannot quietly take them away.
     #[test]
     fn the_smallest_region_a_view_can_show_is_still_a_target() {
-        use crate::view_cube::{screen_regions, view_cube_regions, CubeView, RegionKind};
+        use crate::view_cube::{region_at, view_cube_regions, CubeView, RegionKind};
         use eframe::egui;
         let rect = egui::Rect::from_min_size(egui::pos2(300.0, 40.0), egui::vec2(100.0, 100.0));
-        for kind in [RegionKind::Edge, RegionKind::Corner] {
-            let mut smallest = f32::MAX;
-            for region in view_cube_regions().into_iter().filter(|r| r.kind() == RegionKind::Face) {
-                // Face-on: the least a region of this kind ever shows, since each is foreshortened
-                // by every step it is turned from head-on.
-                let view = CubeView::looking(region.direction(), region.up(), rect);
-                for r in screen_regions(&view).iter().filter(|r| r.region.kind() == kind) {
-                    let xs = r.polygon.iter().map(|p| p.x);
-                    let ys = r.polygon.iter().map(|p| p.y);
-                    let across = |v: &mut dyn Iterator<Item = f32>| {
-                        let (lo, hi) = v.fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
-                        hi - lo
-                    };
-                    let (mut xs, mut ys) = (xs, ys);
-                    smallest = smallest.min(across(&mut xs).min(across(&mut ys)));
+        for face in view_cube_faces() {
+            let view = CubeView::looking(face.direction(), face.up(), rect);
+            let mut hits: std::collections::HashMap<[i8; 3], (egui::Rect, usize)> = Default::default();
+            for gx in 0..200 {
+                for gy in 0..200 {
+                    let p = egui::pos2(rect.min.x + gx as f32 * 0.5, rect.min.y + gy as f32 * 0.5);
+                    if let Some(r) = region_at(&view, p) {
+                        let at = hits.entry(r.sign).or_insert((egui::Rect::from_min_max(p, p), 0));
+                        at.0.extend_with(p);
+                        at.1 += 1;
+                    }
                 }
             }
-            assert!(smallest >= 8.0, "{kind:?}: the smallest shows {smallest:.1} points across face-on");
+            for region in view_cube_regions() {
+                let touches = (0..3).all(|k| face.sign[k] == 0 || region.sign[k] == face.sign[k]);
+                if !touches || region.kind() == RegionKind::Face {
+                    continue;
+                }
+                let (bounds, _) = hits.get(&region.sign).unwrap_or_else(|| panic!("{} is not on show", region.name()));
+                let across = bounds.width().min(bounds.height());
+                assert!(across >= 8.0, "{} shows {across:.1} points across face-on", region.name());
+            }
         }
     }
 
@@ -7629,8 +7575,9 @@
         for face in view_cube_faces() {
             let view = CubeView::looking(face.direction(), face.up(), rect);
             let frame = view.face_frame(face);
-            assert!(frame.along.x > 10.0 && frame.along.y.abs() < 1e-3, "{:?}: the text runs {:?}", face.sign, frame.along);
-            assert!(frame.up.y < -10.0 && frame.up.x.abs() < 1e-3, "{:?}: its letters rise {:?}", face.sign, frame.up);
+            let (along, up) = (frame.map(1.0, 0.0) - frame.map(0.0, 0.0), frame.map(0.0, 1.0) - frame.map(0.0, 0.0));
+            assert!(along.x > 10.0 && along.y.abs() < 1e-3, "{:?}: the text runs {along:?}", face.sign);
+            assert!(up.y < -10.0 && up.x.abs() < 1e-3, "{:?}: its letters rise {up:?}", face.sign);
         }
     }
 
@@ -7657,12 +7604,12 @@
         }
     }
 
-    /// **The label's glyphs lie within its face, in every view that shows it.** They are carried
-    /// onto the face by the face's own projection, so this is the check that "stuck to the face"
-    /// is true of every corner of every letter, turned as the cube turns.
+    /// **The label's glyphs lie within the flat of its face, in every view that shows it.** They are
+    /// carried onto the face by the face's own projection, so this is the check that "stuck to the
+    /// face" is true of every corner of every letter, turned as the cube turns.
     #[test]
     fn a_label_stays_inside_its_face_as_the_cube_turns() {
-        use crate::view_cube::{label_shape, point_in_convex_polygon, screen_regions, RegionKind};
+        use crate::view_cube::{label_shape, point_in_convex_polygon, FLAT};
         use eframe::egui;
         let rect = egui::Rect::from_min_size(egui::pos2(300.0, 40.0), egui::vec2(100.0, 100.0));
         let ctx = egui::Context::default();
@@ -7670,17 +7617,20 @@
         let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter().clone();
             for view in cube_views(rect).iter().step_by(3) {
-                for r in screen_regions(view).iter().filter(|r| r.region.kind() == RegionKind::Face && r.facing > 0.3) {
-                    let word = r.region.label().expect("a face has a label");
-                    let shape = label_shape(&painter, &view.face_frame(r.region), word, view.scale, egui::Color32::BLACK)
+                for face in view_cube_faces().into_iter().filter(|f| view.facing(*f) > 0.3) {
+                    let frame = view.face_frame(face);
+                    // A little past the flat: the fillet leaves it with no curvature to speak of.
+                    let e = FLAT + 0.04;
+                    let flat = [frame.map(-e, -e), frame.map(e, -e), frame.map(e, e), frame.map(-e, e)];
+                    let word = face.label().expect("a face has a label");
+                    let shape = label_shape(&painter, &frame, word, view.scale, egui::Color32::BLACK)
                         .expect("a label has glyphs");
                     let egui::Shape::Mesh(mesh) = shape else { panic!("a label is a mesh") };
                     for v in &mesh.vertices {
                         assert!(
-                            point_in_convex_polygon(v.pos, &r.polygon),
-                            "{word}: a glyph corner at {:?} is off its face {:?}",
+                            point_in_convex_polygon(v.pos, &flat),
+                            "{word}: a glyph corner at {:?} is off its face {flat:?}",
                             v.pos,
-                            r.polygon,
                         );
                     }
                     checked += 1;
@@ -7690,33 +7640,20 @@
         assert!(checked > 20, "only {checked} labels were checked");
     }
 
-    /// **The faces are colour-coded by the axis they face along -- X red, Y green, Z blue -- and the
-    /// edges by the axis they run along.** Seen head-on, where every face takes the lamp alike, each
-    /// leans toward its own colour by a clear margin; an edge leans toward the axis it has no sign
-    /// on, less than a face does, and a corner leans nowhere.
+    /// **The faces are colour-coded by the axis they face along -- X red, Y green, Z blue** -- and
+    /// the fillets pass from one colour to the next, so a corner is neutral.
     #[test]
     fn the_cube_is_colour_coded_by_axis() {
-        use crate::view_cube::{region_colour, CubeView};
-        use eframe::egui;
-        let rect = egui::Rect::from_min_size(egui::pos2(300.0, 40.0), egui::vec2(100.0, 100.0));
-        // How far the colour of a region leans toward channel `axis`: it over the greater of the
-        // other two. Red, green, blue for X, Y, Z.
-        let lean = |region: CubeRegion, axis: usize| {
-            let view = CubeView::looking(region.direction(), region.up(), rect);
-            let c = region_colour(region, &view, 0.0).to_srgba_unmultiplied();
-            let others = (0..3).filter(|k| *k != axis).map(|k| c[k]).max().unwrap_or(0);
-            i32::from(c[axis]) - i32::from(others)
+        use crate::view_cube::axis_tint;
+        let lean = |sign: [i8; 3], axis: usize| {
+            let c = axis_tint(CubeRegion { sign }.direction());
+            c[axis] - (0..3).filter(|k| *k != axis).map(|k| c[k]).fold(0.0, f32::max)
         };
         for (sign, axis) in [([-1i8, 0, 0], 0), ([0, 1, 0], 1), ([0, 0, 1], 2), ([1, 0, 0], 0), ([0, -1, 0], 1), ([0, 0, -1], 2)] {
-            let got = lean(CubeRegion { sign }, axis);
-            assert!(got >= 12, "the face {sign:?} leans only {got} toward its own colour");
+            assert!(lean(sign, axis) >= 50.0, "the face {sign:?} leans only {} toward its own colour", lean(sign, axis));
         }
-        // The edge where the X and Z faces meet runs along Y: green, but less than a face is.
-        let edge = lean(CubeRegion { sign: [-1, 0, 1] }, 1);
-        assert!((3..12).contains(&edge), "the Y edge leans {edge} toward green");
-        // A corner is the neutral one of the set.
         for axis in 0..3 {
-            assert!(lean(CubeRegion { sign: [1, 1, 1] }, axis) <= 2, "a corner leans toward {axis}");
+            assert!(lean([1, 1, 1], axis) <= 10.0, "a corner leans toward {axis}");
         }
     }
 
@@ -7724,52 +7661,34 @@
     /// shows through, and the region under the pointer comes forward.
     #[test]
     fn the_cube_is_a_little_clear_and_fills_in_when_hovered() {
-        use crate::view_cube::{region_colour, view_cube_regions, CubeView};
+        use crate::view_cube::{anchor, chrome, surface_colour, view_cube_regions, CubeView};
         use eframe::egui;
         let rect = egui::Rect::from_min_size(egui::pos2(300.0, 40.0), egui::vec2(100.0, 100.0));
+        let (room, base) = chrome();
         for region in view_cube_regions() {
             let view = CubeView::looking(region.direction(), region.up(), rect);
-            let rest = region_colour(region, &view, 0.0).a();
-            let hot = region_colour(region, &view, 1.0).a();
+            let at = |lit| surface_colour(room.as_ref(), base, &view, anchor(region), region.direction(), lit).a();
+            let (rest, hot) = (at(0.0), at(1.0));
             assert!((200..250).contains(&rest), "{:?} at rest has alpha {rest}", region.sign);
             assert_eq!(hot, 255, "{:?} hovered has alpha {hot}", region.sign);
         }
     }
 
-    /// **A label stays legible on the darkest its face gets, over the darkest ground there is.**
-    /// The cube is a little clear, so a face over the near-black viewport is darker than its own
-    /// colour, and a face turned away from the lamp darker still: the ink on it has to hold 4.5 to
-    /// 1 there. Composited the way the renderer blends, in the encoded values, over the viewport's
-    /// ground, (24, 26, 30), across a spread of views.
+    /// **A label stays legible whatever its face is mirroring.** Chrome is bright where it shows
+    /// the sky and near black where it shows the floor, so the ink is chosen by the face: against
+    /// any luminance it holds 4 to 1, and its edge is the opposite ink, for where the horizon
+    /// crosses a word.
     #[test]
-    fn a_label_stays_legible_on_its_face_over_the_darkest_ground() {
-        use crate::view_cube::{label_ink, region_colour, screen_regions, RegionKind};
-        use eframe::egui;
-        let rect = egui::Rect::from_min_size(egui::pos2(300.0, 40.0), egui::vec2(100.0, 100.0));
-        let luminance = |c: [f32; 3]| {
-            let lin = |v: f32| {
-                let v = v / 255.0;
-                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-            };
-            0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
-        };
-        let ground = [24.0_f32, 26.0, 30.0];
-        let ink = label_ink(1.0).to_srgba_unmultiplied();
-        let ink = [f32::from(ink[0]), f32::from(ink[1]), f32::from(ink[2])];
-        let mut worst = f32::MAX;
-        let mut checked = 0;
-        for view in cube_views(rect) {
-            for r in screen_regions(&view).iter().filter(|r| r.region.kind() == RegionKind::Face && r.facing > 0.4) {
-                let c = region_colour(r.region, &view, 0.0).to_srgba_unmultiplied();
-                let a = f32::from(c[3]) / 255.0;
-                let face = [0, 1, 2].map(|k| f32::from(c[k]) * a + ground[k] * (1.0 - a));
-                let (hi, lo) = (luminance(face).max(luminance(ink)), luminance(face).min(luminance(ink)));
-                worst = worst.min((hi + 0.05) / (lo + 0.05));
-                checked += 1;
-            }
+    fn a_label_stays_legible_whatever_its_face_mirrors() {
+        use crate::view_cube::{label_inks, luminance};
+        let lum = |c: eframe::egui::Color32| luminance([c.r(), c.g(), c.b()].map(f32::from));
+        let ratio = |a: f32, b: f32| (a.max(b) + 0.05) / (a.min(b) + 0.05);
+        for step in 0..=100 {
+            let face = step as f32 / 100.0;
+            let (ink, edge) = label_inks(1.0, face);
+            assert!(ratio(lum(ink), face) >= 4.0, "on {face}: {:.2} to 1", ratio(lum(ink), face));
+            assert!((lum(ink) > 0.5) != (edge.r() > 64), "on {face}: the edge is the ink's own colour");
         }
-        assert!(checked > 50, "only {checked} faces were checked");
-        assert!(worst >= 4.5, "the dimmest label reads {worst:.2} to 1 over the ground");
     }
 
     /// A hand on the camera takes it from a snap, so the snap does not put the eye back where it

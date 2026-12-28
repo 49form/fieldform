@@ -313,9 +313,15 @@ impl App {
                 });
             }
         });
-        // A fillet radius the node already carries stays with it; one being added
-        // starts from the tool's current setting.
-        let mut new_fillet = fillet.unwrap_or(self.next.blend_radius);
+        // A fillet radius the node already carries stays with it; one being added starts at a
+        // reach sized to the bodies it joins, asked for on the click that adds it.
+        let mut new_fillet = match fillet {
+            Some(kept) => kept,
+            None if new_continuity.is_some() => {
+                self.starting_reach(&new_operands).map_or(self.next.blend_radius, ParamRef::Literal)
+            }
+            None => self.next.blend_radius,
+        };
         // A chamfer's second leg, kept through a switch of shape: the kernel reads it only on a
         // chamfer (`Fillet::second_leg`), so switching to a round and back loses nothing.
         let mut new_second = second;
@@ -450,3 +456,25 @@ impl App {
         }
     }
 }
+
+impl App {
+    /// The reach a fillet starts at on these operands: a twentieth of the smaller one's longest
+    /// side, rounded. `None` where none of them lies in a box, and the tool's own number serves.
+    ///
+    /// **Sized to the bodies, not to the last fillet made** (the owner's ruling, 2026-12-27). A
+    /// reach near a body's own size is no fillet: the blend works from the distance to each
+    /// surface, so it swells a union and eats a subtraction whole.
+    fn starting_reach(&self, operands: &[Operand]) -> Option<f64> {
+        operands
+            .iter()
+            .filter_map(|slot| slot.source())
+            .filter_map(|id| self.body_extent(id).as_box())
+            .map(|(lo, hi)| (hi - lo).max())
+            .filter(|side| side.is_finite() && *side > 0.0)
+            .min_by(f64::total_cmp)
+            .map(|side| tidy_mm(side * STARTING_REACH))
+    }
+}
+
+/// A fillet's starting reach, as a share of the smaller body's longest side.
+const STARTING_REACH: f64 = 0.05;

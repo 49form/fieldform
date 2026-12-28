@@ -12,8 +12,9 @@ impl App {
     pub(crate) fn still_wants(&self) -> fieldform_gpu::StillWants {
         let environment = self.view.environment;
         let occlusion = self.view.idle_occlusion && self.view.quality.occlusion() && environment.wants_occlusion();
-        let catcher =
-            occlusion && self.view_lights().is_some_and(|rig| rig.plane.is_some() && !rig.points.is_empty());
+        let catcher = occlusion
+            && (self.view.ground_shadow
+                || self.view_lights().is_some_and(|rig| rig.plane.is_some() && !rig.points.is_empty()));
         let material =
             self.doc.parts.get(&self.active_part).and_then(|p| p.material.clone()).unwrap_or_default();
         let reflections = self.view.idle_reflections
@@ -243,10 +244,17 @@ impl App {
             lookup: &lookup,
             material,
             occlusion: self.view.idle_occlusion && self.view.quality.occlusion(),
+                ground: self.view.ground_shadow.then(|| self.pick_bounds().0.z),
             reflections: self.view.idle_reflections && self.view.quality.reflections(),
             exact_finish: self.view.quality.exact_finish(),
+            backdrop: self.layout.full_window,
+            grid: self.floor_grid(rect),
+            // With no drawing plane set, the grid is the floor under the part.
+            grid_on_floor: self.drawing_frame().is_none(),
             section_field: self.section_field(),
             environment: self.view.environment,
+            day: self.view.day,
+            brightness: self.view.brightness,
             paints,
             lights: self.view_lights(),
             max_pixels: self.view.quality.still_pixels(),
@@ -299,10 +307,18 @@ impl App {
     /// that way, and saying so each time filled the console with one sentence at the frame
     /// rate. The condition is continuous; the report is not.
     pub(crate) fn say_why_nothing_is_traced(&mut self) {
+        let traced = self.traced.error().map(str::to_string);
+        self.say_what_does_not_build(traced);
+    }
+
+    /// Says in the console why the part does not build, or failing that `traced`, the reason the
+    /// traced view gave, once each time it changes. The console is the only place either is said:
+    /// nothing is written over the picture.
+    pub(crate) fn say_what_does_not_build(&mut self, traced: Option<String>) {
         // **Every body on show as triangles is not a fault**: the trace was given nothing
         // because the meshes stand in for all of it, and a warning there stopped a script at
         // the line after a tessellation, for a viewport showing exactly what it was asked to.
-        let error = if self.traces_only_triangles() { None } else { self.traced.error().map(|e| e.to_string()) };
+        let error = if self.traces_only_triangles() { None } else { self.compile_error.clone().or(traced) };
         if error != self.console.traced_error_said {
             if let Some(why) = &error {
                 self.warn(why.clone());

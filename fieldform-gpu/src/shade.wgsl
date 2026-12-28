@@ -47,7 +47,8 @@ struct Shading {
     // rgb: what a miss shows, linear.
     background: vec4<f32>,
     // rgb: the selection outline, display-encoded — it is interface, not light, and is drawn
-    // over the tonemapped image so exposure never dims it. w: unused.
+    // over the tonemapped image so exposure never dims it. w: one where the background falls
+    // off from a pool of light (`backdrop_gain`).
     outline: vec4<f32>,
     // x: the selected body, or 0xffffffff.  y: frames already accumulated into `hdr`.
     // z: the outline's radius in texels of this frame.
@@ -63,6 +64,9 @@ struct Shading {
     // The light-and-shadow block's point lights, two rows each: xyz where it is and w how far it
     // reaches (nought, no dimming), then rgb its radiance. `paint_count.y` says how many.
     points: array<vec4<f32>, 10>,
+    // A grid behind the part (`FloorGrid`): a point of its plane and, in w, the pitch, nought for
+    // none; then its two axes, whose w are the distances from the eye the lines fade between.
+    grid: array<vec4<f32>, 3>,
 }
 
 // One body painted with a read in place of its light, or tinted over it by a draft read. See
@@ -487,6 +491,13 @@ fn encode_srgb(linear: vec3<f32>) -> vec3<f32> {
     return select(high, low, c <= vec3<f32>(0.0031308));
 }
 
+// The light a displayed colour stands for.
+fn decode_srgb(shown: vec3<f32>) -> vec3<f32> {
+    let low = shown / 12.92;
+    let high = pow((shown + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(high, low, shown <= vec3<f32>(0.04045));
+}
+
 // Whether this pixel is on the selection's outline: not of the selected body itself, but
 // within the outline's radius of a pixel that is. Drawn outside the body rather than as a tint
 // on it, so every pixel of a selected body keeps its own colour and a material can be judged
@@ -558,7 +569,6 @@ fn field_slice(pixel: vec2<u32>, index: u32, g: vec4<f32>) -> vec3<f32> {
     let width = camera.frame.x;
     let height = camera.frame.y;
     let value = g.x;
-    let spacing = max(camera.forward.w, 1e-6);
     var across = 0.0;
     var down = 0.0;
     if pixel.x + 1u < width && owners[index + 1u] == FIELD_PLANE {
@@ -571,12 +581,22 @@ fn field_slice(pixel: vec2<u32>, index: u32, g: vec4<f32>) -> vec3<f32> {
     } else if pixel.y > 0u && owners[index - width] == FIELD_PLANE {
         down = value - gbuffer[index - width].x;
     }
+    return field_paint(value, across, down);
+}
+
+// The colour of a field plane where it reads `value`, which rises `across` and `down` to the
+// next pixel each way: warm inside and cool outside, a line at every band and a heavier one every
+// fifth, the surface white.
+fn field_paint(value: f32, across: f32, down: f32) -> vec3<f32> {
+    let spacing = max(camera.forward.w, 1e-6);
     // Millimetres of reading a pixel, and so pixels a band.
     let rate = max(length(vec2<f32>(across, down)), spacing * 1e-4);
     let bands = value / spacing;
     let band = floor(bands);
     let odd = band - 2.0 * floor(band * 0.5) > 0.5;
-    var color = select(FIELD_OUTSIDE, FIELD_INSIDE, value < 0.0) * select(1.0, 0.9, odd);
+    // Every other band a shade darker, evened out where the bands come too close to be told apart.
+    let shade = mix(0.95, select(1.0, 0.9, odd), smoothstep(3.0, 6.0, spacing / rate));
+    var color = select(FIELD_OUTSIDE, FIELD_INSIDE, value < 0.0) * shade;
     let to_line = abs(fract(bands + 0.5) - 0.5) * spacing / rate;
     let to_fifth = abs(fract(bands / 5.0 + 0.5) - 0.5) * 5.0 * spacing / rate;
     let line = (1.0 - smoothstep(0.5, 1.5, to_line)) * smoothstep(3.0, 6.0, spacing / rate);
@@ -940,6 +960,111 @@ fn backdrop_shade(pixel: vec2<u32>, index: u32, hit: bool) -> f32 {
     return 1.0 - camera.catcher_look.x * (1.0 - lit) * rim;
 }
 
+// Whether the background is a light one, as in the day theme: the grid's ink is then dark and the
+// backdrop's falloff gentle, neither of which a setting of its own has to say.
+fn light_ground() -> bool {
+    return dot(shading.background.rgb, vec3<f32>(1.0 / 3.0)) > 0.25;
+}
+
+// **A backdrop that falls off from a pool of light**, where `outline.w` asks for one: twice the
+// background's colour a little above the middle, the colour itself half way out, two fifths of it
+// at the corners. Placed by `image_uv`, so a picture drawn in tiles is one picture.
+fn backdrop_gain(pixel: vec2<u32>) -> f32 {
+    if shading.outline.w <= 0.0 {
+        return 1.0;
+    }
+    let uv = image_uv(camera, f32(pixel.x) + 0.5, f32(pixel.y) + 0.5);
+    let size = image_size(camera);
+    let aspect = size.x / size.y;
+    let out = length(vec2<f32>(uv.x * aspect, uv.y - 0.16)) / length(vec2<f32>(aspect, 1.0));
+    if light_ground() {
+        return mix(1.08, 1.0, smoothstep(0.0, 0.55, out)) * mix(1.0, 0.86, smoothstep(0.55, 1.0, out));
+    }
+    return mix(2.0, 1.0, smoothstep(0.0, 0.55, out)) * mix(1.0, 0.4, smoothstep(0.55, 1.0, out));
+}
+
+// The grid's ink, linear, on a dark background and on a light one.
+const GRID_INK: vec3<f32> = vec3<f32>(0.30, 0.35, 0.44);
+const GRID_INK_ON_LIGHT: vec3<f32> = vec3<f32>(0.03, 0.04, 0.06);
+
+// Where the ray through `pixel` meets the grid's plane, in pitches along its two axes, and the
+// distance along the ray; a distance below nought where it does not.
+fn on_grid(pixel: vec2<u32>) -> vec3<f32> {
+    let ray = primary_ray(camera, pixel);
+    let along = shading.grid[1].xyz;
+    let across = shading.grid[2].xyz;
+    let normal = cross(along, across);
+    let facing = dot(ray.dir, normal);
+    if abs(facing) < 1e-6 {
+        return vec3<f32>(0.0, 0.0, -1.0);
+    }
+    let t = dot(shading.grid[0].xyz - ray.origin, normal) / facing;
+    let p = ray.origin + ray.dir * t - shading.grid[0].xyz;
+    return vec3<f32>(vec2<f32>(dot(p, along), dot(p, across)) / shading.grid[0].w, t);
+}
+
+// How much of a pixel a set of lines a pitch apart covers, given the point in pitches and a
+// pixel's width in them; faded out where the lines come closer than a few pixels.
+fn grid_lines(at: vec2<f32>, width: vec2<f32>) -> f32 {
+    let off = abs(fract(at + 0.5) - 0.5) / width;
+    let cover = clamp(vec2<f32>(1.2) - off, vec2<f32>(0.0), vec2<f32>(1.0));
+    let apart = cover * smoothstep(vec2<f32>(3.0), vec2<f32>(8.0), 1.0 / width);
+    return max(apart.x, apart.y);
+}
+
+// How much of the grid's ink is on the background at `pixel`: a line a pixel wide, every fifth
+// stronger and the two through the origin stronger again, all fading with distance from the eye.
+fn grid_ink(pixel: vec2<u32>) -> f32 {
+    if shading.grid[0].w <= 0.0 {
+        return 0.0;
+    }
+    let here = on_grid(pixel);
+    // The neighbours' points on the plane say how wide a pixel is there.
+    let right = on_grid(pixel + vec2<u32>(1u, 0u));
+    let below = on_grid(pixel + vec2<u32>(0u, 1u));
+    if here.z <= 0.0 || right.z <= 0.0 || below.z <= 0.0 {
+        return 0.0;
+    }
+    let width = max(abs(right.xy - here.xy) + abs(below.xy - here.xy), vec2<f32>(1e-6));
+    let axis = clamp(vec2<f32>(1.2) - abs(here.xy) / width, vec2<f32>(0.0), vec2<f32>(1.0));
+    let lines = max(0.06 * grid_lines(here.xy, width), 0.13 * grid_lines(here.xy / 5.0, width / 5.0));
+    let ink = max(lines, 0.32 * max(axis.x, axis.y));
+    return ink * (1.0 - smoothstep(shading.grid[1].w, shading.grid[2].w, here.z));
+}
+
+// **A faded field plane, painted over whatever is behind it**: its colour as displayed and how
+// much of it shows, nought where no ray of this pixel came to one. The march leaves the two past
+// the occlusion's words, and lets the ray go on behind the plane, so what is under this paint is
+// the body or the background that is really there.
+fn plane_over(pixel: vec2<u32>, index: u32) -> vec4<f32> {
+    // Only a picture asked for this way has the words written.
+    if !planes_fade() {
+        return vec4<f32>(0.0);
+    }
+    let width = camera.frame.x;
+    let height = camera.frame.y;
+    let readings = width * height;
+    let keeps = 2u * readings;
+    let keep = bitcast<f32>(extras[keeps + index]);
+    if keep <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let value = bitcast<f32>(extras[readings + index]);
+    var across = 0.0;
+    var down = 0.0;
+    if pixel.x + 1u < width && extras[keeps + index + 1u] != 0u {
+        across = bitcast<f32>(extras[readings + index + 1u]) - value;
+    } else if pixel.x > 0u && extras[keeps + index - 1u] != 0u {
+        across = value - bitcast<f32>(extras[readings + index - 1u]);
+    }
+    if pixel.y + 1u < height && extras[keeps + index + width] != 0u {
+        down = bitcast<f32>(extras[readings + index + width]) - value;
+    } else if pixel.y > 0u && extras[keeps + index - width] != 0u {
+        down = value - bitcast<f32>(extras[readings + index - width]);
+    }
+    return vec4<f32>(field_paint(value, across, down), keep);
+}
+
 fn measured_light(pixel: vec2<u32>, index: u32, p: vec3<f32>, n: vec3<f32>, t: f32) -> vec2<f32> {
     let own = unpack2x16float(extras[index]);
     if own.x >= 0.0 {
@@ -1024,13 +1149,37 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     // lighting is untouched -- the dome still lights and reflects in the part; only the backdrop
     // behind the silhouette goes.
     let transparent = shading.background.w > 0.5;
+    // Which channel rule this pixel is under, decided before its colour is: see the alpha below.
+    let no_outline = shading.frame.x == 0xffffffffu;
+    let covered = transparent || no_outline;
     // The background with the catcher's shadow on it, where there is one. A transparent picture
     // has no background to darken, so it carries no shadow either.
-    let backdrop_here = shading.background.rgb * backdrop_shade(pixel, index, hit);
+    let ground = mix(shading.background.rgb * backdrop_gain(pixel), select(GRID_INK, GRID_INK_ON_LIGHT, light_ground()), grid_ink(pixel));
+    let backdrop_here = ground * backdrop_shade(pixel, index, hit);
     var color = select(backdrop_here, vec3<f32>(0.0), transparent);
+    // How much of a field plane a ray rested on is there at this pixel; one everywhere else.
+    var keep = 1.0;
     if hit {
         if slice {
-            color = field_slice(pixel, index, g);
+            if planes_fade() {
+                let ray = primary_ray(camera, pixel);
+                keep = slice_keep(ray.origin + ray.dir * g.w);
+            }
+            // Painted colours are as displayed, so the two are mixed as displayed.
+            //
+            // **A sample that landed on the plane and one that missed it have to average into the
+            // same pixel**, and at the rim a still holds both. Where the alpha is coverage, the
+            // plane is that much of the pixel and the backdrop the rest, as at any silhouette; a
+            // transparent picture has no backdrop and keeps the colour's share alone. Where the
+            // alpha is the selection's outline, what is stored is the light of what is seen, as a
+            // miss stores it. Mixed any other way, a pixel whose last sample missed is put
+            // through the tonemap or the encode a second time, which drew the rim back dotted.
+            let shown = field_slice(pixel, index, g);
+            if covered {
+                color = select(mix(backdrop_here, shown, keep), shown * keep, transparent);
+            } else {
+                color = decode_srgb(mix(encode_srgb(backdrop_here), shown, keep));
+            }
         } else if paint >= 0 {
             color = paint_body(pixel, index, g, u32(paint));
         } else if normals {
@@ -1096,9 +1245,7 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     // never has a selection (`Look::transparent` says so outright, and an export draws no
     // interface). Coverage is one for a hit and nought for a miss, which averages to the
     // silhouette's fractional edge over the jittered frames.
-    let no_outline = shading.frame.x == 0xffffffffu;
-    let covered = transparent || no_outline;
-    let coverage = select(edge, select(0.0, 1.0, hit), covered);
+    let coverage = select(edge, select(0.0, keep, hit), covered);
     var mean = vec4<f32>(color, coverage);
     if accumulated > 0u {
         mean = mix(hdr[index], mean, 1.0 / (f32(accumulated) + 1.0));
@@ -1133,12 +1280,20 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
             let e = u32(tint);
             shown = mix(shown, draft_tint(normalize(g.xyz), e), shading.paints[e].params.z);
         }
+        let plane = plane_over(pixel, index);
         if transparent {
-            textureStore(present, vec2<i32>(pixel), vec4<f32>(shown, mean.a));
+            let alpha = plane.a + mean.a * (1.0 - plane.a);
+            let both = plane.rgb * plane.a + shown * mean.a * (1.0 - plane.a);
+            textureStore(present, vec2<i32>(pixel), vec4<f32>(both / max(alpha, 1e-6), alpha));
             return;
         }
-        let over = mix(encode_srgb(backdrop_here), shown, mean.a);
-        textureStore(present, vec2<i32>(pixel), vec4<f32>(over, 1.0));
+        // Where no sample hit, what accumulated is the background itself, floor shadow and all,
+        // and its mean is shown: this frame's alone would leave the floor the one sample of a
+        // still that is not averaged. An edge pixel takes this frame's, having no share of the
+        // mean it can call the background's.
+        let behind = select(backdrop_here, mean.rgb, mean.a <= 0.0);
+        let over = mix(encode_srgb(behind), shown, mean.a);
+        textureStore(present, vec2<i32>(pixel), vec4<f32>(mix(over, plane.rgb, plane.a), 1.0));
         return;
     }
 
@@ -1153,11 +1308,13 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     // at 0.74 and bend the ramp, so two faces 10 degrees apart would read further apart near
     // grazing than face on -- which is exactly the judgement this view exists to support. A miss
     // keeps the encode, because the background behind the silhouette is still a colour.
-    var encoded = select(encode_srgb(display), display, hit && painted);
+    var encoded = select(encode_srgb(display), display, hit && painted && !slice);
     if tint >= 0 {
         let e = u32(tint);
         encoded = mix(encoded, draft_tint(normalize(g.xyz), e), shading.paints[e].params.z);
     }
+    let plane = plane_over(pixel, index);
+    encoded = mix(encoded, plane.rgb, plane.a);
     encoded = mix(encoded, shading.outline.rgb, mean.a);
     textureStore(present, vec2<i32>(pixel), vec4<f32>(encoded, 1.0));
 }

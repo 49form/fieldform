@@ -815,90 +815,6 @@ impl App {
     }
 
 
-    /// The part's material: a preset to pick, with the channels underneath as the escape hatch.
-    ///
-    /// Under the part's name rather than in a block, because a material is a fact about the
-    /// part (D1): the whole part is aluminium, the way the whole part has a name. The preset
-    /// list is what a designer reaches for; the channels are for whoever knows what roughness
-    /// means, and are shown closed so they do not become the primary interface by accident
-    /// (the shading spec §7).
-    fn material_row(&mut self, ui: &mut egui::Ui) {
-        let material = self
-            .doc
-            .parts
-            .get(&self.active_part)
-            .and_then(|p| p.material.clone())
-            .unwrap_or_default();
-        // Derived from the channels, never stored — see `fieldform_scene::material`.
-        let label = material.preset_name().unwrap_or("Custom");
-        let mut next: Option<Material> = None;
-        ui.horizontal(|ui| {
-            ui.label("Preset:");
-            egui::ComboBox::from_id_salt("part_material")
-                .selected_text(label)
-                .show_ui(ui, |ui| {
-                    for preset in Material::presets() {
-                        let is_this = material.preset_name() == Some(preset.name);
-                        if ui
-                            .selectable_label(is_this, preset.name)
-                            .on_hover_text(preset.hint)
-                            .clicked()
-                        {
-                            next = Some(Material::from(preset.material));
-                        }
-                    }
-                });
-        });
-        egui::CollapsingHeader::new("Appearance")
-            .id_salt("part_appearance")
-            .show(ui, |ui| {
-                let mut m = material.clone();
-                let mut edited = false;
-                // **The kind is not offered here, only obeyed.** It decides which rows appear
-                // — clay has no flake, chrome has no lacquer — and it comes from the preset,
-                // which is how anyone actually chooses one: you pick "car paint", not "paint,
-                // and then these seven numbers". Offered as a control of its own it was a
-                // second way to say what the preset had already said, and the two could
-                // disagree on screen. `Material::with_kind` is still there for when there is a
-                // reason to expose it; nothing calls it today, and that is the honest state.
-                ui.horizontal(|ui| {
-                    // What the colour *is* depends on the kind: a metal's is its reflectance.
-                    ui.label(m.kind.color_label());
-                    // egui's picker works in linear light, which is what the material holds.
-                    let mut rgb = m.base_color.map(|c| c as f32);
-                    if egui::color_picker::color_edit_button_rgb(ui, &mut rgb).changed() {
-                        m.base_color = rgb.map(f64::from);
-                        edited = true;
-                    }
-                });
-                for slot in m.kind.channels() {
-                    let mut value = slot.get(&m);
-                    if channel(ui, slot.label(), &mut value, slot.range(), slot.hint()) {
-                        slot.set(&mut m, value);
-                        edited = true;
-                    }
-                }
-                if edited {
-                    next = Some(m.normalised());
-                }
-            });
-        if let Some(m) = next {
-            // The default is what `None` means; storing a copy of it would be a second
-            // description of one appearance.
-            self.set_part_material(if m == Material::default() { None } else { Some(m) });
-        }
-    }
-
-    /// Which room the part is lit by, as a row beside the material.
-    ///
-    /// **Beside the material because they are one question.** What a surface looks like is the
-    /// finish and the light together — chrome in a featureless room is a grey blob, and the
-    /// zebra environment exists precisely to be looked at *through* a chrome finish. It was in
-    /// the View menu, which meant judging a material was a trip across the window and back for
-    /// every comparison.
-    ///
-    /// Chosen through `set_environment` rather than by assignment, so the first use of a room
-    /// still bakes its maps and says so.
     /// Allow agent (the MCP server spec §9.1): off until a person turns it on, and then kept.
     /// A session started with `--agent-host` already belongs to an agent, so it has no choice to
     /// make and the row says whose it is.
@@ -918,29 +834,24 @@ impl App {
         }
     }
 
-    fn environment_row(&mut self, ui: &mut egui::Ui) {
-        let current = self.view.environment;
-        let mut next = None;
-        ui.horizontal(|ui| {
-            ui.label("Lighting:");
-            egui::ComboBox::from_id_salt("part_environment")
-                .selected_text(current.label())
-                .show_ui(ui, |ui| {
-                    for choice in fieldform_gpu::EnvironmentChoice::ALL {
-                        if ui
-                            .selectable_label(current == choice, choice.label())
-                            .on_hover_text(choice.hint())
-                            .clicked()
-                            && choice != current
-                        {
-                            next = Some(choice);
-                        }
-                    }
-                });
-        });
-        if let Some(choice) = next {
-            self.set_environment(choice);
+    pub(crate) fn toggle_ground_shadow(&mut self) {
+        if !self.view.quality.occlusion() {
+            self.warn("Display quality is Fast, which draws no shadows \u{2014} choose Balanced or Full first");
+            return;
         }
+        self.view.ground_shadow = !self.view.ground_shadow;
+        self.traced.invalidate(traced::Quality::Final);
+        let on = self.view.ground_shadow;
+        if !cfg!(test)
+            && let Err(why) = crate::settings::write("ground_shadow", serde_json::json!(on))
+        {
+            self.warn(format!("The ground shadow could not be kept: {why}"));
+        }
+        self.say(match (on, self.view.idle_occlusion) {
+            (true, true) => "Ground shadow once the view is still",
+            (true, false) => "Ground shadow on \u{2014} it shows once shadows are on",
+            (false, _) => "No ground shadow",
+        });
     }
 
     /// The parameter panel: docked, non-modal, and bound to the part being edited.
@@ -975,7 +886,14 @@ impl App {
             .resizable(true)
             .default_size(INSPECTOR_DEFAULT_WIDTH.min(widest))
             .size_range(INSPECTOR_MIN_WIDTH..=widest)
-            .show_inside(ui, |ui| {
+            .show_inside(ui, |ui| self.side_contents(ui, false));
+    }
+
+    /// What the side panel holds: the part, its blocks and the display settings, and in the
+    /// docked layout the console under them. `floating` is the full-window layout's drawer,
+    /// which leaves out what floats on its own there: the console, the part's heading and the
+    /// graph.
+    pub(crate) fn side_contents(&mut self, ui: &mut egui::Ui, floating: bool) {
                 // Text truncates rather than demanding room. A panel sized to its content moves
                 // its own divider whenever any string in it changes width — and strings in here
                 // change width constantly: a curve's summary carries its length, so dragging a
@@ -988,6 +906,7 @@ impl App {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                 // The console sits under the blocks and keeps its place while they scroll,
                 // which is what a command line is for: always there, never in the way.
+                if !floating {
                 egui::Panel::bottom("fieldform_console")
                     // Draggable along its top edge, so the log can be grown when there is
                     // something to read back through and shrunk when the blocks matter more.
@@ -997,6 +916,8 @@ impl App {
                     // log, so the newest reply is still readable with the panel dragged right down.
                     .size_range(CONSOLE_MIN_HEIGHT..=560.0)
                     .show_inside(ui, |ui| self.console(ui));
+                }
+                if !floating {
                 let part_name = self
                     .doc
                     .parts
@@ -1035,44 +956,11 @@ impl App {
                     .on_hover_text(why);
                 }
                 ui.separator();
-                // Pinned under the list rather than drawn after it.
-                //
-                // These used to sit inside the scroll area, below every block, so expanding
-                // one moved them down the panel. egui runs more than one pass while a block
-                // animates open, and it checks each pass against the last by *rectangle* — so
-                // a row that moves leaves its old rectangle to some other widget, which is
-                // reported as "changed id between passes" and painted over. Three widgets
-                // here, three markers in the corner.
-                //
-                // Two earlier attempts scoped the ids instead. The ids were never the problem:
-                // nothing was colliding, the row was moving. Reading the rectangles out of the
-                // log named the three widgets in a minute, which is what the backlog item said
-                // to do and what should have happened before either guess.
-                egui::Panel::bottom("display_settings").show_inside(ui, |ui| {
-                ui.separator();
-                // **One heading over all of it, and shut until it is wanted.** These are the
-                // settings for *looking* at the part rather than for what the part is — the
-                // finish and the room it is lit by -- and open they stood permanently between
-                // the block list and the bottom of the panel. Behind one expander they cost a
-                // line until somebody is judging a surface, which is the only time they are
-                // interesting at once. The mesh went to View and the draft read to Evaluate, as a
-                // block that reads one body (the owner, 2026-11-21).
-                //
-                // Material is inside rather than beside it for the same reason: a finish and
-                // the light on it are one question, and two headings a click apart taught that
-                // they were separate settings.
-                egui::CollapsingHeader::new("Display")
-                    .id_salt("display_settings_section")
-                    .show(ui, |ui| {
-                        ui.label(egui::RichText::new("Material").weak());
-                        self.material_row(ui);
-                        self.environment_row(ui);
-                        // Cage detail used to be a row here. It is View › Cage detail now, with
-                        // the other settings for how the part is looked at, and `display cage=`.
-                    });
-                });
+                }
                 // **Outside the scroll area, so it is at the top whichever view is shown.** The
                 // notebook and the graph are two views of one document; switching is not an edit.
+                let graph_here = !floating && self.doc.graph_layout.shown;
+                if !floating {
                 ui.horizontal(|ui| {
                     for (word, on) in [("notebook", false), ("graph", true)] {
                         if ui.selectable_label(self.doc.graph_layout.shown == on, if on { "Graph" } else { "Notebook" }).clicked() {
@@ -1080,10 +968,12 @@ impl App {
                         }
                     }
                 });
-                egui::ScrollArea::vertical().id_salt("blocks").scroll_source(if self.doc.graph_layout.shown { egui::scroll_area::ScrollSource::NONE } else { egui::scroll_area::ScrollSource::ALL }).show(ui, |ui| {
+                }
+                egui::ScrollArea::vertical().id_salt("blocks").scroll_source(if graph_here { egui::scroll_area::ScrollSource::NONE } else { egui::scroll_area::ScrollSource::ALL }).show(ui, |ui| {
 
-                if self.doc.graph_layout.shown {
-                    self.graph_panel(ui);
+                if graph_here {
+                    let height = (ui.clip_rect().height() - 36.0).max(160.0);
+                    self.graph_panel(ui, height);
                     return;
                 }
 
@@ -1095,7 +985,10 @@ impl App {
                 // boolean has two operands and only one of them could be its parent, so a
                 // strict tree would have to invent a hierarchy that the graph does not have.
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Blocks").weak());
+                    // The floating layout's panel says so in its title bar.
+                    if !floating {
+                        ui.label(egui::RichText::new("Blocks").weak());
+                    }
                     // **Only once there is something to undo.** A button offering to reset an
                     // order nobody has changed is a button that never does anything, and it would
                     // sit there in every document. Its presence is also the only indication that
@@ -1271,11 +1164,7 @@ impl App {
                 // parameter has already been written back and the "does anything still use
                 // this" question has the right answer.
                 self.record_parameter_edits();
-
-
-
                 });
-            });
     }
 }
 
@@ -1366,4 +1255,27 @@ fn cut_shape_row(
         }
     });
     new
+}
+
+/// Whether the settings file leaves the ground shadow on, which it also is with nothing saved.
+pub(crate) fn saved_ground_shadow() -> bool {
+    // A test never reads the person's own settings.
+    ground_shadow_of(if cfg!(test) { None } else { crate::settings::read() }.as_deref())
+}
+
+fn ground_shadow_of(settings: Option<&str>) -> bool {
+    crate::settings::entries(settings).get("ground_shadow").and_then(|v| v.as_bool()) != Some(false)
+}
+
+#[cfg(test)]
+mod shadow_tests {
+    use super::ground_shadow_of;
+
+    /// **The ground shadow is on until somebody turns it off**, and stays off once they have.
+    #[test]
+    fn the_ground_shadow_is_on_until_it_is_turned_off() {
+        assert!(ground_shadow_of(None));
+        assert!(ground_shadow_of(Some("{}")));
+        assert!(!ground_shadow_of(Some(r#"{"ground_shadow": false}"#)));
+    }
 }

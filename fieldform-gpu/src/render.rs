@@ -108,6 +108,10 @@ pub struct Camera {
     /// How far apart a field plane's bands are, in millimetres of the field's reading. See
     /// [`field_band_step`] for a spacing that suits a scene.
     pub field_step: f64,
+    /// Whether the field planes fade toward the rim of their disc, with what lies behind them
+    /// showing through, rather than standing as solid discs. A picture is asked this way; what a
+    /// ray is said to have hit is then what is behind the plane wherever the plane has faded.
+    pub field_fade: bool,
     /// Ambient occlusion and the key light's shadow, or `None` for neither this frame.
     ///
     /// On the camera because it is a per-frame choice about *this* trace rather than a fact
@@ -501,6 +505,7 @@ impl Camera {
             // Sectioning is something a viewer turns on, never a default.
             sections: Sections::none(),
             field_planes: 0,
+            field_fade: false,
             field_step: field_band_step(radius),
             // Likewise occlusion: a caller that wants a still asks for one.
             occlusion: None,
@@ -682,7 +687,7 @@ pub(crate) fn camera_uniform(
             camera.eye.y as f32,
             camera.eye.z as f32,
             // Which sections show the field, as the whole number the shader reads back.
-            f32::from(camera.field_planes),
+            f32::from(camera.field_planes) + if camera.field_fade && camera.field_planes != 0 { 256.0 } else { 0.0 },
         ],
         forward: [
             camera.forward.x as f32,
@@ -3402,7 +3407,8 @@ impl Renderer {
         // and the comparison against the CPU field is about where the surface is.
         let extras = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("extras"),
-            size: owner_bytes,
+            // With room for a faded field plane, which `march` writes past the occlusion.
+            size: 3 * owner_bytes,
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
@@ -3541,7 +3547,7 @@ pub fn render_units(
     let unowned: Vec<u32> = vec![u32::MAX; pixels as usize];
     let output = storage("output", bytemuck::cast_slice(&missed), true);
     let owners = storage("owners", bytemuck::cast_slice(&unowned), true);
-    let extras = storage("extras", bytemuck::cast_slice(&vec![0u32; pixels as usize]), false);
+    let extras = storage("extras", bytemuck::cast_slice(&vec![0u32; 3 * pixels as usize]), false);
     let reflections = storage("reflections", &[0u8; 16], false);
     let (readback, owners_back) = (back("readback", bytes), back("owners_readback", owner_bytes));
 
@@ -3669,7 +3675,7 @@ impl Renderer {
         // Bound because the field group binds them; the counting march never writes them.
         let output = buffer("stats-output", pixels * 16, storage);
         let owners = buffer("stats-owners", pixels * 4, storage);
-        let extras = buffer("stats-extras", pixels * 4, storage);
+        let extras = buffer("stats-extras", pixels * 12, storage);
         let reflections = buffer("stats-reflections", 16, storage);
         let steps = buffer("stats-steps", pixels * 4, storage | wgpu::BufferUsages::COPY_SRC);
         let exits = buffer("stats-exits", pixels * 4, storage | wgpu::BufferUsages::COPY_SRC);

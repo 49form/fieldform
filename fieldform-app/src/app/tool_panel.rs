@@ -227,7 +227,7 @@ impl App {
             // a row's height each and the title and footer down.
             let first = egui::Rect::from_min_size(pointer, egui::vec2(300.0, 70.0 + 26.0 * rows.len() as f32));
             let at = ctx.memory(|m| m.area_rect(window_id)).unwrap_or(first);
-            clear_of(at, self.screen_extent(block), ctx.content_rect())
+            clear_of(at, self.screen_extent(block), crate::app::dock::below_menu(ctx.content_rect()))
         });
         let fid = field_id(command.id);
         // What the drawing asked for, done once it has finished with the panel's borrow.
@@ -364,7 +364,7 @@ impl App {
     /// box with a corner behind the camera, where the rectangle would say nothing true.
     pub(crate) fn screen_extent(&self, id: NodeId) -> Option<egui::Rect> {
         let (lo, hi) = self.body_extent(id).as_box()?;
-        let rect = self.viewport_rect?;
+        let rect = self.layout.clear?;
         let aspect = rect.width() / rect.height().max(1.0);
         let mut out: Option<egui::Rect> = None;
         for corner in 0..8 {

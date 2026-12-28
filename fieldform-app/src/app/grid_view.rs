@@ -52,6 +52,34 @@ impl App {
         Some(PlaneGrid { translation, rotation, pitch, px_per_mm, centre, reach })
     }
 
+    /// The grid a perspective view stands the part on, painted behind it by the renderer so the
+    /// part hides what it covers: on the drawing plane where one is set, otherwise a floor at the
+    /// part's lowest point, the lines fading with distance from the eye. It is for seeing space
+    /// by; nothing snaps to it.
+    pub(crate) fn floor_grid(&self, rect: egui::Rect) -> Option<fieldform_gpu::FloorGrid> {
+        if !self.view.show_grid || self.camera.projection != Projection::Perspective || rect.height() <= 0.0 {
+            return None;
+        }
+        let (translation, rotation) = match self.drawing_frame() {
+            Some(frame) => {
+                let numbers = |r: &ParamRef| Some(self.resolve(*r));
+                fieldform_field::resolve_frame(&self.doc, self.part_graph(), &frame, &numbers).ok()?
+            }
+            None => (Vector3::new(0.0, 0.0, self.pick_bounds().0.z), Default::default()),
+        };
+        // The pitch is what the square view would choose at the model's distance.
+        let distance = f64::from((self.camera.eye - self.camera.scene_centre).norm()).max(1e-3);
+        let mm_per_px = 2.0 * 22.5_f64.to_radians().tan() * distance / f64::from(rect.height());
+        let single = |v: Vector3<f64>| -> [f32; 3] { v.cast::<f32>().into() };
+        Some(fieldform_gpu::FloorGrid {
+            origin: single(translation),
+            along: single(rotation * Vector3::x()),
+            across: single(rotation * Vector3::y()),
+            pitch: grid_pitch(mm_per_px.recip()) as f32,
+            fade: [(distance * 0.8) as f32, (distance * 2.6) as f32],
+        })
+    }
+
     /// Draws the grid, line by line, projected from the plane.
     ///
     /// A line on a plane projects to a line, so each is exact between its two ends however the
@@ -126,8 +154,9 @@ impl App {
 
         // And what one cell is, once, in the corner -- so the numbers have a unit without every
         // one of them carrying it.
+        let corner = self.layout.clear.unwrap_or(rect);
         painter.text(
-            egui::pos2(rect.right() - 8.0, rect.bottom() - 8.0),
+            egui::pos2(corner.right() - 8.0, corner.bottom() - 8.0),
             egui::Align2::RIGHT_BOTTOM,
             format!("grid {} mm", say(grid.pitch)),
             egui::FontId::proportional(11.0),
@@ -163,15 +192,12 @@ impl App {
     pub(crate) fn say_grid(&mut self) {
         if !self.view.show_grid {
             self.say("Grid off — nothing to snap to");
+        } else if self.camera.projection == Projection::Perspective {
+            self.say("Grid on — a floor grid here; snapping to it is in a square-on orthographic view");
         } else if self.drawing_plane == DrawingPlane::None {
             self.say(
                 "Grid on — it appears once a drawing plane is set and the view is \
                  orthographic. Hold Shift to snap to it",
-            );
-        } else if self.camera.projection != Projection::Orthographic {
-            self.say(
-                "Grid on — it shows in an orthographic view; the toggle is under the \
-                 ViewCube, left of this one",
             );
         } else {
             self.say(

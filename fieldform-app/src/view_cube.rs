@@ -11,9 +11,11 @@ use super::*;
 
 mod paint;
 mod shape;
+mod solid;
 
 pub(crate) use paint::*;
 pub(crate) use shape::*;
+pub(crate) use solid::*;
 
 // ---------------------------------------------------------------------------
 // ViewCube: orientation gizmo, upper-right of the viewport.
@@ -23,9 +25,9 @@ pub(crate) use shape::*;
 /// rest is room for it to turn in: its corners reach further than its faces do.
 const VIEWCUBE_SIZE: f32 = 110.0;
 const VIEWCUBE_MARGIN: f32 = 12.0;
-/// The gap between the two buttons under the cube, and the grid toggle's width.
+/// The gap between the buttons under and beside the cube, and the width of one under it.
 const VIEWCUBE_BUTTON_GAP: f32 = 6.0;
-const VIEWCUBE_GRID_BUTTON: f32 = 18.0;
+const VIEWCUBE_ROW_BUTTON: f32 = 26.0;
 
 /// Below this the viewport has no room to spare and the cube hides rather than sitting on top
 /// of geometry there is already too little of.
@@ -108,24 +110,36 @@ pub(crate) fn view_cube_rect(viewport: egui::Rect) -> egui::Rect {
     egui::Rect::from_min_max(min, max)
 }
 
-/// Where the Home button sits: just left of the cube, on its top row.
+/// Where the Home button sits: just left of the cube, at the top of a column of three whose
+/// middle one is level with the cube's middle.
 pub(crate) fn view_cube_home_rect(cube: egui::Rect) -> egui::Rect {
     let size = 18.0;
     egui::Rect::from_min_size(
-        egui::pos2(cube.min.x - size - 4.0, cube.min.y),
+        egui::pos2(cube.min.x - size - 4.0, cube.center().y - size * 1.5 - VIEWCUBE_BUTTON_GAP),
         egui::vec2(size, size),
     )
 }
 
-/// Where the projection toggle sits: under the cube, the left of a pair centred with the grid
-/// toggle.
+/// Where the projection toggle sits: under the cube, the middle of a row of three, the display
+/// mode to its left and the grid to its right.
 pub(crate) fn view_cube_projection_rect(cube: egui::Rect) -> egui::Rect {
-    let size = egui::vec2(26.0, 18.0);
-    let pair = size.x + VIEWCUBE_BUTTON_GAP + VIEWCUBE_GRID_BUTTON;
-    egui::Rect::from_min_size(
-        egui::pos2(cube.center().x - pair * 0.5, cube.max.y + 6.0),
-        size,
-    )
+    let size = egui::vec2(VIEWCUBE_ROW_BUTTON, 18.0);
+    egui::Rect::from_min_size(egui::pos2(cube.center().x - size.x * 0.5, cube.max.y + 6.0), size)
+}
+
+/// Where the display mode's button sits: under the cube, left of the projection toggle.
+pub(crate) fn view_cube_mode_rect(cube: egui::Rect) -> egui::Rect {
+    let projection = view_cube_projection_rect(cube);
+    projection.translate(egui::vec2(-(projection.width() + VIEWCUBE_BUTTON_GAP), 0.0))
+}
+
+/// What the display mode's button says.
+fn mode_letters(mode: ViewMode) -> &'static str {
+    match mode {
+        ViewMode::Polygon => "C",
+        ViewMode::Field => "F",
+        ViewMode::Overlay => "FC",
+    }
 }
 
 /// Where the grid toggle sits: under the cube, to the right of the projection toggle.
@@ -136,7 +150,7 @@ pub(crate) fn view_cube_grid_rect(cube: egui::Rect) -> egui::Rect {
     let projection = view_cube_projection_rect(cube);
     egui::Rect::from_min_size(
         egui::pos2(projection.max.x + VIEWCUBE_BUTTON_GAP, projection.min.y),
-        egui::vec2(VIEWCUBE_GRID_BUTTON, projection.height()),
+        projection.size(),
     )
 }
 
@@ -149,7 +163,7 @@ pub(crate) fn view_cube_grid_rect(cube: egui::Rect) -> egui::Rect {
 pub(crate) fn view_cube_roll_rects(cube: egui::Rect) -> (egui::Rect, egui::Rect) {
     let home = view_cube_home_rect(cube);
     let size = home.size();
-    let step = size.y + 6.0;
+    let step = size.y + VIEWCUBE_BUTTON_GAP;
     let at = |row: f32| egui::Rect::from_min_size(egui::pos2(home.min.x, home.min.y + step * row), size);
     (at(1.0), at(2.0))
 }
@@ -164,6 +178,7 @@ pub(crate) fn view_cube_controls_rect(viewport: egui::Rect) -> egui::Rect {
     cube.union(view_cube_home_rect(cube))
         .union(view_cube_projection_rect(cube))
         .union(view_cube_grid_rect(cube))
+        .union(view_cube_mode_rect(cube))
         .union(anticlockwise)
         .union(clockwise)
 }
@@ -201,6 +216,7 @@ pub(crate) fn view_cube_cover(camera: &OrbitCamera, viewport: egui::Rect, at: eg
         view_cube_home_rect(cube),
         view_cube_projection_rect(cube),
         view_cube_grid_rect(cube),
+        view_cube_mode_rect(cube),
         anticlockwise,
         clockwise,
     ]
@@ -210,7 +226,7 @@ pub(crate) fn view_cube_cover(camera: &OrbitCamera, viewport: egui::Rect, at: eg
         return CubeCover::Button;
     }
     let view = CubeView::new(camera, cube);
-    region_at(&screen_regions(&view), at).map_or(CubeCover::Nothing, CubeCover::Body)
+    region_at(&view, at).map_or(CubeCover::Nothing, CubeCover::Body)
 }
 
 /// A curled arrow for a quarter turn: three quarters of a circle with a head at its end, going
@@ -252,7 +268,8 @@ fn paint_roll_arrow(painter: &egui::Painter, rect: egui::Rect, clockwise: bool, 
 /// with the same sensitivity. Two widgets claiming one drag was what froze the cube: each
 /// believed it owned the camera's gesture and the viewport ended the cube's on its next frame.
 ///
-/// Returns the region clicked this frame, if one was.
+/// Returns the region clicked this frame, if one was, and sets `cycle` if the display mode's
+/// button was, which is the caller's to act on.
 ///
 /// The widget only has the camera, and clicking a *face* now means more than orienting: it sets
 /// the plane new curves are drawn on. Rather than hand it the whole application, it says what
@@ -265,6 +282,9 @@ pub(crate) fn show_view_cube(
     grid: &mut bool,
     on: &egui::Response,
     press: CubeCover,
+    mode: ViewMode,
+    cycle: &mut bool,
+    picture: Option<egui::TextureId>,
 ) -> Option<CubeRegion> {
     if viewport.width() < VIEWCUBE_MIN_VIEWPORT || viewport.height() < VIEWCUBE_MIN_VIEWPORT {
         return None;
@@ -273,7 +293,15 @@ pub(crate) fn show_view_cube(
     let home = view_cube_home_rect(rect);
     let projection_rect = view_cube_projection_rect(rect);
     let grid_rect = view_cube_grid_rect(rect);
+    let mode_rect = view_cube_mode_rect(rect);
     let (anticlockwise_rect, clockwise_rect) = view_cube_roll_rects(rect);
+    let mode_response = ui
+        .interact(mode_rect, ui.id().with("view_cube_mode"), egui::Sense::click())
+        .on_hover_text(format!(
+            "Showing {} — click or press Tab for {}",
+            mode.menu_label(),
+            mode.next().menu_label(),
+        ));
     let home_response = ui
         .interact(home, ui.id().with("view_cube_home"), egui::Sense::click())
         .on_hover_text("Home: the isometric view, framed on the scene");
@@ -297,14 +325,11 @@ pub(crate) fn show_view_cube(
     let grid_response = ui
         .interact(grid_rect, ui.id().with("view_cube_grid"), egui::Sense::click())
         .on_hover_text(match (*grid, camera.projection) {
-            (false, _) => "Grid hidden — click to show it on the drawing plane",
+            (false, _) => "Grid hidden — click to show it",
             (true, Projection::Orthographic) => {
                 "Grid on the drawing plane — click to hide. Shift snaps to it"
             }
-            (true, Projection::Perspective) => {
-                "Grid on, shown only in an orthographic view — the toggle to the left. \
-                 Click to hide"
-            }
+            (true, Projection::Perspective) => "Floor grid — click to hide",
         });
 
     // Clipped generously enough to take in the buttons, which sit outside the cube's own square.
@@ -312,13 +337,13 @@ pub(crate) fn show_view_cube(
         rect.union(home)
             .union(projection_rect)
             .union(grid_rect)
+            .union(mode_rect)
             .union(anticlockwise_rect)
             .union(clockwise_rect)
             .expand(4.0),
     );
 
     let view = CubeView::new(camera, rect);
-    let regions = screen_regions(&view);
 
     // Turning the cube is the viewport's tumble, begun on it: nothing is hovered while it runs,
     // so the region under the hand does not flicker as the cube turns beneath it.
@@ -326,7 +351,7 @@ pub(crate) fn show_view_cube(
     let hovered = if turning {
         None
     } else {
-        on.hover_pos().and_then(|pos| region_at(&regions, pos))
+        on.hover_pos().and_then(|pos| region_at(&view, pos))
     };
     if turning {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -336,7 +361,7 @@ pub(crate) fn show_view_cube(
     }
 
     let fade_id = ui.id().with("view_cube_warmth");
-    paint_cube(&painter, &view, &regions, |region| {
+    paint_cube(&painter, &view, picture, |region| {
         ui.ctx().animate_value_with_time(
             fade_id.with(region.sign),
             if hovered == Some(region) { 1.0 } else { 0.0 },
@@ -344,13 +369,15 @@ pub(crate) fn show_view_cube(
         )
     });
 
+    let look = crate::theme::chrome::of(ui.visuals().dark_mode);
+
     // Home: a house, drawn rather than typed, so it does not depend on the font having the
     // glyph.
-    paint_chip(&painter, home, home_response.hovered());
+    paint_chip(&painter, home, home_response.hovered(), look);
     let house = if home_response.hovered() {
-        egui::Color32::from_rgb(255, 214, 64)
+        look.hot
     } else {
-        egui::Color32::from_white_alpha(210)
+        look.chip_ink.gamma_multiply(0.82)
     };
     let c = home.center();
     let s = home.width() * 0.26;
@@ -374,12 +401,12 @@ pub(crate) fn show_view_cube(
 
     // The projection toggle, under the cube. Its icon is the thing it switches to, drawn
     // rather than lettered: converging lines for perspective, parallel ones for orthographic.
-    paint_chip(&painter, projection_rect, projection_response.hovered());
+    paint_chip(&painter, projection_rect, projection_response.hovered(), look);
     let is_ortho = camera.projection == Projection::Orthographic;
     let ink = if projection_response.hovered() {
-        egui::Color32::from_rgb(255, 214, 64)
+        look.hot
     } else {
-        egui::Color32::from_white_alpha(210)
+        look.chip_ink.gamma_multiply(0.82)
     };
     let p = projection_rect;
     let stroke = egui::Stroke::new(1.3_f32, ink);
@@ -400,22 +427,39 @@ pub(crate) fn show_view_cube(
         camera.projection = camera.projection.toggled();
     }
 
+    // The display mode, left of the projection toggle: lettered for what is on screen, F the
+    // field and C the cage.
+    paint_chip(&painter, mode_rect, mode_response.hovered(), look);
+    painter.text(
+        mode_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        mode_letters(mode),
+        egui::FontId::proportional(11.5),
+        if mode_response.hovered() {
+            look.hot
+        } else {
+            look.chip_ink.gamma_multiply(0.82)
+        },
+    );
+    *cycle |= mode_response.clicked();
+
     // The grid toggle, beside the projection toggle: a lattice of two lines each way. A
     // switch shows its state, so it is bright while the grid is on and dim while it is off —
     // and half-dim while the grid is on but the view is perspective, where it is not drawn,
     // which is the case that would otherwise read as the switch being broken.
-    paint_chip(&painter, grid_rect, grid_response.hovered());
+    paint_chip(&painter, grid_rect, grid_response.hovered(), look);
     let ink = if grid_response.hovered() {
-        egui::Color32::from_rgb(255, 214, 64)
+        look.hot
     } else if *grid && is_ortho {
-        egui::Color32::from_white_alpha(210)
+        look.chip_ink.gamma_multiply(0.82)
     } else if *grid {
-        egui::Color32::from_white_alpha(120)
+        look.chip_ink.gamma_multiply(0.47)
     } else {
-        egui::Color32::from_white_alpha(70)
+        look.chip_ink.gamma_multiply(0.28)
     };
     let stroke = egui::Stroke::new(1.2_f32, ink);
-    let lattice = grid_rect.shrink(5.0);
+    // Square, whatever the button's shape.
+    let lattice = egui::Rect::from_center_size(grid_rect.center(), egui::Vec2::splat(grid_rect.height() - 10.0));
     painter.rect_stroke(lattice, 0.0, stroke, egui::StrokeKind::Middle);
     for t in [1.0 / 3.0, 2.0 / 3.0] {
         let x = lattice.min.x + lattice.width() * t;
@@ -438,12 +482,12 @@ pub(crate) fn show_view_cube(
     // is the view's.
     for (response, clockwise) in [(&anticlockwise_response, false), (&clockwise_response, true)] {
         let ink = if response.hovered() {
-            egui::Color32::from_rgb(255, 214, 64)
+            look.hot
         } else {
-            egui::Color32::from_white_alpha(210)
+            look.chip_ink.gamma_multiply(0.82)
         };
         let rect = if clockwise { clockwise_rect } else { anticlockwise_rect };
-        paint_chip(&painter, rect, response.hovered());
+        paint_chip(&painter, rect, response.hovered(), look);
         paint_roll_arrow(&painter, rect, clockwise, ink);
         if response.clicked() {
             camera.begin_roll(if clockwise { -90.0 } else { 90.0 });

@@ -591,3 +591,164 @@ pub(crate) fn pattern_join_divisor(
     let steepest = (summed as f64).powf(1.0 / exponent);
     steepest + (steepest - 1.0) * taper
 }
+
+/// Whether a rounded pattern reads the distance to its own join outside itself ([`join_bound`])
+/// rather than its form over [`pattern_join_divisor`].
+///
+/// **Only where every copy is read.** The distance to the join depends on each copy within a
+/// radius of the *nearest* one, and a window promises only the copies within a radius of the
+/// *surface*: far out, a copy the window leaves off can be nearly as near as the nearest, and a
+/// reading that did not know of it would claim room there is not. A grid is left as it was, its
+/// window being two. So is a part with critical marks, whose divisor was proved for the form.
+///
+/// **And only where nothing above it reads it anywhere but at its own surface**
+/// ([`read_at_its_surface`]). A longer reading leaves the pattern where it is and moves whatever
+/// is made from the reading: a fillet that rounds it into something else, an offset, a cut whose
+/// floor is so far inside it. Those shapes were drawn from the divided form and are left so.
+///
+/// Asked of the graph by the field, the shader and the shading's scale, so that the three cannot
+/// come to different answers.
+pub fn pattern_reads_its_join(
+    document: &Document,
+    graph: &Graph,
+    pattern: NodeId,
+    layout: &crate::PatternLayout,
+    radius: f64,
+) -> bool {
+    let Some(fieldform_scene::Node::Pattern { input, .. }) = graph.node(pattern) else {
+        return false;
+    };
+    let Some(input) = input.source() else {
+        return false;
+    };
+    graph.critical().is_empty()
+        && !matches!(layout.shape, crate::PatternShape::Grid { .. })
+        && 2 * super::pattern_reach_in(document, graph, input, layout, radius) + 1
+            >= layout.total as usize
+        && read_at_its_surface(graph, pattern, 0)
+}
+
+/// Whether every block above `node` uses only which side of its surface a point is on, or how
+/// deep inside it, so that a longer reading outside it moves none of their surfaces.
+///
+/// A rounded cut and a rounded overlap are here, since both of their operands are nought or less
+/// all along the fillet. A rounded union is not: its fillet stands outside both. Taken away from
+/// something, a pattern is read from inside, where [`join_bound`] is the divided form still and
+/// the shading has to scale by the divisor.
+///
+/// A list of what may, so that a block nobody has thought about keeps the divided form.
+fn read_at_its_surface(graph: &Graph, node: NodeId, depth: usize) -> bool {
+    use fieldform_scene::{BooleanOp, Node};
+    // A graph that cycles is refused, but not before this is asked.
+    if depth > 256 {
+        return false;
+    }
+    graph.nodes().filter(|(_, reader)| reader.inputs().contains(&node)).all(|(id, reader)| {
+        let first_only = |inputs: &[fieldform_scene::Operand]| {
+            inputs.iter().skip(1).all(|slot| slot.source() != Some(node))
+        };
+        let may = match reader {
+            Node::Boolean { op: BooleanOp::Difference, inputs }
+            | Node::Blend { op: BooleanOp::Difference, inputs, .. } => first_only(inputs),
+            Node::Boolean { .. } | Node::Blend { op: BooleanOp::Intersection, .. } => true,
+            Node::Blend { fillet, .. } | Node::Pattern { fillet, .. } => fillet.is_plainly_hard(),
+            Node::Transform { .. }
+            | Node::Scale { .. }
+            | Node::Mirror { .. }
+            | Node::Twist { .. }
+            | Node::Attract { .. } => true,
+            _ => false,
+        };
+        may && read_at_its_surface(graph, id, depth + 1)
+    })
+}
+
+/// How many of a rounded pattern's nearest copies [`join_bound`] reads one by one.
+///
+/// The rest are taken as near as the farthest of these. Eight because that is two vectors of
+/// the shader's, and because more than eight within a radius of the nearest is a place where the
+/// copies have run into each other, as blades do at the axis they are turned about.
+pub(crate) const JOIN_KEPT: usize = 8;
+
+/// The nearest [`JOIN_KEPT`] readings a rounded pattern has met, least first.
+#[derive(Clone, Copy)]
+pub(crate) struct NearestCopies([f64; JOIN_KEPT]);
+
+impl NearestCopies {
+    pub(crate) fn none() -> Self {
+        Self([f64::INFINITY; JOIN_KEPT])
+    }
+
+    #[inline]
+    pub(crate) fn offer(&mut self, mut value: f64) {
+        for kept in &mut self.0 {
+            let least = kept.min(value);
+            value = kept.max(value);
+            *kept = least;
+        }
+    }
+}
+
+/// A rounded pattern's value, from its form `h`, the readings of its nearest copies, how many
+/// copies there are past those, and the divisor its form is owed.
+///
+/// **Outside, how far every reading has to fall together for the form to read nought**, which is
+/// the max-norm distance to the join in the space of the copies' readings: the form rises in each
+/// of them, so falling together is the soonest way there. With `a` the least reading and `e` the
+/// others' excess over it, that is `a − k + τ` where
+///
+/// ```text
+/// Σ (τ − eᵢ)₊ⁿ = kⁿ          τ in [k / W^(1/n), k]
+/// ```
+///
+/// No reading rises faster than a distance, so neither does this and it claims no more room than
+/// there is -- [`blend_bound`]'s argument for any number of operands. The divided form is a bound
+/// by the same argument and a poor one: by √41 for a ring of forty-one, wherever the point stands.
+///
+/// The copies past the nearest [`JOIN_KEPT`] are taken to read what the farthest of those does.
+/// They read no less, so the sum is no smaller than it should be and `τ` no larger; and an order
+/// statistic moves no faster than the readings do.
+///
+/// `τ` is found from above by Newton's steps, which on a norm -- convex, and rising -- never pass
+/// it. **The last step is not divided by the slope.** The norm rises at least one for one, so
+/// falling by the whole of what is left lands at or below `τ`, and the answer is a bound however
+/// few steps came before it.
+///
+/// **Inside it is the divided form, as it always was.** The distance would be as good a bound
+/// there, but a fillet that cuts into a pattern reads its inside, and a truer reading would move
+/// that fillet's surface.
+pub(crate) fn join_bound(
+    h: f64,
+    k: f64,
+    nearest: &NearestCopies,
+    past: usize,
+    exponent: f64,
+    divisor: f64,
+) -> f64 {
+    let divided = h / divisor;
+    if h <= 0.0 {
+        return divided;
+    }
+    let least = nearest.0[0];
+    let excess = |i: usize| nearest.0[i] - least;
+    let mut tau = k;
+    for step in 0..JOIN_STEPS {
+        let (mut sum, mut slope) = (0.0f64, 0.0f64);
+        for i in 0..JOIN_KEPT {
+            let x = tau - excess(i);
+            if x > 0.0 {
+                let of = if i + 1 == JOIN_KEPT { 1.0 + past as f64 } else { 1.0 };
+                let lower = x.powf(exponent - 1.0);
+                slope += of * lower;
+                sum += of * lower * x;
+            }
+        }
+        let norm = sum.powf(1.0 / exponent);
+        let slope = slope / norm.powf(exponent - 1.0);
+        tau -= (norm - k) / if step + 1 < JOIN_STEPS { slope } else { 1.0 };
+    }
+    divided.max(least - k + tau.max(k / divisor))
+}
+
+/// How many steps [`join_bound`] takes, the safe one included.
+const JOIN_STEPS: usize = 4;

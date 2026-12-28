@@ -340,6 +340,16 @@ pub(crate) const PROPAGATED_COLOR: egui::Color32 = egui::Color32::from_rgb(80, 2
 pub(crate) const HOVER_COLOR: egui::Color32 = egui::Color32::from_rgb(220, 225, 230);
 pub(crate) const HOVER_FILL: egui::Color32 = egui::Color32::from_rgba_premultiplied(60, 62, 65, 45);
 
+/// What is chosen, in the yellow that reads against the theme's viewport.
+pub(crate) fn selection_colour(day: bool) -> egui::Color32 {
+    if day { egui::Color32::from_rgb(190, 120, 0) } else { SELECTION_COLOR }
+}
+
+/// What is pointed at: near white on the night viewport, near black on the day one.
+pub(crate) fn hover_colour(day: bool) -> egui::Color32 {
+    if day { egui::Color32::from_rgb(40, 40, 46) } else { HOVER_COLOR }
+}
+
 /// Draws a face outline as independent line segments rather than relying on
 /// `convex_polygon`'s built-in stroke. A polygon's stroke needs a miter-join computation at
 /// each corner, which blows up (drawing a stray line off to infinity) when the polygon is

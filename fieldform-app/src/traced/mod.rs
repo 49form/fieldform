@@ -295,7 +295,7 @@ struct Marching {
 static SHADER_WORKERS: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(Vec::new());
 
 /// Keeps a worker's handle until closing joins it, dropping the handles of those already done.
-fn keep_shader_worker(worker: std::thread::JoinHandle<()>) {
+pub(crate) fn keep_shader_worker(worker: std::thread::JoinHandle<()>) {
     let mut workers = SHADER_WORKERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     workers.retain(|w| !w.is_finished());
     workers.push(worker);
@@ -683,6 +683,9 @@ pub struct View<'a> {
     /// Whether a settled frame measures occlusion and the key light's shadow. A view setting,
     /// so it is here beside the section rather than in the document.
     pub occlusion: bool,
+    /// The height of the floor that catches the part's shadow in a settled frame, or `None` for
+    /// no floor. A view setting, and nothing without `occlusion`.
+    pub ground: Option<f64>,
     /// Whether a settled frame traces reflections: one more march from each hit pixel along the
     /// direction the material's mirror-like lobe reflects, and what it finds substituted for the
     /// environment the lobe would otherwise show (backlog item 54). A view setting beside
@@ -693,12 +696,26 @@ pub struct View<'a> {
     /// `DisplayQuality::exact_finish`. A still's always do; a draft's do while they fit its
     /// budget ([`DraftFinish`]).
     pub exact_finish: bool,
+    /// Whether what the part stands against is a pool of light rather than one flat colour: the
+    /// full-window layout's. The viewport's alone; a saved picture keeps the flat colour.
+    pub backdrop: bool,
+    /// The grid behind the part, in a perspective view with the grid on. The viewport's alone.
+    pub grid: Option<fieldform_gpu::FloorGrid>,
+    /// Whether [`Self::grid`] is the floor under the part rather than a plane somebody set. Such a
+    /// grid stands at the lowest point drawn, wherever that has been read
+    /// (`offscreen::floor_under`), and at the height it was given until then.
+    pub grid_on_floor: bool,
     /// The sections that show the field across their planes rather than cutting solid, and the
     /// spacing of its bands; `None` when every section cuts solid. See [`SectionField`].
     pub section_field: Option<SectionField>,
     /// The room the part sits in. A view setting like the section: it changes what is seen and
     /// nothing about the part, and two views of one document may light it differently.
     pub environment: EnvironmentChoice,
+    /// Whether the window is in the day theme, whose background is near white.
+    pub day: bool,
+    /// How bright the picture is drawn, one being what the room gives: the part's exposure and
+    /// the background with it.
+    pub brightness: f32,
     /// The bodies painted with a surface read in place of their light -- isophotes, highlight
     /// lines, a curvature map -- or tinted over it by a draft read, by their place among the
     /// bodies drawn. Document blocks, so a
@@ -755,10 +772,16 @@ struct ViewKey {
     selected: Option<u32>,
     material: Material,
     occlusion: bool,
+    ground: Option<f64>,
     reflections: bool,
     exact_finish: bool,
+    backdrop: bool,
+    grid: Option<fieldform_gpu::FloorGrid>,
+    grid_on_floor: bool,
     section_field: Option<SectionField>,
     environment: EnvironmentChoice,
+    day: bool,
+    brightness: f32,
     paints: Vec<fieldform_gpu::BodyPaint>,
     lights: Option<fieldform_gpu::Rig>,
     max_pixels: u32,
@@ -794,10 +817,16 @@ impl ViewKey {
             selected,
             ref material,
             occlusion,
+            ground,
             reflections,
             exact_finish,
+            backdrop,
+            grid,
+            grid_on_floor,
             section_field,
             environment,
+            day,
+            brightness,
             ref paints,
             ref lights,
             max_pixels,
@@ -815,10 +844,16 @@ impl ViewKey {
             selected,
             material: material.clone(),
             occlusion,
+            ground,
             reflections,
             exact_finish,
+            backdrop,
+            grid,
+            grid_on_floor,
             section_field,
             environment,
+            day,
+            brightness,
             paints: paints.clone(),
             lights: lights.clone(),
             max_pixels,
@@ -1069,6 +1104,9 @@ pub struct TracedView {
     display: Vec<(u64, egui::TextureId)>,
     /// What the last frame drew, so an identical request accumulates instead of starting over.
     last_view: Option<ViewKey>,
+    /// The lowest point of what is drawn, which the floor stands under, and what it was read for.
+    /// See [`offscreen::floor_under`].
+    floor: Option<offscreen::Floor>,
     /// The buffer the next frame's parameter values are resolved into. See [`note_view`].
     spare_values: Vec<f32>,
     /// When the view last changed, for the tier switch.

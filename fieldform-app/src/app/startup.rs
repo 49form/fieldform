@@ -66,6 +66,10 @@ impl App {
             interface.request_repaint();
         });
 
+        // **The chrome look, over the system's choice of theme**: day or night is the person's
+        // setting here, kept from one session to the next.
+        crate::theme::wear(&cc.egui_ctx, crate::app::appearance::saved_day());
+
         // **Which GPU is actually doing the work, said once at startup.**
         //
         // This machine has six adapters — an AMD 780M and an NVIDIA RTX A500, each through both
@@ -78,36 +82,6 @@ impl App {
         // things worth doing, because every number measured on this application is ambiguous
         // without it. egui_wgpu already logs the adapters it *found*; nothing said which one it
         // took.
-        // **Every button wears an outline, so a button looks like one before it is clicked.**
-        //
-        // egui draws an inactive widget with no stroke by default, which makes a toggle read as
-        // a label until the pointer is over it — reported of the box's Ratio toggle, and true of
-        // every mode switch in every block. The rule is one grey outline when idle and the
-        // accent when the thing it names is on, said here once rather than per widget: a style
-        // set at the widget is a style the next widget will not have.
-        //
-        // `inactive` is the resting state and `open` is a menu button whose menu is up; both get
-        // the grey. `hovered` and `active` keep egui's own brighter strokes, which are the
-        // feedback that the pointer is on it. `selected` is the blue.
-        let mut style = (*cc.egui_ctx.global_style()).clone();
-        {
-            let w = &mut style.visuals.widgets;
-            let outline = egui::Stroke::new(1.0_f32, egui::Color32::from_gray(90));
-            // **`inactive` and `open` only.** `noninteractive.bg_stroke` is not a button's at
-            // all -- it is the stroke every *frame* uses, so the outline around each block, the
-            // divider between the viewport and the block list, and the one between Display and
-            // the console are all drawn with it. Clearing it to make buttons the only outlined
-            // thing removed every one of those instead. Reported as the UI losing its lines.
-            w.inactive.bg_stroke = outline;
-            w.open.bg_stroke = outline;
-            // **`selection.stroke` is left alone: it is the selected *text*, not an outline.**
-            // `Style::interact_selectable` assigns it to `fg_stroke`, so setting it to the
-            // selection's own fill painted blue text on a blue background and every selected
-            // row and toggle went blank. Reported as text disappearing on click. egui already
-            // fills a selected widget with the accent, which is the whole of what "blue when it
-            // is on" needs.
-        }
-        cc.egui_ctx.set_global_style(style);
 
         let info = wgpu_render_state.adapter.get_info();
         log::info!(
@@ -192,6 +166,14 @@ impl App {
             part: active_part,
             moves: 0,
         };
+        // With nothing saved, the blocks' panel is shown, docked over the picture. A test
+        // starts with all put away.
+        let (saved_places, saved_open) = if cfg!(test) {
+            (crate::app::dock::usual_places(), [false; 3])
+        } else {
+            crate::app::dock::layout_of(crate::settings::read().as_deref())
+        };
+
         let mut app = Self {
             egui_ctx: cc.egui_ctx.clone(),
             console: ConsoleState {
@@ -212,6 +194,7 @@ impl App {
                 line_error: None,
                 cage_line: None,
                 traced_error_said: None,
+                compiling: None,
                 // **Never from a test's `App`.** The file is one name in the temp folder and this
                 // truncates it, so a test run would empty the log of whatever instance the owner has
                 // open (`tests::headless_app`).
@@ -342,6 +325,28 @@ impl App {
             camera: OrbitCamera::default(),
             cage_mesh,
             imported_mesh: CageMesh::default(),
+            // A test's `App` starts docked, so that what the tests press is where it has been;
+            // the full-window layout has tests of its own.
+            layout: LayoutState {
+                full_window: !cfg!(test) && crate::app::floating::saved_full_window(),
+                notebook_open: saved_open[0],
+                graph_open: saved_open[1],
+                shelf_open: saved_open[2],
+                clear: None,
+                places: saved_places,
+                moving: None,
+                #[cfg(test)]
+                header_at: [None; 3],
+                #[cfg(test)]
+                edge_at: [None; 3],
+                #[cfg(test)]
+                dock_button: [None; 3],
+                #[cfg(test)]
+                dock_items: Vec::new(),
+                readout: None,
+                #[cfg(test)]
+                readout_at: None,
+            },
             view: ViewSettings {
                 // **Field, because that is what the model looks like.** Polygon draws the
                 // control cage and nothing else, which is right while editing a cage and wrong as
@@ -352,6 +357,9 @@ impl App {
                 mode: ViewMode::Field,
                 show_view_cube: true,
                 idle_occlusion: true,
+                ground_shadow: crate::app::inspector::saved_ground_shadow(),
+                day: crate::app::appearance::saved_day(),
+                brightness: crate::app::appearance::saved_brightness(),
                 idle_reflections: true,
                 section_field_step: None,
                 show_grid: true,
@@ -447,6 +455,7 @@ impl App {
             surface_display: Vec::new(),
             surface_prints: Vec::new(),
             traced: TracedView::default(),
+            cube_picture: Default::default(),
             pick_field: None,
             // 64 cells across the longest axis: fast enough to feel interactive on this
             // brute-force field evaluator, fine enough to read the shape.

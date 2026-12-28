@@ -267,6 +267,7 @@ fn main() {
         Scene::PatternedRing,
         Scene::PatternedFillet,
         Scene::G2PatternedFillet,
+        Scene::PatternedBlades,
         Scene::PatternedRun,
         Scene::PatternedArc,
         Scene::PatternedArcFillet,
@@ -1779,6 +1780,10 @@ enum Scene {
     /// The same row of copies rounded at G2: the n-ary fold with the cubic's weights, on the
     /// path that sums a window of instances rather than folding two operands.
     G2PatternedFillet,
+    /// Forty-one thin blades about Z that meet at the axis, joined by a fillet several of them wide.
+    /// Every copy is in the window, so the value is the distance to the join, and the ring is
+    /// walked outward by angle and left early.
+    PatternedBlades,
     /// A row whose step is its whole run, centred on the body, with two copies left out and an
     /// oblique step -- the three options that change where a copy of a row *is*, in a scene whose
     /// every copy is asymmetric, so a copy a step out of place shows. The shader is handed the gap
@@ -2053,6 +2058,7 @@ impl Scene {
             Scene::PatternedRing => "a sphere ringed 24 times far from its axis, copies only",
             Scene::PatternedFillet => "a row of copies rounded into each other",
             Scene::G2PatternedFillet => "a row of copies rounded into each other, G2",
+            Scene::PatternedBlades => "a ring of thin blades meeting at the axis, rounded into each other",
             Scene::PatternedRun => "a row spaced by its whole run, centred, with copies skipped",
             Scene::PatternedArc => "a ring over part of a turn, with copies skipped",
             Scene::PatternedArcFillet => "an arc of copies rounded into each other, skipping one",
@@ -4466,6 +4472,32 @@ impl Scene {
             return (doc, graph, Vec::new());
         }
 
+        if matches!(self, Scene::PatternedBlades) {
+            let mut graph = Graph::empty();
+            let blade = graph.add(Node::Cuboid { edge: Default::default(),
+                centre: fieldform_scene::Place::At([
+                    ParamRef::Literal(CAGE_MM * -0.225),
+                    ParamRef::Literal(0.0),
+                    ParamRef::Literal(0.0),
+                ]),
+                size: [
+                    ParamRef::Literal(CAGE_MM * 0.45),
+                    ParamRef::Literal(CAGE_MM * 0.006),
+                    ParamRef::Literal(CAGE_MM * 0.6),
+                ],
+                turn: fieldform_scene::no_turn(),
+            });
+            graph.add(Node::Pattern {
+                options: Default::default(),
+                input: blade.into(),
+                count: ParamRef::Literal(41.0),
+                kind: fieldform_scene::PatternKind::Radial { frame: fieldform_scene::Frame::default() },
+                join: true,
+                fillet: Fillet::of(ParamRef::Literal(CAGE_MM * 0.025)),
+            });
+            return (doc, graph, Vec::new());
+        }
+
         if matches!(self, Scene::PatternedRun) {
             let mut graph = Graph::empty();
             // Off the origin and unequal on every side, so a copy shifted by a step shows.
@@ -5806,6 +5838,7 @@ impl Scene {
             | Scene::PatternedRing
             | Scene::PatternedFillet
             | Scene::G2PatternedFillet
+            | Scene::PatternedBlades
             | Scene::PatternedRun
             | Scene::PatternedArc
             | Scene::PatternedArcFillet
