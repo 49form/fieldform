@@ -258,6 +258,23 @@ impl Normalization {
     }
 }
 
+/// Where on its surface a bake's sample found its closest point: see
+/// [`ScalarField::bake_sample`].
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BakeSide {
+    /// Within a side of the surface, a stretch of it no crease crosses, known by a number under
+    /// [`BakeSide::COUNT`]. Two sides that meet at a crease have different numbers; two that do
+    /// not meet may share one.
+    Face(u8),
+    /// On a crease, where the normal a bake is given is the direction from the crease.
+    Crease,
+}
+
+impl BakeSide {
+    /// How many numbers there are for sides: what a bake has room to store beside a normal.
+    pub const COUNT: u8 = 8;
+}
+
 /// The worst deviation from unit gradient over `points`, measured by central differences.
 ///
 /// This is the conformance check for [`Normalization::Distance`]. D8 in the architecture notes
@@ -434,13 +451,20 @@ pub trait ScalarField: Send + Sync {
     /// the bisector of the two sides, so a sample beside the edge would describe a plane
     /// tilted off it. The true direction from the edge does pass through it.
     ///
-    /// The default has no crease to report. A field built on a closest-point search overrides
-    /// it, and its value and normal must otherwise be [`distance_and_normal`]'s.
+    /// **And which side of the surface the closest point is on** ([`BakeSide`]). The largest of
+    /// the planes is the edge only while each side of it is flat. Round a hole the wall's planes
+    /// are tangent to a curve, the largest of them at a point is the one that touches furthest
+    /// from it, and the rim of a 6 mm hole in NIST's enclosure, read from a 1.4 mm grid, came out
+    /// as shards up to 0.85 mm off the mesh. Told which samples share a side, the read blends a
+    /// side's planes and takes the largest across sides only.
+    ///
+    /// The default has no crease to report, and one side. A field built on a closest-point
+    /// search overrides it, and its value and normal must otherwise be [`distance_and_normal`]'s.
     ///
     /// [`distance_and_normal`]: ScalarField::distance_and_normal
-    fn bake_sample(&self, p: Point3<f64>) -> (f64, Option<Vector3<f64>>, bool) {
+    fn bake_sample(&self, p: Point3<f64>) -> (f64, Option<Vector3<f64>>, BakeSide) {
         let (value, normal) = self.distance_and_normal(p);
-        (value, normal, false)
+        (value, normal, BakeSide::Face(0))
     }
 
     /// Whether this field's magnitude is a distance or merely a bound on one.
@@ -610,18 +634,18 @@ impl ScalarField for CageField {
         (closest.signed_distance, Some(closest.normal))
     }
 
-    fn bake_sample(&self, p: Point3<f64>) -> (f64, Option<Vector3<f64>>, bool) {
-        let (closest, on_crease) = self.closest_and_crease(p);
+    fn bake_sample(&self, p: Point3<f64>) -> (f64, Option<Vector3<f64>>, BakeSide) {
+        let (closest, on_crease, side) = self.closest_and_side(p);
         // The direction from the crease, signed so it points out of the solid on either side of
         // the surface. A sample on the crease itself has no direction from it and keeps the
         // shading normal, which is the bisector there.
         if on_crease && closest.signed_distance.abs() > 1e-9 {
             let offset = p - closest.point;
             if let Some(direction) = (offset / closest.signed_distance).try_normalize(1e-12) {
-                return (closest.signed_distance, Some(direction), true);
+                return (closest.signed_distance, Some(direction), BakeSide::Crease);
             }
         }
-        (closest.signed_distance, Some(closest.normal), false)
+        (closest.signed_distance, Some(closest.normal), BakeSide::Face(side))
     }
 
     // `interval` is deliberately left as the trait's default. A tighter bound is available

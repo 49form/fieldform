@@ -89,9 +89,9 @@ where
         (self.sided(p, value), normal)
     }
 
-    fn bake_sample(&self, p: Point3<f64>) -> (f64, Option<Vector3<f64>>, bool) {
-        let (value, normal, crease) = self.0.bake_sample(p);
-        (self.sided(p, value), normal, crease)
+    fn bake_sample(&self, p: Point3<f64>) -> (f64, Option<Vector3<f64>>, crate::BakeSide) {
+        let (value, normal, side) = self.0.bake_sample(p);
+        (self.sided(p, value), normal, side)
     }
 
     fn normalization(&self) -> Normalization {
