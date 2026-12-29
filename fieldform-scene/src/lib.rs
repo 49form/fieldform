@@ -18,6 +18,7 @@
 //! operations, so no node ever needs to re-find "face 7" after an edit. Vertices and faces
 //! stay plain indices; only [`id`]'s few durable things get stable identities.
 
+pub mod airfoil;
 mod import;
 mod place;
 mod turn;
@@ -59,6 +60,7 @@ pub use curve::{Curve, CurveData, CurveError, JOINED_MM};
 pub use relation::{CurveEnd, End, JointContinuity, Relation, RelationError, RelationRecord};
 pub use surface_axis::{ResolvedSurfaceAxis, SurfaceAxis};
 pub use sketch::{Laid, Sketch, ON_PLANE_MM};
+pub use airfoil::{Airfoil, AirfoilError, AirfoilShape, AirfoilValues};
 pub use surface_point::{across, Facing, Guide, GuideFrame, Solved, SurfacePoint};
 pub use import::StepOptions;
 pub use document::{
@@ -102,7 +104,7 @@ pub use law::{SweepLaw, Taper};
 pub use loft::LoftSmooth;
 pub use sides::{AngleSides, Sides};
 pub use id::{
-    CageId, CurveId, ExportId, MeshId, NodeId, ParamId, PartId, QuadMeshId, RelationId,
+    AirfoilId, CageId, CurveId, ExportId, MeshId, NodeId, ParamId, PartId, QuadMeshId, RelationId,
     SaveImageId, SectionCutId, TessellationId, CombId, ReadId, NotebookSectionId, LightId,
 };
 pub use notebook::{

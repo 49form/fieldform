@@ -132,6 +132,15 @@ pub(crate) const SURFACE_POINTS_PATH: &str = "history/surface-points.json";
 /// Sketches (`Document::sketches`), by the curve each one is: which plane block it lies on and its
 /// points across that plane. Absent before 3.29, and left out when there are none.
 pub(crate) const SKETCHES_PATH: &str = "history/sketches.json";
+/// Airfoils (`Document::airfoils`), by id: the numbers each wing profile is drawn from and the
+/// three curves it draws (the airfoil block spec §6).
+///
+/// An entry of its own for the sketches' reason: the curves are ordinary curves with their points
+/// stored, so an older build opens the file, draws the same shape and carries the entry through
+/// byte-intact. What it loses is that the shape is live, and what it may leave is a curve edited
+/// by hand, which the check on open in this build finds and reports without moving anything.
+/// Absent before 3.43, and left out when there are none.
+pub(crate) const AIRFOILS_PATH: &str = "history/airfoils.json";
 /// Relations between curves (the profile group spec §5.5), a side entry and a minor bump.
 /// A relation does not change the shape: the points it drives are already in the curves, so
 /// an older build that never reads this draws exactly the right geometry and carries the
@@ -527,6 +536,19 @@ pub fn update_archive(archive: &mut Archive, document: &Document) -> Result<(), 
     } else {
         archive.put_json(SKETCHES_PATH, &sketches)?;
     }
+    // And only the airfoils that still stand, by the same rule: one whose sides have been deleted
+    // waits in the document for an undo, and a saved file has none to serve.
+    let airfoils: std::collections::BTreeMap<_, _> = document
+        .airfoils
+        .iter()
+        .filter(|(_, airfoil)| airfoil.stands_in(document))
+        .map(|(id, airfoil)| (*id, airfoil.clone()))
+        .collect();
+    if airfoils.is_empty() {
+        archive.remove(AIRFOILS_PATH);
+    } else {
+        archive.put_json(AIRFOILS_PATH, &airfoils)?;
+    }
     // **A reading of the ownership above, for an older build** (spec §9.4): the curves that are
     // variables and that build's rule would not make one without this entry. This build reads the
     // ownership and reads this only for a curve the ownership does not place, and the curve row's
@@ -754,6 +776,10 @@ pub fn from_archive(archive: &Archive) -> Result<Document, FormatError> {
     let sketches: std::collections::BTreeMap<CurveId, fieldform_scene::Sketch> = archive
         .get_json::<std::collections::BTreeMap<CurveId, fieldform_scene::Sketch>>(SKETCHES_PATH)?
         .unwrap_or_default();
+    // Absent in every document written before 3.43, which reads as no airfoil.
+    let airfoils: std::collections::BTreeMap<fieldform_scene::AirfoilId, fieldform_scene::Airfoil> = archive
+        .get_json::<std::collections::BTreeMap<fieldform_scene::AirfoilId, fieldform_scene::Airfoil>>(AIRFOILS_PATH)?
+        .unwrap_or_default();
     let ungrouped_curves: std::collections::BTreeSet<CurveId> = archive
         .get_json::<Vec<CurveId>>(UNGROUPED_CURVES_PATH)?
         .unwrap_or_default()
@@ -796,6 +822,7 @@ pub fn from_archive(archive: &Archive) -> Result<Document, FormatError> {
         surface_axes,
         surface_points,
         sketches,
+        airfoils,
         relations,
         cages,
         quad_meshes,
@@ -1298,6 +1325,119 @@ mod tests {
             to_archive(&orphaned).unwrap().get_json::<serde_json::Value>(SURFACE_POINTS_PATH).unwrap().is_none(),
             "and not in a file",
         );
+    }
+
+    /// A NACA 2412 on the world's own frame, standing in `doc`: its record and the curves its
+    /// numbers draw.
+    fn with_airfoil(doc: &mut Document) -> (fieldform_scene::AirfoilId, fieldform_scene::Airfoil) {
+        use fieldform_scene::{airfoil, Airfoil, AirfoilShape, Frame};
+        let record = Airfoil {
+            shape: AirfoilShape::naca4(2.0, 40.0, 12.0),
+            chord: ParamRef::Literal(100.0),
+            trailing: None,
+            origin: ParamRef::Literal(25.0),
+            pitch: ParamRef::Literal(3.0),
+            reverse: false,
+            frame: Frame::default(),
+            upper: CurveId::new(),
+            lower: CurveId::new(),
+            tail: CurveId::new(),
+            broken: None,
+        };
+        let drawn = drawn_on_the_world(doc, &record);
+        for curve in airfoil::curves_of(&record, &drawn, ["wing upper", "wing lower", "wing tail"]) {
+            doc.curves.insert(curve.id, curve);
+        }
+        let id = fieldform_scene::AirfoilId::new();
+        doc.airfoils.insert(id, record.clone());
+        (id, record)
+    }
+
+    /// Whether a curve read back from a file is the one written: the same name, degree and knots,
+    /// and every control point where it was to the last place a file keeps.
+    fn same_points(a: &Curve, b: &Curve) -> bool {
+        a.id == b.id
+            && a.name == b.name
+            && a.degree() == b.degree()
+            && a.knots().len() == b.knots().len()
+            && a.control_points().len() == b.control_points().len()
+            && a.control_points().iter().zip(b.control_points()).all(|(p, q)| (p - q).norm() < 1e-9)
+    }
+
+    /// What `record`'s numbers draw on the world's own frame.
+    fn drawn_on_the_world(doc: &Document, record: &fieldform_scene::Airfoil) -> fieldform_scene::airfoil::Drawn {
+        let world = fieldform_scene::Laid::new(Point3::origin(), nalgebra::Vector3::x(), nalgebra::Vector3::y());
+        record.values(&|r| doc.resolve(r)).unwrap().drawn(&world).unwrap()
+    }
+
+    /// **An airfoil comes back from a save, and a document with none writes no entry**; one whose
+    /// sides have gone stays in the document for undo and is dropped on the way out.
+    #[test]
+    fn an_airfoil_survives_a_save_and_a_document_with_none_writes_no_entry() {
+        let mut doc = populated();
+        assert!(to_archive(&doc).unwrap().get_json::<serde_json::Value>(AIRFOILS_PATH).unwrap().is_none());
+        let (id, record) = with_airfoil(&mut doc);
+        let back = round_trip(&doc);
+        assert_eq!(back.airfoils.get(&id), Some(&record), "the record came back whole");
+        for curve in record.curves() {
+            assert!(same_points(&back.curves[&curve], &doc.curves[&curve]), "and so did the curve it draws");
+        }
+        let mut settled = back.clone();
+        let written = fieldform_scene::airfoil::write(&mut settled, &record, &drawn_on_the_world(&back, &record), &|_| unreachable!());
+        assert!(!written, "a settle after an open finds nothing to write");
+        assert_eq!(
+            fieldform_scene::airfoil::check(&back, &record, &drawn_on_the_world(&back, &record)),
+            None,
+            "as saved, the curves are the ones the numbers draw"
+        );
+
+        let mut orphaned = round_trip(&doc);
+        orphaned.curves.remove(&record.upper);
+        assert!(!orphaned.airfoils.is_empty(), "the record outlives its curves in the document");
+        assert!(to_archive(&orphaned).unwrap().get_json::<serde_json::Value>(AIRFOILS_PATH).unwrap().is_none(), "and not in a file");
+        // A save that follows takes the entry out of a file that had it.
+        let mut archive = to_archive(&doc).unwrap();
+        update_archive(&mut archive, &orphaned).unwrap();
+        assert!(archive.get(AIRFOILS_PATH).is_none());
+    }
+
+    /// **A build that does not know the entry keeps it and draws the same curves, and a curve
+    /// edited there comes back found and not moved.**
+    ///
+    /// The older build is played by this one with the record taken out of the document it saves:
+    /// what such a build holds is the curves and nothing else, and what it leaves in the file is
+    /// the entry's bytes exactly as it found them, which is what `Archive` does with every entry
+    /// nobody rewrites.
+    #[test]
+    fn an_older_file_reader_keeps_the_entry_and_draws_the_same_curves() {
+        let mut doc = populated();
+        let (id, record) = with_airfoil(&mut doc);
+        let mut archive = to_archive(&doc).unwrap();
+        let entry = archive.get(AIRFOILS_PATH).expect("written").to_vec();
+
+        // Opened where the entry means nothing: the curves are there, drawn as saved.
+        let mut older = from_archive(&archive).unwrap();
+        older.airfoils.clear();
+        for curve in record.curves() {
+            assert!(same_points(&older.curves[&curve], &doc.curves[&curve]), "an older build draws the same curve");
+        }
+        // Saved from there untouched, the entry is carried through byte for byte.
+        update_archive(&mut archive, &older).unwrap();
+        archive.put(AIRFOILS_PATH, entry.clone());
+        let back = from_archive(&archive).unwrap();
+        assert_eq!(back.airfoils.get(&id), Some(&record));
+        assert_eq!(fieldform_scene::airfoil::check(&back, &record, &drawn_on_the_world(&back, &record)), None);
+
+        // A curve edited there, which nothing in that build refuses.
+        let moved = older.curves[&record.lower].control_points()[9] + nalgebra::Vector3::new(0.0, -1.5, 0.0);
+        older.curve_mut(record.lower).unwrap().set_control_point(9, moved);
+        update_archive(&mut archive, &older).unwrap();
+        archive.put(AIRFOILS_PATH, entry);
+        let back = from_archive(&archive).unwrap();
+        assert_eq!(back.airfoils.get(&id), Some(&record), "the record is the one saved");
+        assert_eq!(back.curves[&record.lower].control_points()[9], moved, "the edit is where it was made");
+        let found = fieldform_scene::airfoil::check(&back, &record, &drawn_on_the_world(&back, &record));
+        assert_eq!(found.as_deref(), Some("point 9 of wing lower is 1.500 mm from where the airfoil draws it"));
     }
 
     /// **A sketch comes back from a save, and a document with none writes no entry**; one whose

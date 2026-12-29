@@ -1080,6 +1080,75 @@ impl Command for SetSketch {
     }
 }
 
+/// An airfoil's record made, edited or removed (`Document::airfoils`): the numbers a wing profile
+/// is drawn from. The record alone, as [`SetSketch`] is: the curves it draws are ordinary curves,
+/// put in and taken out by [`SetCurve`] and worked out again from these numbers by the settle that
+/// follows any change. So reversing an edit of the chord or the pitch is an edit of the record,
+/// and the curves catch up the way they do when a variable moves them.
+pub struct SetAirfoil {
+    id: fieldform_scene::AirfoilId,
+    before: Option<fieldform_scene::Airfoil>,
+    after: Option<fieldform_scene::Airfoil>,
+}
+
+impl SetAirfoil {
+    /// The record of airfoil `id` from `before` to `after`, either of which may be none.
+    pub fn new(
+        id: fieldform_scene::AirfoilId,
+        before: Option<fieldform_scene::Airfoil>,
+        after: Option<fieldform_scene::Airfoil>,
+    ) -> Self {
+        Self { id, before, after }
+    }
+
+    /// The record of airfoil `id` made, with `airfoil`.
+    pub fn insert(id: fieldform_scene::AirfoilId, airfoil: fieldform_scene::Airfoil) -> Self {
+        Self::new(id, None, Some(airfoil))
+    }
+
+    /// The record of airfoil `id` removed; `airfoil` is what undo puts back.
+    pub fn remove(id: fieldform_scene::AirfoilId, airfoil: fieldform_scene::Airfoil) -> Self {
+        Self::new(id, Some(airfoil), None)
+    }
+
+    fn apply(&self, doc: &mut Document, state: &Option<fieldform_scene::Airfoil>) {
+        match state {
+            Some(airfoil) => {
+                doc.airfoils.insert(self.id, airfoil.clone());
+            }
+            None => {
+                doc.airfoils.remove(&self.id);
+            }
+        }
+    }
+}
+
+impl Command for SetAirfoil {
+    fn name(&self) -> &str {
+        "airfoil.set"
+    }
+
+    fn execute(&mut self, doc: &mut Document) -> Result<(), OpError> {
+        self.apply(doc, &self.after.clone());
+        Ok(())
+    }
+
+    fn undo(&mut self, doc: &mut Document) -> Result<(), OpError> {
+        self.apply(doc, &self.before.clone());
+        Ok(())
+    }
+
+    /// The points of a section from coordinates, which are the only part of a record with any
+    /// size: both states hold them, so a history of edits to one is charged for each.
+    fn byte_size(&self) -> usize {
+        let points = |state: &Option<fieldform_scene::Airfoil>| match state.as_ref().map(|a| &a.shape) {
+            Some(fieldform_scene::AirfoilShape::Points { points, .. }) => std::mem::size_of_val(points.as_slice()),
+            _ => 0,
+        };
+        points(&self.before) + points(&self.after)
+    }
+}
+
 /// An axis stood on a body's surface made, edited or removed (`Document::surface_axes`).
 ///
 /// The record alone, as [`SetRelation`] is: the two points it derives are ordinary control points,

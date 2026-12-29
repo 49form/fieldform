@@ -457,7 +457,14 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// written before still holds and still reads as. A 3.41 build refuses a document holding the
 /// word by its unknown shape, which is the refusal wanted: read as any number, the field would
 /// be a different shape from the one saved.
-pub(crate) const FORMAT_MINOR: u32 = 42;
+///
+/// 3.43 adds `history/airfoils.json` (`Document::airfoils`, 2026-12-28, backlog item 225): wing
+/// profiles kept live, each the numbers it is drawn from and the three curves it draws. Additive
+/// in the way a sketch is: the curves store their points as any curve does, so a 3.42 build draws
+/// the same profile and carries the entry through. A curve it lets somebody edit is found by the
+/// check on open here, which marks the airfoil broken and moves nothing. Left out when there are
+/// none.
+pub(crate) const FORMAT_MINOR: u32 = 43;
 
 /// Why a `.fform` container or the document in it could not be read or written.
 #[derive(thiserror::Error, Debug)]
