@@ -70,6 +70,44 @@ is worse than no vendored dependency. They fall into three groups.
    Since shading is the normal, that default is what a user sees as faceting on a curved face.
    Measurements in `StepOptions::angular_deflection_deg`.
 
+9. **`b_rep_export.hxx` / `b_rep_export.rs`, and `primitives/export.rs` over them.** What the
+   STEP export spike needs and upstream does not bind (`fieldform-io/examples/export_step.rs`,
+   phase 0 of `.claude/specs/step-export-spec.md`): an edge from a NURBS curve's own poles,
+   weights and knots; a planar face from loose edges; the prism and the revolution of a face; a
+   general affine move, which is how a reflection is made (`Shape::mirrored` is a half turn
+   about an axis, not a mirror); the three booleans with a fuzzy tolerance; a boolean followed
+   by the kernel's fillet or chamfer on the edges it made; a face on a B-spline surface, cut to
+   a run of `u`; a solid cut by faces (`BRepAlgoAPI_Splitter`); a solid from faces sewn
+   together; `ShapeUpgrade_UnifySameDomain`; `BRepCheck_Analyzer`; volume; and a count of faces
+   by surface kind. Added for the first wing that went through it: planar faces grown or
+   shrunk in their own plane with arcs at the corners (`BRepOffsetAPI_MakeOffset`, its offset
+   curves put on B-splines, since neither a STEP file nor a surface swept from one can say
+   what a parallel of a conic is); the pieces of a solid's own skin that fall inside or
+   outside another solid, read from the boolean's history; a set of faces parted into the
+   pieces that hang together; the curves two solids cross along, joined end to end and
+   walked in order; area; the loosest tolerance anything in a shape carries; and what the
+   checker holds against a shape, in its own words. Two of the first set changed with them:
+   volume is integrated to a millionth of itself (the quick integral was a hundredth of a
+   percent out on a fuselage, which was the whole of what was being measured), and a sewn
+   solid that the checker refuses is put through `ShapeFix_Shape` once, whose answer is kept
+   only if it is one solid the checker passes. Added when the first file was opened in another
+   CAD system: every face that closes on itself cut in two along its seam and half way round
+   (`ShapeUpgrade_ShapeDivideClosed`), for the file only, because a reader that keeps no seams
+   cuts such a face wherever suits it. Added when that reader still drew half a fuselage with
+   its trim astray along the side that lay on the surface's seam: every face on a surface of
+   revolution that goes less than the whole way round laid on a rational B-spline patch that
+   covers what the face covers and no more (`GeomConvert::SurfaceToBSplineSurface` of the
+   surface cut to the face's own bounds, each edge's curve on it found again from the edge's
+   own curve by `ShapeConstruct_ProjectCurveOnSurface`), on a copy, for the file only, and
+   only when the export is asked for it. **Each returns a null shape rather than
+   throwing**, and the Rust side an
+   `Option`: a C++ exception that reaches Rust aborts the process, and most of upstream's
+   builders call `.Shape()` without asking whether the builder finished. Three registrations go
+   with it: the bridge in `opencascade-sys/build.rs`'s list, `pub mod b_rep_export;` in
+   `opencascade-sys/src/lib.rs`, and `mod export; pub use export::*;` in
+   `opencascade/src/primitives.rs`. No toolkit is added; all of it is in libraries already
+   linked.
+
 ### A correctness fix to upstream's tests
 
 8. **`occt_test_lock()`, taken by all 20 of the crate's tests.** OCCT is not thread-safe and

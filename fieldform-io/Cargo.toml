@@ -52,6 +52,12 @@ required-features = ["step"]
 name = "angular_sweep"
 required-features = ["step"]
 
+# Phase 0 of the STEP export: a part lowered to the kernel's own features and measured against
+# its field. Uses `opencascade` directly, as `angular_sweep` does.
+[[example]]
+name = "export_step"
+required-features = ["step"]
+
 [[example]]
 name = "pattern_prune_equality"
 required-features = ["march-stats"]
