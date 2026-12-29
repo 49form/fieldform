@@ -126,9 +126,54 @@ pub(crate) fn airfoil_with_keys(
     Ok(airfoil)
 }
 
-/// The four digits a shape's name ends in, when it has them: what the Shape field shows.
-fn digits_shown(name: &str) -> String {
-    name.strip_prefix("NACA ").filter(|d| d.len() == 4 && d.bytes().all(|b| b.is_ascii_digit())).unwrap_or("").to_string()
+/// What a hand on the Shape field asked for.
+enum ShapeChoice {
+    /// A shape to take as it is: a four-digit section, or one the application carries.
+    Shape(AirfoilShape),
+    /// One of the person's own files, by where it is.
+    File(std::path::PathBuf),
+    /// *Import airfoil...*: files to be asked for.
+    Import,
+}
+
+/// How wide the Shape list is, in points: room for a drawing and the longest name.
+const SHAPE_LIST_WIDTH: f32 = 260.0;
+
+/// How tall the Shape list grows before it scrolls.
+const SHAPE_LIST_HEIGHT: f32 = 320.0;
+
+/// How wide the small drawing of a section is: its chord.
+const SECTION_DRAWING_WIDTH: f32 = 64.0;
+
+/// One line of the Shape list: a small drawing of the section, and its name. `outline` is in
+/// fractions of the chord, drawn at one scale both ways so a thick section looks thick.
+fn section_line(ui: &mut egui::Ui, name: &str, outline: &[[f64; 2]], selected: bool) -> egui::Response {
+    let height = ui.spacing().interact_size.y.max(22.0);
+    let width = ui.available_width().max(SHAPE_LIST_WIDTH - 20.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact_selectable(&response, selected);
+        if selected || response.hovered() {
+            ui.painter().rect_filled(rect, 3.0, visuals.weak_bg_fill);
+        }
+        let colour = visuals.text_color();
+        let left = rect.left() + 6.0;
+        let line: Vec<egui::Pos2> = outline
+            .iter()
+            .map(|[x, y]| egui::pos2(left + *x as f32 * SECTION_DRAWING_WIDTH, rect.center().y - *y as f32 * SECTION_DRAWING_WIDTH))
+            .collect();
+        if line.len() > 1 {
+            ui.painter().with_clip_rect(rect).add(egui::Shape::line(line, egui::Stroke::new(1.0_f32, colour)));
+        }
+        ui.painter().text(
+            egui::pos2(left + SECTION_DRAWING_WIDTH + 10.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            name,
+            egui::TextStyle::Button.resolve(ui.style()),
+            colour,
+        );
+    }
+    response
 }
 
 /// A curve name nothing in `doc` uses: `base`, or `base 2` and so on.
@@ -169,35 +214,13 @@ impl App {
     /// that says `block='NACA 2412 2'` names one airfoil. The number is not stored: it is the place
     /// among the unnamed airfoils of that shape, which is what `Profile N` is for a plain loop.
     pub(crate) fn airfoil_label(&self, id: AirfoilId) -> String {
-        let Some(airfoil) = self.doc.airfoils.get(&id) else { return "Airfoil".to_string() };
-        if let Some(name) = self.airfoil_given_name(airfoil) {
-            return name;
-        }
-        let shape = self.airfoil_shape_name(airfoil);
-        let made = |a: &Airfoil| (self.doc.curves_created.get(&a.upper).copied().unwrap_or(0), a.upper.raw());
-        let earlier = self
-            .doc
-            .airfoils
-            .values()
-            .filter(|other| other.stands_in(&self.doc) && self.airfoil_given_name(other).is_none())
-            .filter(|other| made(other) < made(airfoil) && self.airfoil_shape_name(other) == shape)
-            .count();
-        if earlier == 0 { shape } else { format!("{shape} {}", earlier + 1) }
-    }
-
-    /// The name a person gave an airfoil's row, kept under whichever of its curves keys the row.
-    fn airfoil_given_name(&self, airfoil: &Airfoil) -> Option<String> {
-        airfoil.curves().iter().find_map(|curve| self.doc.profile_names.get(curve).cloned())
+        self.doc.airfoil_label(id).unwrap_or_else(|| "Airfoil".to_string())
     }
 
     /// The airfoil a console argument names, by what its row is called, case aside. The earliest
     /// made wins a tie.
     pub(crate) fn airfoil_named(&self, name: &str) -> Option<AirfoilId> {
-        let wanted = name.trim();
-        let mut standing: Vec<(AirfoilId, &Airfoil)> =
-            self.doc.airfoils.iter().filter(|(_, a)| a.stands_in(&self.doc)).map(|(id, a)| (*id, a)).collect();
-        standing.sort_by_key(|(_, a)| (self.doc.curves_created.get(&a.upper).copied().unwrap_or(0), a.upper.raw()));
-        standing.into_iter().map(|(id, _)| id).find(|id| self.airfoil_label(*id).eq_ignore_ascii_case(wanted))
+        self.doc.airfoil_named(name)
     }
 
     /// The frame an airfoil lies on, as its curves are laid: the chord along its X, up along its
@@ -336,6 +359,25 @@ impl App {
         ))
     }
 
+    /// What a loft's panel says when the airfoils among its sections mix a sharp tail with an
+    /// open one (the airfoil block spec §7), and nothing when they do not.
+    ///
+    /// A loft lines sections up by their corners, and the smooth nose is not one: an open tail
+    /// has two corners and a sharp tail one, so a loft of one of each matches its edges to
+    /// different places. A reading and never a refusal — the loft is still built.
+    pub(crate) fn mixed_tails(&self, sections: &[fieldform_scene::Outline]) -> Option<&'static str> {
+        let mut sharp = [false, false];
+        for section in sections {
+            let fieldform_scene::Outline::Closed { profile } = section else { continue };
+            let Some(airfoil) = profile.source().and_then(|curve| self.doc.airfoil_of(curve)).map(|(_, a)| a) else {
+                continue;
+            };
+            // Sharp is a tail with no line across it, which is how the section is drawn.
+            sharp[usize::from(self.doc.curves.contains_key(&airfoil.tail))] = true;
+        }
+        (sharp[0] && sharp[1]).then_some("One tail is sharp and one is open, so their edges will not line up.")
+    }
+
     /// Names for a new airfoil's three curves, `<label> upper`, `<label> lower` and `<label>
     /// tail`, or `<label> 2 upper` and so on when any is taken: the three move together, so a
     /// profile's curves read as one thing in every list that offers them.
@@ -432,7 +474,7 @@ impl App {
         // now, since nothing will work it out once the record has gone.
         let key = self.curve_ui.profiles.key_of(airfoil.upper);
         let mut commands: Vec<Box<dyn Command>> = vec![Box::new(SetAirfoil::remove(id, airfoil.clone()))];
-        if let Some(key) = key.filter(|_| self.airfoil_given_name(&airfoil).is_none()) {
+        if let Some(key) = key.filter(|_| self.doc.airfoil_given_name(&airfoil).is_none()) {
             commands.push(Box::new(fieldform_ops::SetName::new(fieldform_ops::Named::Profile(key), &label)));
         }
         self.gesture = None;
@@ -573,6 +615,10 @@ impl App {
     /// broken one again. With no `block=`, the two flags are about the airfoil in hand.
     pub(crate) fn airfoil_command(&mut self, args: &Args) {
         let verb = "airfoil";
+        if console_keys::flag(args, "sections") {
+            self.list_airfoil_sections();
+            return;
+        }
         let (editable, rebuild) = (console_keys::flag(args, "editable"), console_keys::flag(args, "rebuild"));
         let existing = match args.get("block").map(|v| v.text()) {
             Some(name) => match self.airfoil_named(&name) {
@@ -595,8 +641,24 @@ impl App {
             None => None,
         };
         let name = args.get("name").map(|v| v.text().trim().to_string()).filter(|n| !n.is_empty());
+        // The section a `library=` or a `file=` names, read before anything is made or changed.
+        let shape = if editable || rebuild {
+            None
+        } else {
+            match self.airfoil_shape_asked(args) {
+                Ok(shape) => shape,
+                Err(why) => {
+                    self.warn(why);
+                    return;
+                }
+            }
+        };
         let Some(id) = existing else {
-            let made = airfoil_with_keys(default_airfoil(self.airfoil_frame_in_hand()), args, &|t| self.lookup(t));
+            let mut fresh = default_airfoil(self.airfoil_frame_in_hand());
+            if let Some(shape) = shape {
+                fresh.shape = shape;
+            }
+            let made = airfoil_with_keys(fresh, args, &|t| self.lookup(t));
             match made {
                 Ok(airfoil) => {
                     self.add_airfoil(airfoil, name);
@@ -613,7 +675,7 @@ impl App {
             self.rebuild_airfoil(id);
             return;
         }
-        let Some(was) = self.doc.airfoils.get(&id).cloned() else { return };
+        let Some(mut was) = self.doc.airfoils.get(&id).cloned() else { return };
         if was.broken.is_some() {
             self.warn(format!(
                 "{}'s curves were edited where its numbers were not read, and are left as found: \
@@ -621,6 +683,9 @@ impl App {
                 self.airfoil_label(id)
             ));
             return;
+        }
+        if let Some(shape) = shape {
+            was.shape = shape;
         }
         let edited = match airfoil_with_keys(was, args, &|t| self.lookup(t)) {
             Ok(edited) => edited,
@@ -639,6 +704,40 @@ impl App {
             }
         }
         self.say(format!("{} changed", self.airfoil_label(id)));
+    }
+
+    /// The section a line's `library=` or `file=` names, read and ready, or `None` where the line
+    /// names neither. The three ways of saying which section it is are one choice, so two of them
+    /// on a line are refused rather than one of them winning.
+    fn airfoil_shape_asked(&mut self, args: &Args) -> Result<Option<AirfoilShape>, String> {
+        let said: Vec<&str> = ["naca", "library", "file"].into_iter().filter(|key| args.get(key).is_some()).collect();
+        if let [one, other, ..] = said[..] {
+            return Err(format!("`airfoil {one}=` and `{other}=` each say which section it is: one of them"));
+        }
+        if let Some(name) = args.get("library") {
+            return self.airfoil_shape_from_library(&name.text()).map(Some);
+        }
+        if let Some(path) = args.get("file") {
+            return self.airfoil_shape_from_file(&path.text()).map(Some);
+        }
+        Ok(None)
+    }
+
+    /// Runs a line that a control of the row stands for, and records it once: as the line, and
+    /// not a second time as the change it made.
+    ///
+    /// For what a control does that the document alone cannot say afterwards. A section taken
+    /// from a file is the case: the path is known at the click and is not kept (§6), so the line
+    /// is written here, where it is known, and the echo that follows is told the change is said.
+    pub(crate) fn airfoil_line(&mut self, line: String) {
+        self.commit_session();
+        self.echo_settle();
+        let (moves, warned) = (self.document_moves, self.console.warnings);
+        self.run_command_unechoed(&line);
+        if self.document_moves != moves && self.console.warnings == warned {
+            self.console.echo_log.push(line);
+        }
+        self.echo_rebase();
     }
 
     /// The inputs of an airfoil, at the head of its profile's row (the airfoil block spec §3, §7).
@@ -675,50 +774,34 @@ impl App {
         let (mut touched, mut stepped) = (false, false);
         let shape_name = self.airfoil_shape_name(&airfoil);
 
-        // The shape: four digits typed are a shortcut for the three numbers under them, and only
-        // those three are stored, so the code and the numbers cannot disagree.
+        // The shape: one field that is a list to choose from and a place to type four digits.
+        // Four digits are a shortcut for the three numbers under them, and only those three are
+        // stored, so the code and the numbers cannot disagree.
+        let mut asked: Option<ShapeChoice> = None;
         ui.horizontal(|ui| {
             grid_gaps(ui);
             row_label(ui, "Shape:");
-            match &airfoil.shape {
-                AirfoilShape::Naca4 { .. } => {
-                    let key = ui.make_persistent_id(("airfoil_digits", id.raw()));
-                    let shown = digits_shown(&shape_name);
-                    let mut text = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| shown.clone());
-                    let field = ui
-                        .add(egui::TextEdit::singleline(&mut text).desired_width(48.0).hint_text("2412"))
-                        .on_hover_text(
-                            "Four digits of a NACA section: the camber, where it is greatest in tenths of \
-                             the chord, and the thickness. 2412 is camber 2, at 40, thickness 12. They are \
-                             a way of typing the three numbers below, which are what is kept.",
-                        );
-                    if field.lost_focus() {
-                        ui.data_mut(|d| d.remove::<String>(key));
-                        if text.trim() != shown && !text.trim().is_empty() {
-                            match AirfoilShape::from_digits(&text) {
-                                Some(shape) => {
-                                    edited.shape = shape;
-                                    stepped = true;
-                                }
-                                None => self.warn(format!(
-                                    "A NACA four-digit section is four digits, such as 2412 — not {}",
-                                    quoted(text.trim())
-                                )),
-                            }
-                        }
-                    } else if field.has_focus() {
-                        ui.data_mut(|d| d.insert_temp(key, text));
-                    }
-                    ui.label(egui::RichText::new(&shape_name).weak());
-                }
-                AirfoilShape::Points { source, .. } => {
-                    let named = ui.label(egui::RichText::new(&shape_name).strong());
-                    if let Some(source) = source {
-                        named.on_hover_text(source.as_str());
-                    }
-                }
+            asked = self.airfoil_shape_field(ui, id, &airfoil.shape, &shape_name);
+            if ui
+                .button("Import airfoil\u{2026}")
+                .on_hover_text(
+                    "Reads coordinate files, .dat or .txt, several at once. Each is kept in your airfoils \
+                     folder and listed under Yours, and the first becomes this airfoil's shape.",
+                )
+                .clicked()
+            {
+                asked = Some(ShapeChoice::Import);
             }
         });
+        // A file and an import are lines of their own, run once the row is drawn.
+        let mut after: Option<ShapeChoice> = None;
+        match asked {
+            Some(ShapeChoice::Shape(shape)) => {
+                edited.shape = shape;
+                stepped = true;
+            }
+            other => after = other,
+        }
 
         let mut number = |this: &mut Self,
                           ui: &mut egui::Ui,
@@ -949,6 +1032,130 @@ impl App {
             self.echo_line(line.clone());
             self.run_command_unechoed(&line);
         }
+        match after {
+            Some(ShapeChoice::File(path)) => self.airfoil_line(format!(
+                "airfoil block={} file={}",
+                quoted(&label),
+                quoted(&crate::airfoil_library::slashed(&path))
+            )),
+            Some(ShapeChoice::Import) => self.import_airfoils_dialog(id),
+            _ => {}
+        }
+    }
+
+    /// The Shape field: a button that reads as the section's name and opens the list of sections
+    /// (the airfoil block spec §7). Answers what was chosen, if anything was.
+    ///
+    /// **One field to search and to type digits in.** What is typed narrows the list, by name;
+    /// and where it is one to four digits the first line offered is the four-digit section they
+    /// stand for, so `2412` and Enter is the whole of making one. Enter takes the first line
+    /// shown. The list is in the groups of §5.3, each line with a small drawing of its section,
+    /// the person's own files under *Yours*, and *Import airfoil...* at the foot.
+    ///
+    /// **The person's folder is read again each time the list is opened**, so a file put there by
+    /// hand is listed without a restart.
+    fn airfoil_shape_field(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: AirfoilId,
+        shape: &AirfoilShape,
+        shape_name: &str,
+    ) -> Option<ShapeChoice> {
+        use crate::airfoil_library::{GROUPS, YOURS};
+        use egui::containers::menu::{MenuButton, MenuConfig};
+        let mut choice: Option<ShapeChoice> = None;
+        let filter_key = egui::Id::new(("airfoil_shape_filter", id.raw()));
+        let library = self.airfoil_sections();
+        // Stays open while it is typed in and scrolled: a choice closes it.
+        let config = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let (button, _) = MenuButton::new(format!("{shape_name}  \u{23f7}")).config(config).ui(ui, |ui| {
+            ui.set_min_width(SHAPE_LIST_WIDTH);
+            let mut filter = ui.data(|d| d.get_temp::<String>(filter_key)).unwrap_or_default();
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut filter).hint_text("Search, or four digits").desired_width(f32::INFINITY),
+            );
+            // The list is opened to be typed in, so the field has the keys unless something
+            // else in the list was given them.
+            if !field.has_focus() && ui.memory(|m| m.focused().is_none()) {
+                field.request_focus();
+            }
+            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let mut first: Option<ShapeChoice> = None;
+            let mut take = |ui: &mut egui::Ui, picked: bool, this: ShapeChoice| {
+                if picked {
+                    choice = Some(this);
+                    ui.close();
+                } else if first.is_none() {
+                    first = Some(this);
+                }
+            };
+            egui::ScrollArea::vertical().max_height(SHAPE_LIST_HEIGHT).show(ui, |ui| {
+                let typed = filter.trim();
+                // Digits are the section they stand for, whether or not the list has it.
+                if let Some(from_digits) = AirfoilShape::from_digits(typed) {
+                    let name = from_digits.name(&crate::airfoil_library::literal);
+                    let outline = crate::airfoil_library::outline_of(&from_digits);
+                    let picked = section_line(ui, &name, &outline, false).on_hover_text("Worked out from its formula").clicked();
+                    take(ui, picked, ShapeChoice::Shape(from_digits));
+                }
+                let mut any = false;
+                for group in GROUPS {
+                    let mut offered = library.offered(group, &filter).peekable();
+                    if offered.peek().is_none() {
+                        continue;
+                    }
+                    any = true;
+                    ui.label(egui::RichText::new(*group).weak().small());
+                    for entry in offered {
+                        let picked =
+                            section_line(ui, &entry.name, &entry.outline, entry.shape.same_section(shape)).on_hover_text(&entry.from).clicked();
+                        // One of the person's own is taken by its file, which is what a line can
+                        // say; one the application carries is taken as it is.
+                        let this = if entry.group == YOURS {
+                            ShapeChoice::File(std::path::PathBuf::from(&entry.from))
+                        } else {
+                            ShapeChoice::Shape(entry.shape.clone())
+                        };
+                        take(ui, picked, this);
+                    }
+                }
+                if !any && typed.is_empty() {
+                    ui.label(egui::RichText::new("No sections").weak());
+                }
+                for (file, why) in &library.unread {
+                    ui.label(egui::RichText::new(format!("{file} is not a section: {why}")).weak().small());
+                }
+            });
+            if entered && let Some(first) = first.take() {
+                choice = Some(first);
+                ui.close();
+            }
+            ui.separator();
+            if ui
+                .button("Import airfoil\u{2026}")
+                .on_hover_text("Reads coordinate files and lists them under Yours; the first becomes this airfoil's shape")
+                .clicked()
+            {
+                choice = Some(ShapeChoice::Import);
+                ui.close();
+            }
+            if choice.is_some() {
+                filter.clear();
+            }
+            ui.data_mut(|d| d.insert_temp(filter_key, filter));
+        });
+        let source = match shape {
+            AirfoilShape::Points { source: Some(source), .. } => format!("{source}. "),
+            _ => String::new(),
+        };
+        let opened = button
+            .on_hover_text(format!("{source}Choose a section, or type four digits of a NACA section such as 2412"))
+            .clicked();
+        if opened {
+            // Read the folder afresh for the list that is about to be shown.
+            self.curve_ui.airfoil_library = None;
+        }
+        choice
     }
 
     /// The greatest thickness an airfoil's section has as published, in millimetres: how far its
@@ -960,7 +1167,10 @@ impl App {
                 let section = Naca4 { m: camber / 100.0, p: camber_at / 100.0, t: thickness / 100.0, gap: None };
                 Some(section.greatest_thickness() * values.chord)
             }
-            airfoil::ShapeValues::Points { .. } => self.curve_ui.airfoil_readouts.values().next().map(|_| 1.0e6),
+            airfoil::ShapeValues::Points { points, half_digit, thickness } => {
+                let fitted = airfoil::Fitted::of(&points, half_digit).ok()?;
+                Some(fitted.thickest() * thickness / 100.0 * values.chord)
+            }
         }
     }
 

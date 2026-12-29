@@ -30,6 +30,12 @@ impl App {
 
     /// Copies, then deletes.
     pub(crate) fn cut_selection(&mut self) {
+        // One curve of an airfoil cannot be cut out of it (the airfoil block spec §6): said
+        // before anything is copied, where the delete would refuse after the copy was made.
+        if let Some(why) = self.selected_curve.and_then(|curve| self.airfoil_refusal(curve)) {
+            self.warn(why);
+            return;
+        }
         self.copy_selection(true);
         if self.clipboard.is_some() {
             self.delete_selection();

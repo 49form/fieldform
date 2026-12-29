@@ -94,6 +94,8 @@ impl App {
             || self.curve_ui.marquee.is_some()
             || self.curve_ui.edit_before.is_some()
             || self.curve_ui.weight_edit_before.is_some()
+            // An airfoil's number is mid-drag: written once, when it is let go.
+            || self.curve_ui.airfoil_edit_before.is_some()
             // A preview is not an edit: it is put back before anything is kept.
             || self.tools.join_preview.is_some();
         if !busy {

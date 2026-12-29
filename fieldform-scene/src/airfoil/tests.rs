@@ -351,3 +351,261 @@ fn a_redirected_airfoil_names_only_the_copies() {
     assert!(a.redirected(&|c| curves.get(&c).copied(), &|_| None, &|p| Some(p)).is_none(), "its plane has no copy");
     assert!(a.redirected(&|_| None, &|n| Some(n), &|p| Some(p)).is_none(), "its curves have no copy");
 }
+
+// ---- A section from coordinates (the airfoil block spec §5) ----
+
+/// A four-digit section as a table would print it: `stations` a side from the nose to the tail,
+/// closer together toward both, every number rounded to `places` places.
+fn tabled(section: &Naca4, stations: usize, places: i32) -> [Vec<[f64; 2]>; 2] {
+    let scale = 10f64.powi(places);
+    let round = |v: f64| (v * scale).round() / scale;
+    [true, false].map(|upper| {
+        (0..stations)
+            .map(|i| {
+                let x = 0.5 * (1.0 - (std::f64::consts::PI * i as f64 / (stations - 1) as f64).cos());
+                let point = section.point(x, upper);
+                [round(point[0]), round(point[1])]
+            })
+            .collect()
+    })
+}
+
+fn printed(points: &[[f64; 2]], places: usize) -> String {
+    points.iter().map(|p| format!("{:.places$} {:.places$}\n", p[0], p[1])).collect()
+}
+
+/// A table as a file in loop order: from the tail over the top, round the nose and back.
+fn loop_file(title: &str, sides: &[Vec<[f64; 2]>; 2], places: usize) -> String {
+    let looped: Vec<[f64; 2]> = sides[0].iter().rev().chain(sides[1].iter().skip(1)).copied().collect();
+    format!("{title}\n{}", printed(&looped, places))
+}
+
+/// A section read from a file's text, as an airfoil of chord 100 on the world's frame.
+fn from_file(text: &str) -> Airfoil {
+    let read = read_coordinates(text).expect("the file reads");
+    airfoil(AirfoilShape::from_coordinates(read, "untitled", None))
+}
+
+fn section_of(airfoil: &Airfoil) -> AirfoilSection {
+    airfoil.values(&literal).expect("literal numbers").section().expect("the section draws")
+}
+
+/// The height of a side where it is at `x` along the chord: a side runs one way, nose to tail.
+fn height(side: &Spline, x: f64) -> f64 {
+    let (mut lo, mut hi) = side.domain();
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if side.point(mid)[0] < x {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    side.point(0.5 * (lo + hi))[1]
+}
+
+/// Whether two sections are the same curves to a billionth of the chord.
+fn same_section(a: &AirfoilSection, b: &AirfoilSection) -> bool {
+    let alike = |a: &Spline, b: &Spline| {
+        a.points.len() == b.points.len()
+            && a.points.iter().zip(&b.points).all(|(p, q)| (p[0] - q[0]).hypot(p[1] - q[1]) < 1e-9)
+            && a.knots.iter().zip(&b.knots).all(|(k, l)| (k - l).abs() < 1e-9)
+    };
+    alike(&a.upper, &b.upper) && alike(&a.lower, &b.lower)
+}
+
+/// The greatest difference in direction, in degrees, and in place, as a fraction of the chord,
+/// between a fitted section and the formula it was tabled from, from 5 % to 97 % of the chord.
+fn worst_against_the_formula(fitted: &AirfoilSection, formula: &Naca4) -> (f64, f64) {
+    let (mut turn, mut off) = (0.0f64, 0.0f64);
+    for (side, upper) in [(&fitted.upper, true), (&fitted.lower, false)] {
+        for i in 0..=600 {
+            let s = 0.03 + 0.96 * i as f64 / 600.0;
+            let want = formula.point(s, upper);
+            if want[0] < 0.05 || want[0] > 0.97 {
+                continue;
+            }
+            let (ahead, behind) = (formula.point(s + 1e-6, upper), formula.point(s - 1e-6, upper));
+            let wanted = (ahead[1] - behind[1]).atan2(ahead[0] - behind[0]);
+            // Where the fitted side is at the same place along the chord: a side runs one way.
+            let (mut lo, mut hi) = side.domain();
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if side.point(mid)[0] < want[0] {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let (point, direction, _) = side.at(0.5 * (lo + hi));
+            let got = direction[1].atan2(direction[0]);
+            turn = turn.max((got - wanted).to_degrees().abs());
+            off = off.max((point[1] - want[1]).abs());
+        }
+    }
+    (turn, off)
+}
+
+/// **Both file layouts give the same curves, and a loop run backwards gives them too** (§5.1).
+#[test]
+fn both_file_layouts_give_the_same_curves() {
+    let naca = Naca4 { m: 0.02, p: 0.4, t: 0.12, gap: None };
+    let sides = tabled(&naca, 41, 5);
+    let looped = loop_file("NACA 2412 tabled", &sides, 5);
+    let listed = format!("NACA 2412 tabled\n  41.  41.\n\n{}\n{}", printed(&sides[0], 5), printed(&sides[1], 5));
+    let mut backwards: Vec<&str> = looped.lines().skip(1).collect();
+    backwards.reverse();
+    let backwards = format!("NACA 2412 tabled\n{}\n", backwards.join("\n"));
+
+    let first = from_file(&looped);
+    assert_eq!(first.shape.name(&literal), "NACA 2412 tabled", "the title is the row's name");
+    let AirfoilShape::Points { points, half_digit, thickness, source, .. } = &first.shape else { panic!("from coordinates") };
+    assert_eq!(points.len(), 81, "tail to tail, the nose once");
+    assert_eq!(*half_digit, 0.5e-5);
+    assert_eq!((thickness, source), (&ParamRef::Literal(100.0), &None), "as drawn, and from no report");
+    let want = section_of(&first);
+    for (layout, text) in [("two lists", &listed), ("a loop run backwards", &backwards)] {
+        let other = from_file(text);
+        assert_eq!(other.shape, first.shape, "{layout} reads to the same points");
+        assert_eq!(section_of(&other), want, "{layout} draws the same curves");
+    }
+    // And it is laid as any section is: nose on the frame, tail a chord away along X.
+    let drawn = drawn(&first, &world()).expect("it draws");
+    // The foremost place of a cambered section is a little above where its chord line starts.
+    assert!(drawn.upper[0].coords.norm() < 0.3, "the nose at {:?}", drawn.upper[0]);
+    let tail = drawn.upper[drawn.upper.len() - 1];
+    assert!((tail.x - 100.0).abs() < 1e-9 && tail.z == 0.0, "the tail at {tail:?}");
+    assert!((drawn.thickness_mm - 12.0).abs() < 0.05, "{} mm thick", drawn.thickness_mm);
+    assert!((drawn.gap_mm - 0.252).abs() < 0.01, "the file's own tail: {} mm", drawn.gap_mm);
+    assert!(drawn.tail.is_some());
+}
+
+/// **A rounded table is fitted without a ripple** (§5.2): a 2412 at 103 stations a side and four
+/// places stays within 0.3° of the formula's direction from 5 % to 97 % of the chord, and within
+/// three ten-thousandths of the chord of its place. **A curve through every point fails it**,
+/// which is why the fit is not one.
+#[test]
+fn a_rounded_table_is_fitted_without_a_ripple() {
+    let naca = Naca4 { m: 0.02, p: 0.4, t: 0.12, gap: None };
+    let sides = tabled(&naca, 103, 4);
+    let within = from_file(&loop_file("NACA 2412", &sides, 4));
+    let (turn, off) = worst_against_the_formula(&section_of(&within), &naca);
+    assert!(turn < 0.3, "within the rounding the direction is out by {turn}°");
+    assert!(off < 3e-4, "and the place by {off} of the chord");
+
+    // The same points taken as exact: the curve passes through every one, and ripples.
+    let mut through = within.clone();
+    let AirfoilShape::Points { half_digit, .. } = &mut through.shape else { panic!("from coordinates") };
+    *half_digit = 0.0;
+    let (rippled, _) = worst_against_the_formula(&section_of(&through), &naca);
+    assert!(rippled > 0.3 && rippled > turn * 1.5, "through every point it is out by {rippled}°, against {turn}°");
+
+    // Printed to five places there is little rounding to allow for, and both are close.
+    let fine = from_file(&loop_file("NACA 2412", &tabled(&naca, 103, 5), 5));
+    let (turn, _) = worst_against_the_formula(&section_of(&fine), &naca);
+    assert!(turn < 0.15, "at five places the direction is out by {turn}°");
+}
+
+/// **The nose of a fitted section is smooth** (§5.2, step 3): cut from one curve, its two sides
+/// leave the nose exactly opposite in direction and with the same curvature, at any thickness and
+/// with any tail, and with the same number of control points.
+#[test]
+fn the_nose_of_a_fitted_section_is_smooth() {
+    let naca = Naca4 { m: 0.04, p: 0.4, t: 0.15, gap: None };
+    let base = from_file(&loop_file("NACA 4415", &tabled(&naca, 61, 5), 5));
+    let counts = |s: &AirfoilSection| (s.upper.points.len(), s.lower.points.len());
+    let as_drawn = counts(&section_of(&base));
+    for (thickness, trailing) in [(100.0, None), (60.0, None), (140.0, None), (100.0, Some(0.0)), (80.0, Some(1.0))] {
+        let mut edited = base.clone();
+        let AirfoilShape::Points { thickness: scale, .. } = &mut edited.shape else { panic!("from coordinates") };
+        *scale = ParamRef::Literal(thickness);
+        edited.trailing = trailing.map(ParamRef::Literal);
+        let section = section_of(&edited);
+        let (pu, du, ddu) = section.upper.at(0.0);
+        let (pl, dl, ddl) = section.lower.at(0.0);
+        let what = format!("thickness {thickness}, trailing {trailing:?}");
+        assert!((pu[0] - pl[0]).hypot(pu[1] - pl[1]) < 1e-12, "{what}: the sides start at one point");
+        let turn = (du[0] * dl[1] - du[1] * dl[0]).atan2(-(du[0] * dl[0] + du[1] * dl[1])).to_degrees();
+        assert!(turn.abs() < 0.001, "{what}: the sides leave the nose {turn}° apart");
+        let curvature = |d: [f64; 2], dd: [f64; 2]| (d[0] * dd[1] - d[1] * dd[0]).abs() / (d[0].hypot(d[1])).powi(3);
+        let (ku, kl) = (curvature(du, ddu), curvature(dl, ddl));
+        assert!(((ku - kl) / ku).abs() < 1e-3, "{what}: curvature {ku} above the nose and {kl} below");
+        assert!(du[0].abs() < 1e-6 * du[1].abs(), "{what}: square to the chord at the nose: {du:?}");
+        assert_eq!(counts(&section), as_drawn, "{what}: the same number of control points");
+    }
+}
+
+/// **Thickness scales a fitted section about the line halfway between its sides, and a trailing
+/// edge value opens or closes its tail** (§5.2, step 4). 100 and a blank leave it as it was given.
+#[test]
+fn thickness_and_tail_reshape_a_fitted_section() {
+    let naca = Naca4 { m: 0.02, p: 0.4, t: 0.12, gap: None };
+    let base = from_file(&loop_file("NACA 2412", &tabled(&naca, 61, 5), 5));
+    let edited = |thickness: f64, trailing: Option<f64>| {
+        let mut edited = base.clone();
+        let AirfoilShape::Points { thickness: scale, .. } = &mut edited.shape else { panic!("from coordinates") };
+        *scale = ParamRef::Literal(thickness);
+        edited.trailing = trailing.map(ParamRef::Literal);
+        edited
+    };
+    let own = drawn(&base, &world()).expect("as given");
+    assert!((own.thickness_mm - 12.0).abs() < 0.05);
+
+    // Half as thick: half the thickness everywhere, and the middle line where it was.
+    let half = drawn(&edited(50.0, None), &world()).expect("half as thick");
+    assert!((half.thickness_mm - own.thickness_mm / 2.0).abs() < 1e-6, "{} mm", half.thickness_mm);
+    assert!(half.gap_mm < own.gap_mm * 0.6 && half.gap_mm > own.gap_mm * 0.4, "{} mm from {}", half.gap_mm, own.gap_mm);
+    let (as_given, halved) = (section_of(&base), section_of(&edited(50.0, None)));
+    for x in [0.05, 0.2, 0.4, 0.7, 0.95] {
+        let (top, bottom) = (height(&as_given.upper, x), height(&as_given.lower, x));
+        let (half_top, half_bottom) = (height(&halved.upper, x), height(&halved.lower, x));
+        assert!(((half_top + half_bottom) - (top + bottom)).abs() < 4e-5, "at {x} the middle line moved");
+        assert!(((half_top - half_bottom) - 0.5 * (top - bottom)).abs() < 4e-5, "at {x} it is not half as thick");
+    }
+
+    // A sharp tail is one point, with no line across it; a number is that gap.
+    let sharp = drawn(&edited(100.0, Some(0.0)), &world()).expect("sharp");
+    assert_eq!(sharp.gap_mm, 0.0);
+    assert!(sharp.tail.is_none());
+    assert_eq!(sharp.upper[sharp.upper.len() - 1], sharp.lower[sharp.lower.len() - 1]);
+    let open = drawn(&edited(100.0, Some(1.5)), &world()).expect("open");
+    assert!((open.gap_mm - 1.5).abs() < 1e-9, "{} mm", open.gap_mm);
+    // The tail is reshaped and the nose is not: the foremost tenth is where it was.
+    let nose_moved = own.upper.iter().zip(&open.upper).take(4).map(|(a, b)| (a - b).norm()).fold(0.0, f64::max);
+    assert!(nose_moved < 1e-4, "the nose moved {nose_moved} mm for a tail opened by 1.25 mm");
+
+    // Out of range, with the range: no thickness, and a tail wider than the section is thick.
+    let refused = |a: &Airfoil| drawn(a, &world()).expect_err("out of range").to_string();
+    assert_eq!(refused(&edited(0.0, None)), "Thickness is 0; it must be above 0 %");
+    let wide = refused(&edited(100.0, Some(13.0)));
+    assert!(wide.starts_with("Trailing edge is 13; it must be 0 to 1") && wide.ends_with("the section's greatest thickness"), "{wide}");
+    // And points that are no section say so rather than drawing a guess.
+    let mut broken = base.clone();
+    let AirfoilShape::Points { points, .. } = &mut broken.shape else { panic!("from coordinates") };
+    points.truncate(6);
+    assert!(refused(&broken).starts_with("These coordinates draw no section: it holds 6 points"), "{}", refused(&broken));
+}
+
+/// **A section from coordinates is saved whole and read back the same**: its points are in the
+/// document, with no path and no link to where they came from (§5).
+#[test]
+fn a_section_from_coordinates_round_trips() {
+    let naca = Naca4 { m: 0.0, p: 0.0, t: 0.10, gap: Some(0.0) };
+    let text = format!("# report: A test report\n# terms: free\n{}", loop_file("SYM-10", &tabled(&naca, 31, 5), 5));
+    let read = read_coordinates(&text).expect("it reads");
+    let source = read.said("report").map(str::to_string);
+    let mut section = airfoil(AirfoilShape::from_coordinates(read, "untitled", source));
+    section.trailing = Some(ParamRef::Literal(0.4));
+    let json = serde_json::to_string(&section).expect("it writes");
+    assert!(json.contains("\"source\":\"A test report\"") && json.contains("\"name\":\"SYM-10\""), "{json}");
+    assert!(!json.contains(".dat"), "no path is kept");
+    let back: Airfoil = serde_json::from_str(&json).expect("it reads back");
+    // To the arithmetic: a number read back from text can differ in its last place.
+    assert!(same_section(&section_of(&back), &section_of(&section)));
+    // A symmetric section's nose is on a point of the table, and its two sides mirror each other.
+    let sides = section_of(&section);
+    assert_eq!(sides.upper.points.len(), sides.lower.points.len());
+    for (u, l) in sides.upper.points.iter().zip(&sides.lower.points) {
+        assert!((u[0] - l[0]).abs() < 1e-9 && (u[1] + l[1]).abs() < 1e-9, "{u:?} over {l:?}");
+    }
+}

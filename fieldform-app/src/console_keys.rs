@@ -205,7 +205,9 @@ pub const VERBS: &[Verb] = &[
     // `airfoil` makes a wing profile, on the selected plane or the drawing plane unless `plane=`
     // or `at=`/`axis=` say where; `block=` names one to change instead, `editable` turns it into
     // plain curves and `rebuild` draws a broken one again; the quoted word is its name. A field is
-    // named as its path in the record's file, `shape.naca4.` for a four-digit section's.
+    // named as its path in the record's file, `shape.naca4.` for a four-digit section's and
+    // `shape.points.` for one drawn from coordinates. `sections` makes nothing: it reads the
+    // person's folder again and lists what the Shape list offers.
     Verb {
         op: "create.airfoil",
         keys: Keys::Declared {
@@ -214,11 +216,20 @@ pub const VERBS: &[Verb] = &[
                 switch("block"),
                 switch("editable"),
                 switch("rebuild"),
+                switch("sections"),
                 // Four digits are a way of typing the three numbers, which are what is kept.
                 key("naca", &["shape", "shape.naca4"]),
                 key("camber", &["shape.naca4.camber"]),
                 key("camber_at", &["shape.naca4.camber_at"]),
-                key("thickness", &["shape.naca4.thickness"]),
+                key("thickness", &["shape.naca4.thickness", "shape.points.thickness"]),
+                // A section from coordinates, by its name in the Shape list or by its file. Either
+                // copies the points into the record, with what they are called and how finely
+                // they were printed; `source` is the report a library section names.
+                key(
+                    "library",
+                    &["shape", "shape.points", "shape.points.name", "shape.points.source", "shape.points.points", "shape.points.half_digit"],
+                ),
+                key("file", &["shape", "shape.points", "shape.points.name", "shape.points.points", "shape.points.half_digit"]),
                 key("chord", &["chord"]),
                 key("trailing", &["trailing"]),
                 key("origin", &["origin"]),

@@ -390,6 +390,8 @@ impl App {
                 airfoil_notes: std::collections::HashMap::new(),
                 airfoil_readouts: std::collections::HashMap::new(),
                 airfoil_edit_before: None,
+                airfoil_library: None,
+                airfoil_folder: None,
                 other_points: Vec::new(),
                 pending_narrow: None,
                 marquee: None,

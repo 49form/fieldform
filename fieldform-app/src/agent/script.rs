@@ -64,21 +64,87 @@ impl App {
 
         // Parameters, each after those it reads, then the curves: the echo's own order, from a
         // document that held nothing.
-        let empty = crate::echo::Snapshot {
-            graph: Graph::empty(),
-            parameters: Default::default(),
-            curves: Default::default(),
-            variables: Default::default(),
-            names: Default::default(),
-            labels: Default::default(),
-            profiles: Default::default(),
-            profile_labels: Default::default(),
-            cages: Default::default(),
-        };
+        let empty = crate::echo::Snapshot::empty();
         let mut lines = crate::echo::lines(&empty, &doc, &Graph::empty(), &[]);
         let mut omitted = Vec::new();
+        // **An airfoil is written here, with its curves' names.** Its line is taken back out of
+        // the ones above: one that lies on a block is held until the block's own line is
+        // written, below, and each is followed by the renames that give its curves the names
+        // they have, where those are not the ones its line will make (they are called after the
+        // row as it was when they were made, and a replay calls them after the row as it is).
+        let airfoil_lines = crate::echo::airfoil_lines(&empty, &doc);
+        lines.retain(|line| !airfoil_lines.iter().any(|a| &a.line == line));
+        let curve_renames = |id: fieldform_scene::AirfoilId| -> Vec<String> {
+            let (Some(airfoil), Some(label)) = (doc.airfoils.get(&id), doc.airfoil_label(id)) else { return Vec::new() };
+            airfoil
+                .curves()
+                .iter()
+                .zip(["upper", "lower", "tail"])
+                .filter_map(|(curve, part)| Some((format!("{label} {part}"), doc.curve(*curve)?.name.clone())))
+                .filter(|(made, has)| made != has)
+                .map(|(made, has)| format!("rename {} {}", crate::echo::quoted(&made), crate::echo::word("to", &has)))
+                .collect()
+        };
+        // An airfoil no line can write — one placed along a line, which has no console spelling
+        // yet — is named, and so is every block built on its curves.
+        let mut unwritten: HashSet<fieldform_scene::CurveId> = HashSet::new();
+        for (id, airfoil) in doc.airfoils.iter().filter(|(_, a)| a.stands_in(&doc)) {
+            if !airfoil_lines.iter().any(|a| a.id == *id) {
+                unwritten.extend(airfoil.curves());
+                let why = if crate::echo::airfoil_shape_said(&airfoil.shape) {
+                    "it is placed by a line or by two blocks, or reads a block no line names"
+                } else {
+                    "it is drawn from a file's coordinates, which the document keeps and no line names"
+                };
+                omitted.push(format!("airfoil {:?}: {why}", doc.airfoil_label(*id).unwrap_or_default()));
+            }
+        }
+        let (early, mut airfoils_waiting): (Vec<crate::echo::AirfoilLine>, Vec<crate::echo::AirfoilLine>) =
+            airfoil_lines.into_iter().partition(|a| a.reads.is_empty());
+        for airfoil in early {
+            lines.push(airfoil.line);
+            lines.extend(curve_renames(airfoil.id));
+        }
+        // **A block built on an airfoil's curves is written after the blocks that airfoil lies
+        // on.** The order above knows what a block takes as an input and not what its curves
+        // read, so an extrude of an airfoil could come before the plane the airfoil stands on.
+        let lies_on: HashMap<fieldform_scene::CurveId, Vec<NodeId>> = doc
+            .airfoils
+            .values()
+            .filter(|a| a.stands_in(&doc))
+            .flat_map(|a| a.curves().into_iter().map(|curve| (curve, a.nodes().collect::<Vec<NodeId>>())))
+            .collect();
+        let order = {
+            let mut placed: Vec<NodeId> = Vec::new();
+            for &id in &order {
+                let mut stack = vec![id];
+                while let Some(&top) = stack.last() {
+                    if placed.contains(&top) {
+                        stack.pop();
+                        continue;
+                    }
+                    let wants: Vec<NodeId> = graph
+                        .node(top)
+                        .map(|node| {
+                            let on = node.curves().into_iter().flat_map(|c| lies_on.get(&c).cloned().unwrap_or_default());
+                            on.chain(node.inputs()).collect::<Vec<NodeId>>()
+                        })
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|want| order.contains(want) && !placed.contains(want) && !stack.contains(want))
+                        .collect();
+                    if wants.is_empty() {
+                        placed.push(top);
+                        stack.pop();
+                    } else {
+                        stack.extend(wants);
+                    }
+                }
+            }
+            placed
+        };
         let said_curves: HashSet<String> = lines.iter().filter(|l| l.starts_with("curve ")).cloned().collect();
-        let mut curves: Vec<&fieldform_scene::Curve> = doc.curves.values().collect();
+        let mut curves: Vec<&fieldform_scene::Curve> = doc.curves.values().filter(|c| doc.airfoil_of(c.id).is_none()).collect();
         curves.sort_by(|a, b| a.name.cmp(&b.name));
         for c in curves {
             let quoted = crate::echo::quoted(&c.name);
@@ -120,7 +186,33 @@ impl App {
         let mut failed: HashSet<NodeId> = HashSet::new();
         let name_of = |id: NodeId| doc.node_meta.get(&id).and_then(|m| m.name.clone()).unwrap_or_default();
         let names = crate::echo::Names { doc: &doc };
+        // The airfoils whose blocks have all had their turn: written, or named as left out when
+        // one of those blocks was.
+        let mut seen: HashSet<NodeId> = HashSet::new();
+        let mut flush = |seen: &HashSet<NodeId>,
+                         failed: &HashSet<NodeId>,
+                         lines: &mut Vec<String>,
+                         omitted: &mut Vec<String>,
+                         unwritten: &mut HashSet<fieldform_scene::CurveId>| {
+            let (ready, wait): (Vec<_>, Vec<_>) =
+                std::mem::take(&mut airfoils_waiting).into_iter().partition(|a| a.reads.iter().all(|r| seen.contains(r)));
+            airfoils_waiting = wait;
+            for airfoil in ready {
+                if airfoil.reads.iter().any(|r| failed.contains(r)) {
+                    unwritten.extend(doc.airfoils.get(&airfoil.id).map(|a| a.curves()).unwrap_or_default());
+                    omitted.push(format!(
+                        "airfoil {:?}: it lies on a block that could not be written",
+                        doc.airfoil_label(airfoil.id).unwrap_or_default()
+                    ));
+                } else {
+                    lines.push(airfoil.line);
+                    lines.extend(curve_renames(airfoil.id));
+                }
+            }
+        };
         for &id in &order {
+            flush(&seen, &failed, &mut lines, &mut omitted, &mut unwritten);
+            seen.insert(id);
             let Some(node) = graph.node(id) else { continue };
             let kind = crate::names::operation_word(node);
             if cut_by.contains(&id) {
@@ -128,6 +220,8 @@ impl App {
             }
             let why = if node.inputs().iter().any(|i| failed.contains(i)) {
                 Some("it reads a block that could not be written".to_string())
+            } else if node.curves().iter().any(|c| unwritten.contains(c)) {
+                Some("it is built on an airfoil that could not be written".to_string())
             } else if let Some(why) = not_typed(node) {
                 Some(why.to_string())
             } else if matches!(node, Node::Hole { .. }) {
@@ -167,6 +261,7 @@ impl App {
                 omitted.push(format!("{kind} {:?}: {why}", name_of(id)));
             }
         }
+        flush(&seen, &failed, &mut lines, &mut omitted, &mut unwritten);
         // What was declared a variable, which a line made by its verb is not.
         let mut declared: Vec<String> = order
             .iter()

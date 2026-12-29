@@ -324,6 +324,17 @@ impl App {
             smooth: new_smooth,
             rims: new_rims,
         };
+        if let Some(why) = self.mixed_tails(&new_sections) {
+            ui.horizontal(|ui| {
+                row_label(ui, "");
+                ui.colored_label(ui.visuals().warn_fg_color, why).on_hover_text(
+                    "A loft lines its sections up by their corners. An airfoil with an open \
+                     trailing edge has two there and one with a sharp trailing edge has one, \
+                     so the edges are matched to different places. Give both airfoils an open \
+                     trailing edge, or both a sharp one (Trailing edge 0).",
+                );
+            });
+        }
         if let Some(readings) = self.loft_readings(id, &asked).cloned() {
             if readings.stretch > 1.05 {
                 ui.horizontal(|ui| {

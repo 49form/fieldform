@@ -293,6 +293,13 @@ pub(crate) struct CurveState {
     /// An airfoil's record as it was when a drag of one of its numbers began, so that the drag
     /// lands on the history as one entry when it ends.
     pub(crate) airfoil_edit_before: Option<(fieldform_scene::AirfoilId, fieldform_scene::Airfoil)>,
+    /// The sections an airfoil's Shape list offers, as last read. `None` until first asked for,
+    /// and again after anything that may have changed the person's folder, so that the next use
+    /// reads it afresh (`airfoil_library`).
+    pub(crate) airfoil_library: Option<crate::airfoil_library::AirfoilLibrary>,
+    /// A folder that stands for the person's `airfoils` folder: a test's own, so that tests
+    /// running side by side do not share one. `None` is the real folder.
+    pub(crate) airfoil_folder: Option<std::path::PathBuf>,
     /// Control points picked on curves other than `selected_curve`, so one selection spans
     /// curves: Shift+click adds across them, Ctrl+drag boxes them, and a drag from any picked
     /// point moves the lot as one entry. `selected_points` stays the selected curve's own,

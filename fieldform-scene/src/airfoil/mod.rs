@@ -19,9 +19,11 @@
 //! curves. Nothing else may write those curves while the record stands.
 
 mod naca;
+mod points;
 mod spline;
 
 pub use naca::{Naca4, SPANS};
+pub use points::{read_coordinates, Coordinates, Fitted, FEWEST_POINTS, WIDEST_TAIL};
 pub use spline::Spline;
 
 use crate::id::{CurveId, NodeId, ParamId};
@@ -127,8 +129,8 @@ pub enum AirfoilError {
          the camber back."
     )]
     Folds,
-    /// A section from coordinates, which this build does not draw yet.
-    #[error("{0}")]
+    /// A section from coordinates that no curve can be fitted to, and why.
+    #[error("These coordinates draw no section: {0}")]
     Points(String),
 }
 
@@ -193,6 +195,26 @@ pub struct AirfoilSection {
 }
 
 impl AirfoilSection {
+    /// The section's outline as points, `a_side` of them along each side: from the tail over the
+    /// top, round the nose and back along the bottom. For a small drawing of it, which is all
+    /// this is fine enough for.
+    pub fn outline(&self, a_side: usize) -> Vec<[f64; 2]> {
+        let along = |side: &Spline, back: bool| -> Vec<[f64; 2]> {
+            let (start, end) = side.domain();
+            (0..a_side)
+                .map(|i| {
+                    // Closer together toward the nose, where the outline turns.
+                    let share = i as f64 / (a_side.max(2) - 1) as f64;
+                    let share = if back { 1.0 - share } else { share };
+                    side.point(start + (end - start) * share * share)
+                })
+                .collect()
+        };
+        let mut points = along(&self.upper, true);
+        points.extend(along(&self.lower, false).into_iter().skip(1));
+        points
+    }
+
     /// The whole gap at the tail, as a fraction of the chord: how far apart the two sides end.
     pub fn tail_gap(&self) -> f64 {
         let (u, l) = (self.upper.points[self.upper.points.len() - 1], self.lower.points[self.lower.points.len() - 1]);
@@ -227,6 +249,33 @@ impl AirfoilShape {
             camber: ParamRef::Literal(camber),
             camber_at: ParamRef::Literal(camber_at),
             thickness: ParamRef::Literal(thickness),
+        }
+    }
+
+    /// A section from a coordinate file as read ([`read_coordinates`]), drawn as it was given:
+    /// thickness 100. It is called by the file's title, or `otherwise` where the file has none,
+    /// which is the file's own name. `source` is the report a library section was taken from.
+    pub fn from_coordinates(read: Coordinates, otherwise: &str, source: Option<String>) -> Self {
+        AirfoilShape::Points {
+            name: read.title.unwrap_or_else(|| otherwise.to_string()),
+            source,
+            points: read.points,
+            half_digit: read.half_digit,
+            thickness: ParamRef::Literal(100.0),
+        }
+    }
+
+    /// Whether this is the same section as `other`, however thick either is drawn: the same
+    /// coordinates under the same name, or the same three numbers. The thickness of a section
+    /// from coordinates is a scale laid over it and not part of which section it is.
+    pub fn same_section(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                AirfoilShape::Points { name, points, half_digit, source, .. },
+                AirfoilShape::Points { name: n, points: p, half_digit: h, source: s, .. },
+            ) => name == n && points == p && half_digit == h && source == s,
+            (a @ AirfoilShape::Naca4 { .. }, b @ AirfoilShape::Naca4 { .. }) => a == b,
+            _ => false,
         }
     }
 
@@ -436,8 +485,19 @@ impl AirfoilValues {
                 let thickness = if self.trailing.is_some() { naca.greatest_thickness() } else { thickest };
                 Ok(AirfoilSection { upper: naca.side(true), lower: naca.side(false), thickness })
             }
-            ShapeValues::Points { .. } => {
-                Err(AirfoilError::Points("a section from coordinates is not drawn by this build".to_string()))
+            ShapeValues::Points { points, half_digit, thickness } => {
+                // A scale and not a share of the chord, so it has no greatest value: 100 is the
+                // section as it was drawn.
+                within("Thickness", *thickness, *thickness > 0.0, "above 0 %")?;
+                let fitted = Fitted::of(points, *half_digit).map_err(AirfoilError::Points)?;
+                let scale = thickness / 100.0;
+                if let Some(trailing) = self.trailing {
+                    let most = fitted.thickest() * scale * self.chord;
+                    within("Trailing edge", trailing, trailing <= most, format!("0 to {} mm, the section's greatest thickness", trimmed(most)))?;
+                }
+                let gap = self.trailing.map(|mm| mm / self.chord);
+                let (upper, lower, thickness) = fitted.sides(scale, gap).map_err(AirfoilError::Points)?;
+                Ok(AirfoilSection { upper, lower, thickness })
             }
         }
     }
@@ -613,6 +673,50 @@ impl Document {
     /// The airfoil that draws `curve`, if one that stands in the document does.
     pub fn airfoil_of(&self, curve: CurveId) -> Option<(crate::id::AirfoilId, &Airfoil)> {
         self.airfoils.iter().find(|(_, a)| a.owns(curve) && a.stands_in(self)).map(|(id, a)| (*id, a))
+    }
+
+    /// The name a person gave an airfoil's row, kept under whichever of its curves keys the row.
+    pub fn airfoil_given_name(&self, airfoil: &Airfoil) -> Option<&str> {
+        airfoil.curves().iter().find_map(|curve| self.profile_names.get(curve).map(String::as_str))
+    }
+
+    /// When an airfoil was made, as the list orders rows: by its upper curve's stamp, then its id.
+    fn airfoil_made(&self, airfoil: &Airfoil) -> (u64, u64) {
+        (self.curves_created.get(&airfoil.upper).copied().unwrap_or(0), airfoil.upper.raw())
+    }
+
+    /// What an airfoil's row is called: the name given to it, or its shape's.
+    ///
+    /// **Two of one shape are told apart by a number**, in the order they were made, so a line
+    /// that says `block='NACA 2412 2'` names one airfoil. The number is not stored: it is the
+    /// place among the unnamed airfoils of that shape, as `Profile N` is a plain loop's place in
+    /// the list.
+    pub fn airfoil_label(&self, id: crate::id::AirfoilId) -> Option<String> {
+        let airfoil = self.airfoils.get(&id)?;
+        if let Some(name) = self.airfoil_given_name(airfoil) {
+            return Some(name.to_string());
+        }
+        let shape_of = |a: &Airfoil| a.shape.name(&|r| self.resolve(r));
+        let shape = shape_of(airfoil);
+        let earlier = self
+            .airfoils
+            .values()
+            .filter(|other| other.stands_in(self) && self.airfoil_given_name(other).is_none())
+            .filter(|other| self.airfoil_made(other) < self.airfoil_made(airfoil) && shape_of(other) == shape)
+            .count();
+        Some(if earlier == 0 { shape } else { format!("{shape} {}", earlier + 1) })
+    }
+
+    /// The airfoil whose row is called `name`, case aside. The earliest made wins a tie.
+    pub fn airfoil_named(&self, name: &str) -> Option<crate::id::AirfoilId> {
+        let wanted = name.trim();
+        let mut standing: Vec<(crate::id::AirfoilId, &Airfoil)> =
+            self.airfoils.iter().filter(|(_, a)| a.stands_in(self)).map(|(id, a)| (*id, a)).collect();
+        standing.sort_by_key(|(_, a)| self.airfoil_made(a));
+        standing
+            .into_iter()
+            .map(|(id, _)| id)
+            .find(|id| self.airfoil_label(*id).is_some_and(|label| label.eq_ignore_ascii_case(wanted)))
     }
 }
 

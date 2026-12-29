@@ -24,6 +24,7 @@ mod menu_hover;
 mod preview;
 mod split_axis;
 mod airfoil_block;
+mod airfoil_library;
 mod sketch;
 mod plane_on_curve;
 mod surface_point;
