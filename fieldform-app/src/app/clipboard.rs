@@ -30,6 +30,12 @@ impl App {
 
     /// Copies, then deletes.
     pub(crate) fn cut_selection(&mut self) {
+        // One curve of an airfoil cannot be cut out of it (the airfoil block spec §6): said
+        // before anything is copied, where the delete would refuse after the copy was made.
+        if let Some(why) = self.selected_curve.and_then(|curve| self.airfoil_refusal(curve)) {
+            self.warn(why);
+            return;
+        }
         self.copy_selection(true);
         if self.clipboard.is_some() {
             self.delete_selection();
@@ -121,7 +127,9 @@ impl App {
         self.refresh_profiles_with(false);
         self.select_block(outputs::BlockRef::Profile(new_key));
         let copy_label = self.profile_label(new_key);
-        self.say(format!("Duplicated {label} as {copy_label} — drag it off the original"));
+        // An airfoil's copy is an airfoil, placed by its numbers rather than by a drag.
+        let next = if self.airfoil_of(new_key).is_some() { "its row says where it lies" } else { "drag it off the original" };
+        self.say(format!("Duplicated {label} as {copy_label} — {next}"));
     }
 
     /// Pastes whatever was copied, as something independent of it.
@@ -143,7 +151,7 @@ impl App {
                 };
                 self.insert_pasted_curve(fresh, announce.then(|| "Pasted the curve".to_string()));
             }
-            Clipboard::Body { nodes, root, cages, curves } => {
+            Clipboard::Body { nodes, root, cages, curves, airfoils } => {
                 // What `set_part_graph` does around a graph edit, which this is as well, though it
                 // goes on the history as a batch with the curves ([`paste_body`] says why). The
                 // gestures end because the entry on top is no longer theirs to fold into.
@@ -152,7 +160,7 @@ impl App {
                 self.gesture = None;
                 let part = self.active_part;
                 let pasted =
-                    paste_body(&mut self.stack, &mut self.doc, part, &nodes, root, &cages, &curves);
+                    paste_body(&mut self.stack, &mut self.doc, part, &nodes, root, &cages, &curves, &airfoils);
                 let new_root = match pasted {
                     Ok(id) => id,
                     Err(why) => {

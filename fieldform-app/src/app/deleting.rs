@@ -38,6 +38,17 @@ impl App {
     /// silently deleting the pipe as well would throw away a body the user did not ask about.
     /// Naming the pipe is the answer that leaves them in control of both.
     pub(crate) fn delete_curve(&mut self, id: CurveId) {
+        // **One curve of an airfoil cannot go alone** (the airfoil block spec §6): the block would
+        // draw it again in the next settle. Its row goes whole, curves and record together.
+        if let Some(airfoil) = self.airfoil_of(id) {
+            let name = self.doc.curve(id).map(|c| c.name.clone()).unwrap_or_default();
+            self.warn(format!(
+                "{name} is one of the curves the airfoil {} draws, and cannot be deleted on its own: \
+                 delete the airfoil's row, or Make editable curves in it first",
+                echo::quoted(&self.airfoil_label(airfoil))
+            ));
+            return;
+        }
         // **`Node::curves` rather than a match on `Node::Pipe`.** The hand-written version was
         // right when a pipe was the only thing that referenced a curve, and had been wrong since
         // extrude and revolve were added: a curve driving either could be deleted out from under

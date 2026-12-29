@@ -81,12 +81,13 @@ pub(crate) enum Ask {
     Folder,
 }
 
-/// What runs with the path a picker answered. A cancel runs nothing, as it always did.
-type Then = Box<dyn FnOnce(&mut crate::App, std::path::PathBuf)>;
+/// What runs with the paths a picker answered: one, or the several of a picker that takes
+/// several. A cancel runs nothing, as it always did.
+type Then = Box<dyn FnOnce(&mut crate::App, Vec<std::path::PathBuf>)>;
 
 /// A picker that is open, and what is waiting on its answer.
 pub(crate) struct Waiting {
-    answer: std::sync::mpsc::Receiver<Option<std::path::PathBuf>>,
+    answer: std::sync::mpsc::Receiver<Option<Vec<std::path::PathBuf>>>,
     then: Then,
 }
 
@@ -111,6 +112,29 @@ impl crate::App {
         ask: Ask,
         then: impl FnOnce(&mut crate::App, std::path::PathBuf) + 'static,
     ) {
+        self.ask_a_picker(
+            dialog,
+            Some(ask),
+            Box::new(move |app, paths| {
+                if let Some(path) = paths.into_iter().next() {
+                    then(app, path);
+                }
+            }),
+        );
+    }
+
+    /// Opens a picker of existing files that takes several at once, and runs `then` with all of
+    /// them on a later frame. Everything [`Self::ask_for_path`] says of a picker holds here.
+    pub(crate) fn ask_for_paths(
+        &mut self,
+        dialog: rfd::FileDialog,
+        then: impl FnOnce(&mut crate::App, Vec<std::path::PathBuf>) + 'static,
+    ) {
+        self.ask_a_picker(dialog, None, Box::new(then));
+    }
+
+    /// The picker behind both: `ask` for one path, or `None` for several existing files.
+    fn ask_a_picker(&mut self, dialog: rfd::FileDialog, ask: Option<Ask>, then: Then) {
         if self.saving.file_picker.is_some() {
             self.warn("A file dialog is already open \u{2014} answer or close that one first");
             return;
@@ -118,17 +142,18 @@ impl crate::App {
         let (tx, answer) = std::sync::mpsc::channel();
         let ctx = self.egui_ctx.clone();
         let spawned = std::thread::Builder::new().name("file picker".to_string()).spawn(move || {
-            let path = match ask {
-                Ask::Open => dialog.pick_file(),
-                Ask::Save => dialog.save_file(),
-                Ask::Folder => dialog.pick_folder(),
+            let paths = match ask {
+                Some(Ask::Open) => dialog.pick_file().map(|path| vec![path]),
+                Some(Ask::Save) => dialog.save_file().map(|path| vec![path]),
+                Some(Ask::Folder) => dialog.pick_folder().map(|path| vec![path]),
+                None => dialog.pick_files(),
             };
-            let _ = tx.send(path);
+            let _ = tx.send(paths);
             // The window may be idle and drawing nothing; wake it to collect the answer.
             ctx.request_repaint();
         });
         match spawned {
-            Ok(_) => self.saving.file_picker = Some(Waiting { answer, then: Box::new(then) }),
+            Ok(_) => self.saving.file_picker = Some(Waiting { answer, then }),
             Err(e) => self.warn(format!("The file dialog could not be opened: {e}")),
         }
     }
@@ -145,10 +170,10 @@ impl crate::App {
             return;
         };
         match waiting.answer.try_recv() {
-            Ok(path) => {
+            Ok(paths) => {
                 let waiting = self.saving.file_picker.take().expect("checked above");
-                if let Some(path) = path {
-                    (waiting.then)(self, path);
+                if let Some(paths) = paths {
+                    (waiting.then)(self, paths);
                 }
                 return;
             }

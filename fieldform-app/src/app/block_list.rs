@@ -116,12 +116,19 @@ impl App {
             ", partly held"
         };
         let joints = self.joint_points_of(&members);
-        let header = format!(
-            "{}  \u{00b7}  {} curves, {}{hold}",
-            self.profile_label(key),
-            members.len(),
-            if flat { "flat" } else { "3D" }
-        );
+        // An airfoil's row: the loop is the block's, and its inputs head the row.
+        let airfoil = self.airfoil_of(key).filter(|id| {
+            self.doc.airfoils.get(id).is_some_and(|a| members.iter().all(|m| a.owns(*m)))
+        });
+        let header = match airfoil {
+            Some(_) => format!("{}  \u{00b7}  airfoil", self.profile_label(key)),
+            None => format!(
+                "{}  \u{00b7}  {} curves, {}{hold}",
+                self.profile_label(key),
+                members.len(),
+                if flat { "flat" } else { "3D" }
+            ),
+        };
         let all_hidden = members.iter().all(|id| self.curve_ui.hidden.contains(id));
         let selected = self.selected_block == Some(outputs::BlockRef::Profile(key));
 
@@ -192,6 +199,10 @@ impl App {
                 row.context_menu(|ui| self.block_menu(ui, outputs::BlockRef::Profile(key)));
             })
             .body(|ui| {
+                if let Some(airfoil) = airfoil {
+                    self.airfoil_controls(ui, airfoil);
+                    ui.separator();
+                }
                 ui.label(
                     egui::RichText::new(if open {
                         "Open curves held end to end at every join — extruded with a wall, \
@@ -1354,6 +1365,10 @@ impl App {
         // An axis stood on a surface: derived from its body, so its block offers U, V and length in
         // place of the coordinates, and no change of degree.
         let surface_axis = self.doc.surface_axes.get(&id).copied();
+        // One of an airfoil's curves: drawn from that block's numbers, so its row offers no
+        // coordinates, no plane to lie on and no change of degree either.
+        let drawn_by = self.airfoil_of(id);
+        let derived = surface_axis.is_some() || drawn_by.is_some();
 
         let header = format!("{name}  ·  curve");
         let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
@@ -1454,6 +1469,9 @@ impl App {
                 if let Some(axis) = surface_axis {
                     self.surface_axis_controls(ui, id, axis);
                 }
+                if let Some(airfoil) = drawn_by {
+                    self.airfoil_curve_note(ui, id, airfoil);
+                }
                 // **Whether this curve is part of a closed loop, said where it is asked.**
                 // A profile is a loop — one curve or several meeting end to end — and until this
                 // the only way to find out whether yours closed was to try to extrude it and read
@@ -1502,11 +1520,10 @@ impl App {
                 // curve at all, so going to 9 to get finer control costs nothing; lowering
                 // discards shape it cannot hold, keeps the two ends, and says so.
                 // Which plane it lies on and follows, if any: a 2D sketch, or the offer to be one.
-                if surface_axis.is_none() {
+                if !derived {
                     self.sketch_rows(ui, id);
                 }
-                let single_span = surface_axis.is_none()
-                    && self.doc.curve(id).is_some_and(|c| c.is_single_span());
+                let single_span = !derived && self.doc.curve(id).is_some_and(|c| c.is_single_span());
                 if single_span {
                     let mut chosen = degree;
                     ui.horizontal(|ui| {
@@ -1652,7 +1669,8 @@ impl App {
                 }
                 editing.sort_unstable();
                 // No coordinates for an axis on a surface: the body decides them.
-                if points == 0 || surface_axis.is_some() {
+                // Nor for an airfoil's curve: its block's numbers do.
+                if points == 0 || derived {
                     editing.clear();
                 }
                 if !editing.is_empty() {

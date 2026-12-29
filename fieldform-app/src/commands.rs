@@ -491,7 +491,8 @@ const EVALUATE: &[&str] = &["Evaluate"];
 const SUBD: &[&str] = &["Sub-D"];
 /// The extensions library (backlog item 168): saved documents that load as blocks. The rows that
 /// insert one are not here, because the library is read from folders and this table is static;
-/// the menu draws them above these from the last scan (`app/menu.rs`).
+/// the menu draws them from the last scan (`app/menu.rs`), under the first group here — the
+/// built-in Airfoil block — and above the rest.
 const EXTENSIONS: &[&str] = &["Extensions"];
 const HELP: &[&str] = &["Help"];
 
@@ -1181,16 +1182,29 @@ fn build() -> Vec<Command> {
         // two flags are the menu's Rescan and Open folder, so a console word still names one
         // operation. Inserting is `extension name="Group/Name"`, which the menu's library rows
         // run; it has no row of its own here.
-        op("extensions.save", "saveextension", "Save as extension...").menu(EXTENSIONS, 0)
+        // **The one built-in block in this menu** (the airfoil block spec §2): listed with the
+        // extensions because that is where a person looks for a shape made from a few numbers, in
+        // a group of its own above the installed ones. It has no key: the palette reaches it by
+        // its name and by the words a person might call it.
+        op("create.airfoil", "airfoil", "Airfoil").menu(EXTENSIONS, 0)
+            .aliases(&["aerofoil", "wing profile", "wing section", "foil", "naca"])
+            .hint("A wing profile from a few numbers: `airfoil naca=2412 chord=180 origin=25 pitch=3 \
+                   'root'`. It makes a profile, not a solid: extrude it, or loft two into a wing. \
+                   `camber=`, `camber_at=` and `thickness=` are per cent of the chord, `trailing=` \
+                   the gap at the tail in mm (0 is sharp, `published` leaves it), `-reverse` mirrors \
+                   it, and `plane=`, or `at=` and `axis=`, say where it lies. `airfoil block=<name> …` \
+                   changes one, `-editable` turns it into plain curves and `-rebuild` draws a broken \
+                   one again."),
+        op("extensions.save", "saveextension", "Save as extension...").menu(EXTENSIONS, 1)
             .hint("Saves a copy of this document into your extensions folder, where it appears in \
                    this menu. Its named numbers and body variables become its inputs; with none \
                    it is a fixed shape. `saveextension name=\"Rounded slot\" group=\"Mine\"`; \
                    `-replace` writes over one already there. The document's own file is unchanged."),
         cmd("extensions.rescan", "extensions.library", "extensions", "Rescan").args(&[("rescan", "true")])
-            .menu(EXTENSIONS, 1)
+            .menu(EXTENSIONS, 2)
             .hint("Reads both extensions folders again: the bundled one beside the application and your own."),
         cmd("extensions.folder", "extensions.library", "extensions", "Open extensions folder")
-            .args(&[("folder", "true")]).menu(EXTENSIONS, 1)
+            .args(&[("folder", "true")]).menu(EXTENSIONS, 2)
             .hint("Opens your extensions folder in the file manager, making it first if it is not \
                    there. A document saved there appears in this menu; a subfolder is a group."),
         op("extensions.library", "extensions", "List extensions")

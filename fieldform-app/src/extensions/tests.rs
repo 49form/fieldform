@@ -327,7 +327,19 @@ fn the_extensions_menu_lists_the_library_by_group_and_each_row_is_its_console_li
     let bar = crate::commands::menu_bar();
     let items = &bar.iter().find(|(t, _)| *t == "Extensions").expect("the menu").1;
     let ids: Vec<&str> = crate::commands::menu_commands(items).iter().map(|c| c.id).collect();
-    assert_eq!(ids, vec!["extensions.save", "extensions.rescan", "extensions.folder"]);
+    assert_eq!(ids, vec!["create.airfoil", "extensions.save", "extensions.rescan", "extensions.folder"]);
+    // The blocks built into the application are a group of their own at the head, above the
+    // installed extensions, which the menu draws after the first separator (the airfoil block
+    // spec §7).
+    let built_in: Vec<&str> = items
+        .iter()
+        .take_while(|item| !matches!(item, crate::commands::MenuItem::Separator))
+        .filter_map(|item| match item {
+            crate::commands::MenuItem::Command(c) => Some(c.id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(built_in, vec!["create.airfoil"]);
 }
 
 /// **`extension name=… 'egg'` keeps both names**: the entry it reads and the one it gives its

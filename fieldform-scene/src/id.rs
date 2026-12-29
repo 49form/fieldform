@@ -145,6 +145,11 @@ stable_id!(ExportId, "Identifies an export block: a file written from a tessella
 stable_id!(SaveImageId, "Identifies a Save Image block: the viewport written as an image file.");
 stable_id!(SectionCutId, "Identifies a section cut: a plane the viewport cuts the part away at.");
 stable_id!(CombId, "Identifies a curvature comb: a curve's curvature, drawn along it.");
+stable_id!(
+    AirfoilId,
+    "Identifies an airfoil: a wing profile kept live, and the curves it draws (the airfoil block \
+     spec §6)."
+);
 stable_id!(ReadId, "Identifies a surface read: a body painted with a diagnostic of its surface.");
 stable_id!(LightId, "Identifies one light of the light-and-shadow block.");
 stable_id!(NotebookSectionId, "Identifies a notebook section: a named run of the block list's rows.");

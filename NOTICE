@@ -21,6 +21,31 @@ Third-party material that is incorporated or closely followed:
   follows G. M. Machado, M. M. Oliveira and L. A. F. Fernandes, "A Physiologically-based Model for
   Simulation of Color Vision Deficiency", IEEE Transactions on Visualization and Computer Graphics
   15(6), 2009 (its severity-1.0 matrices); the colour difference is CIEDE2000 (CIE 142-2001).
+* Airfoil sections (fieldform-scene/src/airfoil/naca.rs): the NACA four-digit section is worked out
+  from its formula as given in C. L. Ladson, C. W. Brooks, A. S. Hill and D. W. Sproles, "Computer
+  Program To Obtain Ordinates for NACA Airfoils", NASA TM-4741, 1996; no code is carried over.
+* Fitting a section to printed coordinates (fieldform-scene/src/airfoil/points.rs): the smoothing
+  spline follows C. H. Reinsch, "Smoothing by Spline Functions", Numerische Mathematik 10, 1967, as
+  published; no code is carried over.
+* Bundled airfoil sections (fieldform-app/airfoils): the coordinates are transcribed from the tables
+  of these NASA reports, each a work of the United States Government that the NASA Technical Reports
+  Server lists for public release, Public Use Permitted. Each file names its report and table.
+    - NASA TP-2969, C. D. Harris, "NASA Supercritical Airfoils: A Matrix of Family-Related
+      Airfoils", 1990 (tables II to XXII): the SC(2) sections.
+    - NASA TM X-74018, R. J. McGhee and W. D. Beasley, "Low-Speed Wind-Tunnel Results for a
+      Modified 13-Percent-Thick Airfoil", 1977 (tables I and II): LS(1)-0413 and LS(1)-0413 Mod.
+    - NASA TP-1498, R. J. McGhee and W. D. Beasley, "Low-Speed Aerodynamic Characteristics of a
+      13-Percent-Thick Medium-Speed Airfoil Designed for General Aviation Applications", 1979
+      (table I): MS(1)-0313.
+    - NASA TP-1786, R. J. McGhee and W. D. Beasley, "Low-Speed Aerodynamic Characteristics of a
+      17-Percent-Thick Medium-Speed Airfoil Designed for General Aviation Applications", 1980
+      (table I): MS(1)-0317.
+    - NASA TP-1865, D. M. Somers, "Design and Experimental Results for a Flapped
+      Natural-Laminar-Flow Airfoil for General Aviation Applications", 1981 (table I):
+      NLF(1)-0215F.
+    - NASA TP-1861, D. M. Somers, "Design and Experimental Results for a Natural-Laminar-Flow
+      Airfoil for General Aviation Applications", 1981 (table I): NLF(1)-0416.
+  Nothing here suggests that NASA endorses this software.
 * Vendored sources, each under its own licence and kept unmodified: Fidget (vendor/fidget, MPL-2.0)
   and the OpenCASCADE bindings (vendor/opencascade-rs, LGPL-2.1). The STEP importer links
   OpenCASCADE Technology (LGPL-2.1 with the OCCT exception) and runs as its own process.

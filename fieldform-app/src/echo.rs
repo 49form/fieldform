@@ -45,6 +45,25 @@ impl Names<'_> {
         self.doc.curve(id).map(|c| c.name.clone()).ok_or_else(|| "it names a curve that is gone".to_string())
     }
 
+    /// A profile by the name a line finds it under: the curve's own, or the row of the airfoil
+    /// that draws it. **The row, because the row is what the airfoil's line names**: its curves
+    /// are called after the row as it was when they were made, and a replay calls them after the
+    /// row as it is, so only the row's name is the same on both sides.
+    pub fn profile(&self, id: CurveId) -> Result<String, String> {
+        match self.doc.airfoil_of(id).and_then(|(airfoil, _)| self.doc.airfoil_label(airfoil)) {
+            Some(label) => Ok(label),
+            None => self.curve(id),
+        }
+    }
+
+    /// The profile a slot names ([`Self::profile`]), or the word that empties one.
+    pub fn profile_slot(&self, slot: &fieldform_scene::CurveSlot) -> Result<String, String> {
+        match slot.source() {
+            Some(id) => self.profile(id),
+            None => Ok(crate::console_keys::NOTHING.to_string()),
+        }
+    }
+
     /// The curve a slot names, or the word that empties one -- so a block waiting for its curve
     /// echoes as the line that makes it waiting (`pipe curve=none`).
     pub fn curve_slot(&self, slot: &fieldform_scene::CurveSlot) -> Result<String, String> {
@@ -186,7 +205,7 @@ pub struct Written {
 /// What a curve-built block is built on, as keys.
 fn outline(o: &Outline, n: &Names, keys: &mut Vec<(&'static str, String)>) -> Result<(), String> {
     match o {
-        Outline::Closed { profile } => keys.push(("profile", n.curve_slot(profile)?)),
+        Outline::Closed { profile } => keys.push(("profile", n.profile_slot(profile)?)),
         Outline::Wall { curve, thickness, side, ends } => {
             keys.push(("curve", n.curve_slot(curve)?));
             keys.push(("thickness", value(thickness, n)?));
@@ -633,7 +652,7 @@ pub fn keys_of(node: &Node, n: &Names) -> Result<Written, String> {
                     // A list names curves, so a row naming none has no word in it: `none` is
                     // the whole list, below, and never one entry of it.
                     Outline::Closed { profile } => match profile.source() {
-                        Some(id) => n.curve(id),
+                        Some(id) => n.profile(id),
                         None => Err("a loft with a section naming no curve has no console spelling".to_string()),
                     },
                     Outline::Wall { .. } => Err("a loft through a wall has no console spelling".to_string()),
@@ -848,6 +867,10 @@ pub struct Snapshot {
     /// The second is the application's to fill, as the labels are.
     pub profiles: std::collections::HashMap<CurveId, String>,
     pub profile_labels: std::collections::HashMap<CurveId, String>,
+    /// Each airfoil that stood, and what its row answered to: an airfoil's curves are not
+    /// written as curves, and a line that changes or deletes one names it by that.
+    pub airfoils: std::collections::BTreeMap<fieldform_scene::AirfoilId, fieldform_scene::Airfoil>,
+    pub airfoil_labels: std::collections::HashMap<fieldform_scene::AirfoilId, String>,
     /// Each cage's positions, by their bits, and its face count -- so a vertex moved by hand is
     /// written as the line that moves it (R11). A cage whose face count changed was edited by a
     /// topology verb, which is a typed line and its own record, or by a tool that writes its own.
@@ -893,8 +916,212 @@ impl Snapshot {
             labels: Default::default(),
             profiles: doc.profile_names.clone().into_iter().collect(),
             profile_labels: Default::default(),
+            airfoils: doc.airfoils.iter().filter(|(_, a)| a.stands_in(doc)).map(|(id, a)| (*id, a.clone())).collect(),
+            airfoil_labels: doc
+                .airfoils
+                .iter()
+                .filter(|(_, a)| a.stands_in(doc))
+                .filter_map(|(id, _)| doc.airfoil_label(*id).map(|label| (*id, label)))
+                .collect(),
         }
     }
+
+    /// A document that holds nothing: what a script that rebuilds one is written against.
+    pub fn empty() -> Self {
+        Snapshot {
+            graph: Graph::empty(),
+            parameters: Default::default(),
+            curves: Default::default(),
+            variables: Default::default(),
+            names: Default::default(),
+            labels: Default::default(),
+            profiles: Default::default(),
+            profile_labels: Default::default(),
+            cages: Default::default(),
+            airfoils: Default::default(),
+            airfoil_labels: Default::default(),
+        }
+    }
+}
+
+/// An airfoil's keys as `airfoil` reads them, in the order a person would type them.
+///
+/// **Its shape is written as four digits where it is four digits**, since that is how it was
+/// typed and how it reads; three numbers otherwise. The frame is always written: a line that left
+/// it out would lie on whatever was selected when it was replayed. An `Err` is a frame the console
+/// has no spelling for — along a line, between two blocks — and no line is written for it.
+///
+/// **A section read from a file has no key that says which it is.** The document keeps its points
+/// and not where they came from (the airfoil block spec §6), so only a section the application
+/// carries is named, by `library=`; for any other the shape's key is left out and
+/// [`airfoil_shape_said`] says so. The row's own controls write `file=` themselves at the moment
+/// the path is known.
+fn airfoil_keys(doc: &Document, airfoil: &fieldform_scene::Airfoil, n: &Names) -> Result<Vec<(&'static str, String)>, String> {
+    use fieldform_scene::AirfoilShape;
+    let mut keys: Vec<(&'static str, String)> = Vec::new();
+    match &airfoil.shape {
+        AirfoilShape::Naca4 { camber, camber_at, thickness } => {
+            let literal = [camber, camber_at, thickness].iter().all(|r| matches!(r, ParamRef::Literal(_)));
+            let name = airfoil.shape.name(&|r| doc.resolve(r));
+            match name.strip_prefix("NACA ").filter(|d| literal && d.len() == 4 && d.bytes().all(|b| b.is_ascii_digit())) {
+                Some(digits) => keys.push(("naca", digits.to_string())),
+                None => {
+                    keys.push(("camber", value(camber, n)?));
+                    keys.push(("camber_at", value(camber_at, n)?));
+                    keys.push(("thickness", value(thickness, n)?));
+                }
+            }
+        }
+        AirfoilShape::Points { name, thickness, .. } => {
+            if airfoil_shape_said(&airfoil.shape) {
+                keys.push(("library", name.clone()));
+            }
+            keys.push(("thickness", value(thickness, n)?));
+        }
+    }
+    keys.push(("chord", value(&airfoil.chord, n)?));
+    keys.push(("trailing", match &airfoil.trailing {
+        Some(gap) => value(gap, n)?,
+        None => "published".to_string(),
+    }));
+    keys.push(("origin", value(&airfoil.origin, n)?));
+    keys.push(("pitch", value(&airfoil.pitch, n)?));
+    keys.push(("reverse", airfoil.reverse.to_string()));
+    match &airfoil.frame {
+        Frame::At { origin, axis } => {
+            keys.push(("at", triple(origin, n)?));
+            keys.push(("axis", triple(axis, n)?));
+        }
+        Frame::From { node } => keys.push(("plane", n.block(*node)?)),
+        _ => return Err("an airfoil placed by a line or by two blocks has no console spelling yet".to_string()),
+    }
+    Ok(keys)
+}
+
+/// Whether a line can say which section a shape is: a four-digit one always, by its numbers, and
+/// one from coordinates only while the application carries a section of that name with those
+/// points, which `airfoil library=` then draws on any machine.
+pub fn airfoil_shape_said(shape: &fieldform_scene::AirfoilShape) -> bool {
+    match shape {
+        fieldform_scene::AirfoilShape::Naca4 { .. } => true,
+        fieldform_scene::AirfoilShape::Points { .. } => crate::airfoil_library::is_built_in(shape),
+    }
+}
+
+/// A line about an airfoil, and the blocks its frame reads: a line that names a block has to come
+/// after the line that makes the block.
+pub struct AirfoilLine {
+    pub id: fieldform_scene::AirfoilId,
+    pub line: String,
+    pub reads: Vec<NodeId>,
+}
+
+/// The lines that take the airfoils from `before` to how `doc` has them: one made, as the line
+/// that makes it; one changed, as `airfoil block=<row>` and the keys that differ; one whose
+/// record went and whose curves stayed, as `-editable`; and one mended, as `-rebuild`. One that
+/// went whole is [`airfoils_deleted`]'s, since it goes after the blocks that read it.
+///
+/// **An airfoil's curves are never written as curves** ([`lines`] leaves them out): they are of
+/// many spans, which no `curve` line can make, and they are the block's to draw. A row is named by
+/// what it answers to when its line is read, a rename in the same step having been written first
+/// ([`rename_lines`]).
+pub fn airfoil_lines(before: &Snapshot, doc: &Document) -> Vec<AirfoilLine> {
+    let n = Names { doc };
+    let mut out = Vec::new();
+    let said = |keys: &[(&'static str, String)]| keys.iter().map(|(k, v)| word(k, v)).collect::<Vec<_>>().join(" ");
+    let mut standing: Vec<(&fieldform_scene::AirfoilId, &fieldform_scene::Airfoil)> =
+        doc.airfoils.iter().filter(|(_, a)| a.stands_in(doc)).collect();
+    standing.sort_by_key(|(_, a)| (doc.curves_created.get(&a.upper).copied().unwrap_or(0), a.upper.raw()));
+    for (id, airfoil) in standing {
+        let reads: Vec<NodeId> = airfoil.nodes().collect();
+        let Ok(keys) = airfoil_keys(doc, airfoil, &n) else { continue };
+        let said_shape = airfoil_shape_said(&airfoil.shape);
+        match before.airfoils.get(id) {
+            // One drawn from a file's coordinates has no line that makes it.
+            None if !said_shape => {}
+            None => {
+                // A blank tail is the default, so a new airfoil's line need not say it.
+                let keys: Vec<(&'static str, String)> =
+                    keys.into_iter().filter(|(k, v)| !(*k == "trailing" && v == "published") && !(*k == "reverse" && v == "false")).collect();
+                let mut line = format!("airfoil {}", said(&keys));
+                if let Some(name) = doc.airfoil_given_name(airfoil) {
+                    line.push(' ');
+                    line.push_str(&quoted(name));
+                }
+                out.push(AirfoilLine { id: *id, line, reads });
+            }
+            Some(was) => {
+                // What the row answers to when this line is read: the name it has, a rename in
+                // the same step having been written first; or, with no name, what its shape
+                // read as before this change, since the change is what gives it the new one.
+                let given = doc.airfoil_given_name(airfoil).map(str::to_string);
+                let Some(label) = given.or_else(|| before.airfoil_labels.get(id).cloned()) else { continue };
+                let row = word("block", &label);
+                if was.broken.is_some() && airfoil.broken.is_none() {
+                    out.push(AirfoilLine { id: *id, line: format!("airfoil {row} -rebuild"), reads: Vec::new() });
+                }
+                // Written against the document as it is: a name a key reads is the same name.
+                let Ok(old) = airfoil_keys(doc, was, &n) else { continue };
+                // Four digits and three numbers are two spellings of one shape, so a shape that
+                // changed is written whole, in whichever way it now reads.
+                let shape_keys = ["naca", "camber", "camber_at", "library"];
+                let shape_changed = was.shape != airfoil.shape;
+                // It became a section no key names: what its other keys say would be read as a
+                // change to the section it was. The control that did it has written its own line.
+                if !said_shape && !was.shape.same_section(&airfoil.shape) {
+                    continue;
+                }
+                let changed: Vec<(&'static str, String)> = keys
+                    .into_iter()
+                    .filter(|(k, v)| {
+                        if shape_keys.contains(k) || (*k == "thickness" && shape_changed) {
+                            shape_changed
+                        } else {
+                            old.iter().find(|(key, _)| key == k).is_none_or(|(_, was)| was != v)
+                        }
+                    })
+                    .collect();
+                if !changed.is_empty() {
+                    out.push(AirfoilLine { id: *id, line: format!("airfoil {row} {}", said(&changed)), reads });
+                }
+            }
+        }
+    }
+    // The ones whose record went and whose curves stayed, as plain ones. The row is still
+    // there, and answers to the name it has now if it was given one.
+    for (id, was, kept) in airfoils_gone(before, doc) {
+        if !kept {
+            continue;
+        }
+        let now = was.curves().iter().find_map(|curve| doc.profile_names.get(curve));
+        let Some(label) = now.or_else(|| before.airfoil_labels.get(id)) else { continue };
+        out.push(AirfoilLine { id: *id, line: format!("airfoil {} -editable", word("block", label)), reads: Vec::new() });
+    }
+    out
+}
+
+/// The airfoils `before` held that no longer stand, in the order of what they answered to, each
+/// with whether its curves are still there.
+fn airfoils_gone<'a>(
+    before: &'a Snapshot,
+    doc: &Document,
+) -> Vec<(&'a fieldform_scene::AirfoilId, &'a fieldform_scene::Airfoil, bool)> {
+    let mut gone: Vec<(&fieldform_scene::AirfoilId, &fieldform_scene::Airfoil)> =
+        before.airfoils.iter().filter(|(id, _)| !doc.airfoils.get(id).is_some_and(|a| a.stands_in(doc))).collect();
+    gone.sort_by_key(|(id, _)| before.airfoil_labels.get(id).cloned());
+    gone.into_iter()
+        .map(|(id, was)| (id, was, doc.curves.contains_key(&was.upper) || doc.curves.contains_key(&was.lower)))
+        .collect()
+}
+
+/// The airfoils that went with their curves, each as the `delete` of the row it answered to.
+pub fn airfoils_deleted(before: &Snapshot, doc: &Document) -> Vec<String> {
+    airfoils_gone(before, doc)
+        .into_iter()
+        .filter(|(_, _, kept)| !kept)
+        .filter_map(|(id, _, _)| before.airfoil_labels.get(id))
+        .map(|label| format!("delete {}", word("target", label)))
+        .collect()
 }
 
 /// The renames between two moments, as `rename 'was' to=now` lines.
@@ -931,6 +1158,9 @@ pub fn rename_lines(before: &Snapshot, now: &Snapshot) -> Vec<String> {
         .keys()
         .filter(|key| before.profiles.get(key) != now.profiles.get(key))
         .filter_map(|key| Some((before.profile_labels.get(key)?.clone(), now.profiles.get(key).cloned().unwrap_or_default())))
+        // A row given the name it already answered to — an airfoil's, when its curves are made
+        // plain ones — reads the same before and after, and no line is needed to say so.
+        .filter(|(was, to)| was != to)
         .collect();
     profiles.sort();
     out.extend(profiles.iter().map(|(was, to)| line(was, to)));
@@ -1080,15 +1310,18 @@ pub fn lines(before: &Snapshot, doc: &Document, graph: &Graph, fresh: &[NodeId])
             known.push(p.name.clone());
         }
     }
-    // Curves new, then curves moved.
+    // Curves new, then curves moved. An airfoil's are its block's to draw, then and now, and are
+    // written as the line about the airfoil ([`airfoil_lines`]).
+    let drawn = |id: CurveId| doc.airfoil_of(id).is_some() || before.airfoils.values().any(|a| a.owns(id));
     let mut new_curves: Vec<&fieldform_scene::Curve> =
-        doc.curves.values().filter(|c| !before.curves.contains_key(&c.id)).collect();
+        doc.curves.values().filter(|c| !before.curves.contains_key(&c.id) && !drawn(c.id)).collect();
     new_curves.sort_by_key(|c| (doc.curves_created.get(&c.id).copied().unwrap_or(0), c.id.raw()));
     out.extend(new_curves.into_iter().filter_map(|c| curve_line(doc, c)));
     let mut moved: Vec<&fieldform_scene::Curve> = doc
         .curves
         .values()
         .filter(|c| before.curves.get(&c.id).is_some_and(|was| was.control_points() != c.control_points()))
+        .filter(|c| !drawn(c.id))
         .collect();
     moved.sort_by(|a, b| a.name.cmp(&b.name));
     for c in moved {
@@ -1108,6 +1341,11 @@ pub fn lines(before: &Snapshot, doc: &Document, graph: &Graph, fresh: &[NodeId])
             out.push(format!("set {}", keys.iter().map(|(k, v)| word(k, v)).collect::<Vec<_>>().join(" ")));
         }
     }
+    // Airfoils, after the numbers they may read and before the blocks built on them. One that
+    // lies on a block made in this same step waits for that block's line.
+    let (early, late): (Vec<AirfoilLine>, Vec<AirfoilLine>) =
+        airfoil_lines(before, doc).into_iter().partition(|a| !a.reads.iter().any(|read| fresh.contains(read)));
+    out.extend(early.into_iter().map(|a| a.line));
     // New blocks, then edited ones; a hole as the line that cuts it (`hole_cuts`).
     let cuts = hole_cuts(before, doc, graph, fresh);
     for id in fresh {
@@ -1122,6 +1360,7 @@ pub fn lines(before: &Snapshot, doc: &Document, graph: &Graph, fresh: &[NodeId])
             out.extend(made);
         }
     }
+    out.extend(late.into_iter().map(|a| a.line));
     let mut edited: Vec<(String, String)> = graph
         .nodes()
         .filter_map(|(id, node)| {
@@ -1171,8 +1410,13 @@ pub fn lines(before: &Snapshot, doc: &Document, graph: &Graph, fresh: &[NodeId])
         .collect();
     gone.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     out.extend(gone.into_iter().map(|(_, name)| format!("delete {}", word("target", &name))));
-    let mut curves_gone: Vec<String> =
-        before.curves.values().filter(|c| !doc.curves.contains_key(&c.id)).map(|c| c.name.clone()).collect();
+    out.extend(airfoils_deleted(before, doc));
+    let mut curves_gone: Vec<String> = before
+        .curves
+        .values()
+        .filter(|c| !doc.curves.contains_key(&c.id) && !drawn(c.id))
+        .map(|c| c.name.clone())
+        .collect();
     curves_gone.sort();
     out.extend(curves_gone.into_iter().map(|name| format!("delete {}", word("target", &name))));
     out.extend(cage_lines(before, doc));

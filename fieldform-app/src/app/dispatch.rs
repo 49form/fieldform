@@ -178,6 +178,7 @@ impl App {
             "file.export_stl" => self.export_command(args),
             "image.block" => self.saveimage_command(args),
             "evaluate.comb" => self.comb_command(args),
+            "create.airfoil" => self.airfoil_command(args),
             "image.save_again" => self.save_image_again(),
             // `pipe curve=l1 radius=3`; a ramp's name drives the radius.
             "create.pipe" => self.pipe_with_keys(args),
@@ -211,7 +212,11 @@ impl App {
                         self.delete_selected_body();
                     }
                     (None, Some(curve)) => self.delete_curve(curve),
-                    (None, None) => self.warn(format!("nothing is called {name:?} to delete")),
+                    // An airfoil's row, by what it is called: its curves and its record together.
+                    (None, None) => match self.airfoil_named(&name) {
+                        Some(airfoil) => self.delete_airfoil(airfoil),
+                        None => self.warn(format!("nothing is called {name:?} to delete")),
+                    },
                 },
             },
             // The V typed, `variable 'Sphere'` and `inline 'Sphere'`: the row by what it is

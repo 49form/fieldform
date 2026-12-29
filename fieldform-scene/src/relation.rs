@@ -512,6 +512,16 @@ pub fn refuse_reason_replacing(
         }
     }
     let claimed = claims(relation, doc)?;
+    // An airfoil's points are its block's (the airfoil block spec §6): they are written from its
+    // numbers in every settle, so a relation that claimed one would be overruled the moment
+    // anything changed. Its curve may be a master and be followed; it may not be made to follow.
+    if let (Some(&index), Some(_)) = (claimed.first(), doc.airfoil_of(slave.id)) {
+        return Err(RelationError::Owned {
+            name: slave.name.clone(),
+            index,
+            owner: "the airfoil that draws it".to_string(),
+        });
+    }
     // One owner per control point (rule 1).
     for &index in &claimed {
         if slave.placed_on(index).is_some() {

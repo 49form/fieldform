@@ -363,10 +363,15 @@ pub(crate) fn sources(
     for c in curves {
         let (label, kind) = match curve_row(c) {
             CurveRow::Own => (doc.curve(c).map(|k| k.name.clone()).unwrap_or_default(), Kind::Curve(c)),
-            CurveRow::Profile(n) => (
-                format!("{} \u{b7} {n} curves", doc.curve(c).map(|k| k.name.as_str()).unwrap_or("Profile")),
-                Kind::Profile(c),
-            ),
+            // An airfoil's loop is its block, called what its row is called (the airfoil block
+            // spec §7: the same block in both views).
+            CurveRow::Profile(n) => match doc.airfoil_of(c).and_then(|(id, _)| doc.airfoil_label(id)) {
+                Some(label) => (format!("{label} \u{b7} airfoil"), Kind::Profile(c)),
+                None => (
+                    format!("{} \u{b7} {n} curves", doc.curve(c).map(|k| k.name.as_str()).unwrap_or("Profile")),
+                    Kind::Profile(c),
+                ),
+            },
             CurveRow::Inside(_) => continue,
         };
         out.push(Source {
@@ -815,6 +820,8 @@ impl GraphView {
                     Kind::Read(r) => out.open_record = Some(crate::outputs::BlockRef::Read(r)),
                     Kind::Comb(c) => out.open_record = Some(crate::outputs::BlockRef::Comb(c)),
                     Kind::Record(block) => out.open_record = Some(block),
+                    // A loop's row, which is where an airfoil's inputs are.
+                    Kind::Profile(c) => out.open_record = Some(crate::outputs::BlockRef::Profile(c)),
                     _ => {}
                 }
             }

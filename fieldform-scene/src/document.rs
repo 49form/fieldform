@@ -611,6 +611,15 @@ pub struct Document {
     /// since a curve referencing another curve is the dependency direction this document
     /// refuses; a `BTreeMap` so a file lists them in one order.
     pub relations: std::collections::BTreeMap<crate::id::RelationId, crate::relation::RelationRecord>,
+    /// Airfoils: wing profiles kept live, each with the curves it draws (`Airfoil`, the airfoil
+    /// block spec §6).
+    ///
+    /// **Beside the curves, for the reason the sketches are.** An airfoil's curves are ordinary
+    /// curves with their points stored, so everything that reads a profile reads one and an older
+    /// build draws the same shape; this is only the rule that works those points out again when
+    /// a number changes. A record outlives its curves in the document, so undoing a delete finds
+    /// it again, and a `BTreeMap` so a file lists them in one order.
+    pub airfoils: std::collections::BTreeMap<crate::id::AirfoilId, crate::Airfoil>,
     /// Bodies turned into triangles, in the order they were made — backlog item 53.
     ///
     /// **A list, not a map**, because the block list shows them in that order and a map would
@@ -872,6 +881,7 @@ impl Document {
             surface_points: std::collections::BTreeMap::new(),
             sketches: std::collections::BTreeMap::new(),
             relations: std::collections::BTreeMap::new(),
+            airfoils: std::collections::BTreeMap::new(),
             tessellations: Vec::new(),
             exports: Vec::new(),
             images: Vec::new(),
@@ -1545,6 +1555,12 @@ impl Document {
             || self.surface_points.values().any(|p| p.params().any(|r| *r == ParamRef::Named(id)))
             // And a surface read: its direction, its line count, its lights' height or its scale.
             || self.reads.iter().any(|read| read.params().any(|r| *r == ParamRef::Named(id)))
+            // And an airfoil: its chord, its pitch and the rest may each name one. Only one that
+            // stands, since a record whose curves have gone draws nothing and holds nothing.
+            || self
+                .airfoils
+                .values()
+                .any(|a| a.stands_in(self) && a.params().iter().any(|r| **r == ParamRef::Named(id)))
             || self.parts.iter().any(|(&p, part)| match pending {
                 Some((edited, graph)) if edited == p => reads(graph),
                 _ => reads(&part.graph),

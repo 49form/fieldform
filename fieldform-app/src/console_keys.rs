@@ -129,6 +129,7 @@ pub const NOT_A_NODE: &[(&str, &str)] = &[
     ("image.block", "image_tests::every_field_of_the_block_is_a_key_saveimage_reads_or_a_recorded_gap"),
     ("view.section_new", "app_tests::every_field_of_a_section_is_a_key_addsection_reads_or_a_recorded_gap"),
     ("evaluate.comb", "app_tests::every_field_of_a_comb_is_a_key_comb_reads_or_a_recorded_gap"),
+    ("create.airfoil", "airfoil_block::tests::every_field_of_an_airfoil_is_a_key_airfoil_reads_or_a_recorded_gap"),
     ("view.lights", "app_tests::every_field_of_the_light_block_is_a_key_its_verbs_read_or_a_recorded_gap"),
     ("view.light", "app_tests::every_field_of_the_light_block_is_a_key_its_verbs_read_or_a_recorded_gap"),
     ("view.shadow_plane", "app_tests::every_field_of_the_light_block_is_a_key_its_verbs_read_or_a_recorded_gap"),
@@ -201,6 +202,53 @@ pub const VERBS: &[Verb] = &[
     },
     // `comb`: a curvature comb. `block=` names one that exists, to change it rather than make
     // another; `fit` re-fits its scale; the quoted word is its name.
+    // `airfoil` makes a wing profile, on the selected plane or the drawing plane unless `plane=`
+    // or `at=`/`axis=` say where; `block=` names one to change instead, `editable` turns it into
+    // plain curves and `rebuild` draws a broken one again; the quoted word is its name. A field is
+    // named as its path in the record's file, `shape.naca4.` for a four-digit section's and
+    // `shape.points.` for one drawn from coordinates. `sections` makes nothing: it reads the
+    // person's folder again and lists what the Shape list offers.
+    Verb {
+        op: "create.airfoil",
+        keys: Keys::Declared {
+            reads: &[
+                switch("name"),
+                switch("block"),
+                switch("editable"),
+                switch("rebuild"),
+                switch("sections"),
+                // Four digits are a way of typing the three numbers, which are what is kept.
+                key("naca", &["shape", "shape.naca4"]),
+                key("camber", &["shape.naca4.camber"]),
+                key("camber_at", &["shape.naca4.camber_at"]),
+                key("thickness", &["shape.naca4.thickness", "shape.points.thickness"]),
+                // A section from coordinates, by its name in the Shape list or by its file. Either
+                // copies the points into the record, with what they are called and how finely
+                // they were printed; `source` is the report a library section names.
+                key(
+                    "library",
+                    &["shape", "shape.points", "shape.points.name", "shape.points.source", "shape.points.points", "shape.points.half_digit"],
+                ),
+                key("file", &["shape", "shape.points", "shape.points.name", "shape.points.points", "shape.points.half_digit"]),
+                key("chord", &["chord"]),
+                key("trailing", &["trailing"]),
+                key("origin", &["origin"]),
+                key("pitch", &["pitch"]),
+                key("reverse", &["reverse"]),
+                // The frame it lies on: taken from a plane, or typed. `origin` is the airfoil's own
+                // word, so the frame's place is `at`.
+                key("plane", &["frame"]),
+                key("at", &["frame"]),
+                key("axis", &["frame"]),
+            ],
+            not_read: &[
+                ("upper", "the curve it draws, made with it"),
+                ("lower", "the curve it draws, made with it"),
+                ("tail", "the curve it draws, made with it"),
+                ("broken", "found on open, and cleared by `rebuild`"),
+            ],
+        },
+    },
     Verb {
         op: "evaluate.comb",
         keys: Keys::Declared {
