@@ -6082,6 +6082,71 @@ fn the_light_block_starts_as_the_views_lights_and_takes_lights_fixed_in_the_worl
     assert!(app.doc.lighting.is_none(), "its row's Delete takes it too");
 }
 
+/// **A new light-and-shadow block's plane lies under the part, with a falloff the part's size.**
+/// It started at the world's origin with a falloff of five millimetres whatever was in the
+/// document, so a part made at the origin hid its own shadow and a large one's faded away before
+/// it showed. Now `lights`, `light` and `shadowplane` each make the block with its plane at the
+/// lowest the bodies reach; a block made before there was a part lays its plane as it takes its
+/// first light fixed in the world; a plane somebody set is left where they set it; and
+/// `shadowplane -under` lays it again, keeping what is typed beside it.
+#[test]
+fn a_new_light_blocks_plane_lies_under_the_part_with_a_falloff_its_size() {
+    // The plane's origin, its axis, its falloff and its darkness, as numbers.
+    fn plane(app: &App) -> ([f64; 3], [f64; 3], f64, f64) {
+        let plane = app.doc.lighting.as_ref().expect("a light-and-shadow block").plane.clone();
+        let fieldform_scene::Frame::At { origin, axis } = plane.frame else { panic!("a typed frame, not {:?}", plane.frame) };
+        (origin.map(|r| app.resolve(r)), axis.map(|r| app.resolve(r)), app.resolve(plane.falloff), app.resolve(plane.darkness))
+    }
+    let started = |made: &[&str]| -> Option<App> {
+        let mut app = headless_app()?;
+        frame(&mut app, Vec::new());
+        for line in made {
+            app.run_command(line);
+        }
+        Some(app)
+    };
+
+    // Each verb that makes the block, on a ball at the origin and on one ten times the size.
+    let Some(app) = started(&["sphere radius=10 'ball'", "lights"]) else { return };
+    assert_eq!(plane(&app), ([0.0, 0.0, -10.0], [0.0, 0.0, 1.0], 5.0, 0.6), "{}", last_said(&app));
+    assert!(app.view_lights().is_some_and(|rig| rig.points.is_empty()), "and still nothing casts on it");
+    let app = started(&["sphere radius=100 'ball'", "light"]).expect("an adapter");
+    assert_eq!(plane(&app), ([0.0, 0.0, -100.0], [0.0, 0.0, 1.0], 50.0, 0.6), "{}", last_said(&app));
+    let app = started(&["sphere radius=10 centre=30,0,20 'ball'", "shadowplane darkness=0.4"]).expect("an adapter");
+    assert_eq!(plane(&app), ([30.0, 0.0, 10.0], [0.0, 0.0, 1.0], 5.0, 0.4), "{}", last_said(&app));
+
+    // Made with nothing to lay it under, it is where the scene crate leaves it, and is laid as
+    // the first light fixed in the world is added -- by the console and by the block's button.
+    let mut app = started(&["lights"]).expect("an adapter");
+    assert_eq!(app.doc.lighting.as_ref().unwrap().plane, fieldform_scene::LightRig::studio().plane);
+    app.run_command("cube size=40,40,40 'box'");
+    app.run_command("light 'Lamp'");
+    assert_eq!(plane(&app), ([0.0, 0.0, -20.0], [0.0, 0.0, 1.0], 10.0, 0.6), "{}", last_said(&app));
+    // A second light moves nothing, though the part has grown under the plane since.
+    app.run_command("sphere radius=50 'ball'");
+    app.run_command("light 'Second'");
+    assert_eq!(plane(&app).0, [0.0, 0.0, -20.0], "{}", last_said(&app));
+
+    // A plane somebody set is theirs, first light or not.
+    let mut app = started(&["sphere radius=10 'ball'", "shadowplane origin=0,0,-30 falloff=2", "light"]).expect("an adapter");
+    assert_eq!(plane(&app), ([0.0, 0.0, -30.0], [0.0, 0.0, 1.0], 2.0, 0.6), "{}", last_said(&app));
+    // Until they ask for it under the part again, which keeps the darkness and any number typed
+    // beside the flag, and is one undo step.
+    app.run_command("shadowplane darkness=0.3");
+    app.run_command("shadowplane -under");
+    assert_eq!(plane(&app), ([0.0, 0.0, -10.0], [0.0, 0.0, 1.0], 5.0, 0.3), "{}", last_said(&app));
+    app.run_command("undo");
+    assert_eq!(plane(&app), ([0.0, 0.0, -30.0], [0.0, 0.0, 1.0], 2.0, 0.3), "{}", last_said(&app));
+    app.run_command("shadowplane -under falloff=3");
+    assert_eq!(plane(&app), ([0.0, 0.0, -10.0], [0.0, 0.0, 1.0], 3.0, 0.3), "{}", last_said(&app));
+
+    // With no body to lay it under, the flag says so and makes nothing.
+    let mut app = started(&[]).expect("an adapter");
+    app.run_command("shadowplane -under");
+    assert!(last_said_by_a_command(&app).contains("no body to lay it under"), "{}", last_said(&app));
+    assert!(app.doc.lighting.is_none(), "a refused line makes no block");
+}
+
 /// **A read paints its body, and only while it is shown and the body is drawn**: made from the
 /// console on the body it names, its eye and its undo are one step each, a second read on the
 /// same body paints nothing and says why, and the Display panel's old switches are gone from the

@@ -237,6 +237,34 @@ impl App {
         self.note_stage("the curve overlay", started);
     }
 
+    /// The box every visible body of the part lies in, or `None` where it shows none with a box.
+    ///
+    /// The bodies alone, and their own extents with no margin: what casts a shadow and what a
+    /// shadow plane is laid under, where a curve or a picking margin has no business.
+    pub(crate) fn bodies_box(&self) -> Option<(Point3<f64>, Point3<f64>)> {
+        let part = self.part_graph();
+        let consumed = part.consumed();
+        let mut found: Option<(Point3<f64>, Point3<f64>)> = None;
+        for body in part.roots() {
+            if !is_visible_among(&self.doc, part, &consumed, body) {
+                continue;
+            }
+            // An unbounded body — a half-space, a lattice — contributes no box and does not
+            // veto the others', the same rule `pick_bounds` follows. A plane has no extent to
+            // frame, and letting it erase everything else would leave the camera nowhere.
+            if let Some((lo, hi)) = self.body_extent(body).as_box() {
+                found = Some(match found {
+                    Some((min, max)) => (
+                        Point3::new(min.x.min(lo.x), min.y.min(lo.y), min.z.min(lo.z)),
+                        Point3::new(max.x.max(hi.x), max.y.max(hi.y), max.z.max(hi.z)),
+                    ),
+                    None => (lo, hi),
+                });
+            }
+        }
+        found
+    }
+
     /// Bounds over everything in the scene — the cage and every curve — as centre and radius.
     ///
     /// `None` only when there is nothing at all to frame.
@@ -258,18 +286,8 @@ impl App {
         // cage and the curves alone, so a part made of primitives contributed *nothing*: a
         // 300 mm sphere framed to the 100 mm cage sitting invisibly behind it, and an import
         // framed to the same. The cage is one body among several, not the scene.
-        let part = self.part_graph();
-        let consumed = part.consumed();
-        for body in part.roots() {
-            if !is_visible_among(&self.doc, part, &consumed, body) {
-                continue;
-            }
-            // An unbounded body — a half-space, a lattice — contributes no box and does not
-            // veto the others', the same rule `pick_bounds` follows. A plane has no extent to
-            // frame, and letting it erase everything else would leave the camera nowhere.
-            if let Some((lo, hi)) = self.body_extent(body).as_box() {
-                grow(&mut min, &mut max, lo.cast::<f32>(), hi.cast::<f32>());
-            }
+        if let Some((lo, hi)) = self.bodies_box() {
+            grow(&mut min, &mut max, lo.cast::<f32>(), hi.cast::<f32>());
         }
 
         // Curves are drawn but are not bodies, so they are their own contribution.

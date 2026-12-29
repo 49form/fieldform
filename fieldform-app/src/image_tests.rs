@@ -552,3 +552,60 @@ fn an_automatic_capture_is_said_in_the_console() {
     assert!(app.console.log.iter().any(|l| l.ok && l.text.contains("the drive is full")), "and so is a failed one");
     assert_eq!(app.console.warnings, warned, "as a line, not a warning");
 }
+
+/// How many pixels of `lit` are darker by a quarter or more than the same pixel of `plain`, among
+/// those where `plain` shows nothing but its flat background -- which is where a shadow caught on
+/// the plane is, and nowhere on the part. A share and not a number of levels, so it reads the
+/// viewport's dark backdrop as it reads a light one.
+fn darkened_background(lit: &image::RgbaImage, plain: &image::RgbaImage) -> usize {
+    let background = plain.get_pixel(0, 0).0;
+    lit.pixels()
+        .zip(plain.pixels())
+        .filter(|(l, p)| p.0 == background && (0..3).all(|c| u32::from(l.0[c]) * 4 <= u32::from(p.0[c]) * 3))
+        .count()
+}
+
+/// **A light added to a new block casts a shadow that is seen, whatever the part's size.** The
+/// plane used to start at the world's origin with a falloff of five millimetres: through the
+/// middle of a part made there, which hid its own shadow, and too short a fade for a part a metre
+/// across to cast one at all. So `lights` and `light`, with nothing else typed, drew no shadow and
+/// said nothing. Now the plane starts under the part with a falloff its size, and the picture of a
+/// ball two metres across holds the shadow the picture of a 20 mm one does -- in a saved still and
+/// in the viewport's own picture, which are two paths to the same plane.
+#[test]
+fn a_light_added_to_a_new_block_casts_a_shadow_that_is_seen_whatever_the_parts_size() {
+    let dir = scratch("shadow");
+    for radius in [10, 1000] {
+        let Some(mut app) = headless_app() else { return };
+        frame(&mut app, Vec::new());
+        app.run_command(&format!("sphere radius={radius} 'ball'"));
+        app.run_command("display quality=balanced");
+        app.run_command("frameall");
+        for _ in 0..3 {
+            frame(&mut app, Vec::new());
+        }
+        app.run_command("lights");
+        app.run_command("light");
+        let picture = |app: &mut App, name: &str, keys: &str| {
+            let said = snap(app, &format!("snap file={} {keys}", path_arg(&dir, name)));
+            assert!(wrote(&said), "{said:?}");
+            load(&dir.join(name))
+        };
+        let still = "quality=still width=600 height=400 bg=color:#c0c0c0";
+        let (lit, seen) = (picture(&mut app, "lit.png", still), picture(&mut app, "seen.png", ""));
+        // The eye shut: the view's own lights, which cast nothing on any plane.
+        app.run_command("lights hidden=1");
+        let (plain, unseen) = (picture(&mut app, "plain.png", still), picture(&mut app, "unseen.png", ""));
+        // Measured at 5.8% of the still and 8.4% of the view, at either size; the plane as it
+        // used to start gave 0.06% under the small ball and five pixels under the large one.
+        let (in_still, in_view) = (darkened_background(&lit, &plain), darkened_background(&seen, &unseen));
+        assert!(in_still * 100 > 3 * 600 * 400, "radius {radius}: the still's shadow is {in_still} pixels of {}", 600 * 400);
+        let view_pixels = (seen.width() * seen.height()) as usize;
+        assert!(in_view * 100 > 3 * view_pixels, "radius {radius}: the viewport's shadow is {in_view} pixels of {view_pixels}");
+        // And the plane shows nothing but the shadow: clear of it, the background as typed.
+        for (x, y) in [(0, 0), (599, 0), (0, 399), (599, 399)] {
+            assert_eq!(lit.get_pixel(x, y).0, [0xc0, 0xc0, 0xc0, 255], "radius {radius}: the corner at {x}, {y}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
