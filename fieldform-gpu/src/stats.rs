@@ -146,7 +146,8 @@ pub(crate) struct FunctionCounts {
     /// Every call site, constructors and builtins included.
     pub calls: usize,
     /// Call sites of the prelude's own distance functions, by name: each is one primitive
-    /// evaluated per reading of this function.
+    /// evaluated per reading of this function. A baked leaf the function reads in its one loop
+    /// of them is counted a leaf, the loop being one call site for as many as it reads.
     pub primitives: BTreeMap<String, usize>,
     /// Calls into a pattern's subtree function, which a loop makes once per copy visited.
     pub pattern_calls: BTreeMap<String, usize>,
@@ -178,8 +179,12 @@ fn call_names(line: &str) -> Vec<&str> {
 pub(crate) fn function_counts(source: &str) -> Vec<FunctionCounts> {
     let mut out = Vec::new();
     let mut current: Option<FunctionCounts> = None;
+    // How many baked leaves the current function's loop reads (`gathered_baked_reads` in
+    // codegen), from the array that lists their bindings.
+    let mut gathered = 1usize;
     for line in source.lines() {
         if let Some(rest) = line.strip_prefix("fn ") {
+            gathered = 1;
             let name = rest.split('(').next().unwrap_or("").to_string();
             let value_pass = (name.starts_with("body_") && !name.starts_with("body_normal_"))
                 || name.starts_with("pattern_sub_");
@@ -204,6 +209,9 @@ pub(crate) fn function_counts(source: &str) -> Vec<FunctionCounts> {
         if code.trim().is_empty() {
             continue;
         }
+        if let Some(count) = code.trim_start().strip_prefix("var baked_of = array<u32, ") {
+            gathered = count.split('>').next().and_then(|n| n.parse().ok()).unwrap_or(1);
+        }
         f.lines += 1;
         f.operators += [" + ", " - ", " * ", " / "].iter().map(|op| code.matches(op).count()).sum::<usize>();
         for name in call_names(code) {
@@ -213,7 +221,10 @@ pub(crate) fn function_counts(source: &str) -> Vec<FunctionCounts> {
             f.calls += 1;
             if name.starts_with("pattern_sub_") {
                 *f.pattern_calls.entry(name.to_string()).or_default() += 1;
-            } else if (name.ends_with("_distance") && name != "box_distance") || name == "sample_baked" {
+            } else if name == "sample_baked" {
+                let read = if code.trim_start().starts_with("baked[k] = ") { gathered } else { 1 };
+                *f.primitives.entry(name.to_string()).or_default() += read;
+            } else if name.ends_with("_distance") && name != "box_distance" {
                 *f.primitives.entry(name.to_string()).or_default() += 1;
             }
         }
@@ -381,5 +392,15 @@ mod tests {
         assert_eq!(counts[0].lines, 4);
         assert_eq!(counts[0].operators, 2);
         assert_eq!(counts[0].primitives.get("sphere_distance"), Some(&1));
+    }
+
+    /// A function's loop of baked leaves is one call site and a reading of every leaf in it.
+    #[test]
+    fn the_static_counts_take_a_loop_of_baked_leaves_as_a_reading_a_leaf() {
+        let source = "fn body_0(p: vec3<f32>) -> f32 {\n    let p0 = p;\n    var baked_of = array<u32, 3>(0u, 1u, 2u);\n    var baked_at = array<vec3<f32>, 3>(p0, p0, p0);\n    var baked: array<f32, 3>;\n    for (var k = 0u; k < unseen(3u); k = k + 1u) {\n        baked[k] = sample_baked(baked_of[k], baked_at[k]);\n    }\n    let n0 = baked[0];\n    return n0;\n}\n\nfn body_1(p: vec3<f32>) -> f32 {\n    let n1 = sample_baked(3u, p);\n    return n1;\n}\n";
+        let counts = function_counts(source);
+        assert_eq!(counts.len(), 2);
+        assert_eq!(counts[0].primitives.get("sample_baked"), Some(&3));
+        assert_eq!(counts[1].primitives.get("sample_baked"), Some(&1), "a read written out is one");
     }
 }

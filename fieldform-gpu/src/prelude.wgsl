@@ -8234,6 +8234,18 @@ fn spine_near(span: CurveSpan, hit: SegmentHit, p: vec3<f32>) -> vec3<f32> {
     return a + e * f + cubic_off_the_leg(ends, e, len, f);
 }
 
+// `n`, as a number the driver cannot read off the text: the count of a loop that must stay a
+// loop.
+//
+// A loop whose count is written in it is one a driver may write out again, a copy a turn, and
+// the loops that ask this exist to hand the driver one copy of their body where it had one a
+// turn (`gathered_baked_reads` in codegen). How long `params` is, is known when the program
+// runs and not before; adding `n` to it cannot come to less than `n`, so the least of the two
+// is `n` -- which a compiler would have to know the buffer's length to see.
+fn unseen(n: u32) -> u32 {
+    return min(n, arrayLength(&params) + n);
+}
+
 // Distance from a baked cage, read out of the atlas.
 //
 // Outside the bake the grid has nothing to say, so the answer is the distance to the bake's own
@@ -8563,7 +8575,16 @@ fn sample_baked(index: u32, p: vec3<f32>) -> f32 {
     let dims = vec3<f32>(slab.dims.xyz);
     let hi = slab.lo.xyz + (dims - vec3<f32>(1.0)) / slab.inv_cell.xyz;
 
+    // **One read of the bake, at the point of its box nearest `p`**, which inside the box is `p`
+    // itself: clamping a point to a box it is in changes no bit of it. Outside and inside were a
+    // read each, at the two ends of a branch, and the driver compiles both wherever this is
+    // called -- two copies of the read of a cell beside a crease (`sample_baked_planes`), which
+    // is most of what a cage costs to compile. `count-cages-01` of the stress suite, the
+    // march's pipeline cold on an RTX 4080 SUPER, 2026-12-29: 879 ms with the two reads, and
+    // 454 and 550 in two runs with the one. The frames did not move.
     let outside = box_distance(p, slab.lo.xyz, hi);
+    let q = clamp(p, slab.lo.xyz, hi);
+    let read = sample_baked_raw(index, q).w;
     if outside > 0.0 {
         // Outside the bake, combine the distance to the box with what the bake says at the
         // point of the box nearest `p`.
@@ -8582,11 +8603,10 @@ fn sample_baked(index: u32, p: vec3<f32>) -> f32 {
         // `s - q` is at least a right angle. By the law of cosines
         // `|p - s|^2 >= |p - q|^2 + |q - s|^2`, and the bake already stores a lower bound on
         // `|q - s|`. It grows away from the box instead of collapsing at it.
-        let q = clamp(p, slab.lo.xyz, hi);
-        let at_face = max(sample_baked_raw(index, q).w, 0.0);
+        let at_face = max(read, 0.0);
         return sqrt(outside * outside + at_face * at_face);
     }
-    return sample_baked_raw(index, p).w;
+    return read;
 }
 
 // A baked leaf's reading for a walk that already holds `limit`, or `1e30` where the leaf cannot
@@ -8644,6 +8664,63 @@ fn sample_baked_normal(index: u32, p: vec3<f32>) -> vec3<f32> {
         return vec3<f32>(0.0, 0.0, 1.0);
     }
     return n / len;
+}
+
+/// A baked leaf's normal and its value from one read of the bake: `sample_baked_normal` in `xyz`
+/// and `sample_baked` in `w`, each to the letter.
+///
+/// **What the normal pass asks of a baked leaf**, which wants both at one point and asked for
+/// them by a call each: three reads of the bake for the driver to compile where this is one, and
+/// behind each the read of a cell beside a crease. `count-cages-01` of the stress suite, the
+/// normals' pipeline cold on an RTX 4080 SUPER, 2026-12-29: 836 ms with the three reads, 615
+/// once `sample_baked` was one read of its two (that one measured on the generated text, edited
+/// by hand), and 325 and 377 in two runs with this. Inside the box the point read is `p`
+/// itself, as there.
+fn sample_baked_value_normal(index: u32, p: vec3<f32>) -> vec4<f32> {
+    let slab = cage_slabs[index];
+    let dims = vec3<f32>(slab.dims.xyz);
+    let hi = slab.lo.xyz + (dims - vec3<f32>(1.0)) / slab.inv_cell.xyz;
+
+    let outside = box_distance(p, slab.lo.xyz, hi);
+    let clamped = clamp(p, slab.lo.xyz, hi);
+    let read = sample_baked_raw(index, clamped);
+    if outside > 0.0 {
+        let at_face = max(read.w, 0.0);
+        return vec4<f32>(
+            normalize(p - clamped + vec3<f32>(0.0, 0.0, 1e-9)),
+            sqrt(outside * outside + at_face * at_face),
+        );
+    }
+    let len = length(read.xyz);
+    if len < 1e-9 {
+        return vec4<f32>(0.0, 0.0, 1.0, read.w);
+    }
+    return vec4<f32>(read.xyz / len, read.w);
+}
+
+/// `sample_baked_value_normal` for a walk that already holds `limit`, its value `1e30` where the
+/// leaf cannot read less: `sample_baked_within`'s test, to the letter, so the normal's walk of a
+/// run of baked bodies passes over the members the value's walk passed over.
+fn sample_baked_value_normal_within(index: u32, p: vec3<f32>, limit: f32) -> vec4<f32> {
+    let slab = cage_slabs[index];
+    let dims = vec3<f32>(slab.dims.xyz);
+    let hi = slab.lo.xyz + (dims - vec3<f32>(1.0)) / slab.inv_cell.xyz;
+    let outside = box_distance(p, slab.lo.xyz, hi);
+    if (outside > 0.0 && outside * (1.0 - 1e-6) >= limit) {
+        return vec4<f32>(0.0, 0.0, 1.0, 1e30);
+    }
+    return sample_baked_value_normal(index, p);
+}
+
+/// A baked leaf's normal and value as a placement over it hands them up: the value by the
+/// scale and the normal turned back out, which are `Node::Transform`'s two lines in codegen. A
+/// leaf with no placement is handed up as it was read. What the normal's walk of a run of placed
+/// leaves takes a member by (`BodyRunKind::PlacedBaked`).
+fn placed_baked(read: vec4<f32>, placed: bool, euler: vec3<f32>, scale: f32) -> vec4<f32> {
+    if (!placed) {
+        return read;
+    }
+    return vec4<f32>(euler_rotation(euler) * read.xyz, scale * read.w);
 }
 
 /// Outward normal of a swept tube: away from the nearest point on its spine.

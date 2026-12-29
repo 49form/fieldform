@@ -290,6 +290,8 @@ fn main() {
         Scene::PipeOnly,
         Scene::ImportedMesh,
         Scene::MeshBodies,
+        Scene::PlacedMeshBodies,
+        Scene::JoinedMeshes,
         Scene::TwoBodies,
         Scene::Primitives,
         Scene::RoundedBoxCut,
@@ -468,7 +470,10 @@ fn main() {
                 // A box of its own for each mesh of the scene that has several, a seventh wider
                 // than the mesh as the one box is than the cage (`Scene::MeshBodies` says why).
                 let own = match (scene, leaf) {
-                    (Scene::MeshBodies, fieldform_gpu::BakedLeaf::Mesh(id)) => {
+                    (
+                        Scene::MeshBodies | Scene::PlacedMeshBodies | Scene::JoinedMeshes,
+                        fieldform_gpu::BakedLeaf::Mesh(id),
+                    ) => {
                         let at: Vec<Point3<f64>> =
                             doc.meshes[id].positions.iter().map(|p| Point3::new(p[0], p[1], p[2])).collect();
                         let lo = at.iter().fold(Point3::new(f64::MAX, f64::MAX, f64::MAX), |lo, p| lo.inf(p));
@@ -1098,6 +1103,35 @@ enum Scene {
     /// Three arms, as the rows of primitives have: as it is, `FIELDFORM_NO_TILE_CULL=1`, and
     /// `FIELDFORM_NO_BODY_LOOP=1`.
     MeshBodies,
+    /// **An assembly read from a file and then arranged**: five imported meshes each a body and
+    /// a ball between, as `MeshBodies` has them, but four of the meshes under a placement -- one
+    /// moved, one turned and scaled about its own middle, one a second placing of the first's
+    /// bake, one scaled about the origin -- and one left where it was read.
+    ///
+    /// The first four are one run of placed leaves (`BodyRunKind::PlacedBaked`), the plain one
+    /// among them a member with no placement; the ball has a function of its own and so has the
+    /// placed mesh after it, which is alone. A walk that read a member's placement from the
+    /// wrong slots, or the wrong bake, or passed a member over by a limit not taken in the
+    /// member's own lengths, draws a solid somewhere the field has none: the meshes differ in
+    /// size, two of them overlap, and the scaled one is scaled up, so its limit is shorter than
+    /// the walk's.
+    ///
+    /// Three arms, as `MeshBodies` has: as it is, `FIELDFORM_NO_TILE_CULL=1`, and
+    /// `FIELDFORM_NO_BODY_LOOP=1`, a function a body.
+    PlacedMeshBodies,
+    /// **Four imported meshes joined into one body**: three in a rounded union, the second of
+    /// them under a placement, and a fourth cut out of the lot. The body's function reads four
+    /// baked leaves, three at its own point and one at the placement's, and reads them in one
+    /// loop (`gathered_baked_reads` in codegen) where it wrote a call each.
+    ///
+    /// Each mesh is a different size, so a reading taken from the loop's array at the wrong
+    /// place joins or cuts a different solid. Two arms: as it is, and
+    /// `FIELDFORM_NO_BAKED_GATHER=1`, a call a leaf.
+    ///
+    /// Each mesh in a box of its own, as `MeshBodies` has them, so a read outside a leaf's box
+    /// -- the cut's operand over most of the part, the placed one at a point the body never
+    /// names -- is in what the scene measures.
+    JoinedMeshes,
     /// A cube with a sphere cut out of it, and no cage or curve anywhere.
     ///
     /// The closed-form leaves: exact everywhere, and the only nodes whose whole definition is
@@ -2002,6 +2036,8 @@ impl Scene {
             Scene::PipeOnly => "pipe alone",
             Scene::ImportedMesh => "an imported mesh alone",
             Scene::MeshBodies => "five imported meshes, each a body, and a ball between",
+            Scene::PlacedMeshBodies => "five imported meshes, four of them placed, and a ball between",
+            Scene::JoinedMeshes => "three imported meshes in a rounded union, one placed, and a fourth cut out",
             Scene::TwoBodies => "cage and pipe, unjoined",
             Scene::Primitives => "box minus sphere",
             Scene::RoundedBoxCut => "box minus sphere, the box's edges rounded at G1",
@@ -2290,6 +2326,93 @@ impl Scene {
             stamp(&mut doc, ball, 4);
             octahedron(&mut doc, &mut graph, 5, [-0.25, 0.25, 0.0], 0.13);
             octahedron(&mut doc, &mut graph, 6, [0.28, 0.2, 0.05], 0.15);
+            return (doc, graph, Vec::new());
+        }
+        if matches!(self, Scene::PlacedMeshBodies | Scene::JoinedMeshes) {
+            let mut doc = Document::new();
+            let mut graph = Graph::empty();
+            let lit = ParamRef::Literal;
+            let at = |c: [f64; 3]| [lit(c[0] * CAGE_MM), lit(c[1] * CAGE_MM), lit(c[2] * CAGE_MM)];
+            // An octahedron about `c` out to `r`, wound outward, as an importer leaves a mesh.
+            let octahedron = |doc: &mut Document, c: [f64; 3], r: f64| {
+                let v = |x: f64, y: f64, z: f64| [(c[0] + x * r) * CAGE_MM, (c[1] + y * r) * CAGE_MM, (c[2] + z * r) * CAGE_MM];
+                doc.add_mesh(fieldform_scene::MeshData {
+                    name: "octahedron".into(),
+                    positions: vec![v(1.0, 0.0, 0.0), v(-1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(0.0, -1.0, 0.0), v(0.0, 0.0, 1.0), v(0.0, 0.0, -1.0)],
+                    triangles: vec![[0, 2, 4], [2, 1, 4], [1, 3, 4], [3, 0, 4], [2, 0, 5], [1, 2, 5], [3, 1, 5], [0, 3, 5]],
+                    tolerance_mm: None,
+                    open_edges: 0,
+                    source: None,
+                    edges: Vec::new(),
+                })
+            };
+            // `input` moved by `by`, turned by `turn` degrees and scaled, the turn and the scale
+            // about `about`.
+            let placed = |graph: &mut Graph, input: NodeId, by: [f64; 3], turn: [f64; 3], scale: f64, about: [f64; 3]| {
+                graph.add(Node::Transform {
+                    input: input.into(),
+                    translation: at(by),
+                    rotation: [lit(turn[0]), lit(turn[1]), lit(turn[2])],
+                    scale: lit(scale),
+                    about: fieldform_scene::Place::At(at(about)),
+                })
+            };
+            if matches!(self, Scene::JoinedMeshes) {
+                let a = octahedron(&mut doc, [-0.2, -0.05, 0.0], 0.2);
+                let b = octahedron(&mut doc, [0.0, 0.0, 0.0], 0.17);
+                let c = octahedron(&mut doc, [0.12, 0.2, 0.05], 0.15);
+                let d = octahedron(&mut doc, [-0.22, -0.05, 0.16], 0.09);
+                let [a, b, c, d] = [a, b, c, d].map(|id| graph.add(Node::Mesh(id)));
+                // The second stands beside the first only once it is moved and turned there.
+                let b = placed(&mut graph, b, [0.08, -0.1, 0.02], [0.0, 25.0, 40.0], 1.0, [0.0, 0.0, 0.0]);
+                let joined = graph.add(Node::Blend {
+                    op: BooleanOp::Union,
+                    inputs: vec![a.into(), b.into(), c.into()],
+                    // **A radius of its own, a quarter of the other scenes'.** A fillet reads
+                    // each mesh out to its radius off the mesh's surface, where a bake's samples
+                    // are blended and not read as planes, and the scene's worst is then the
+                    // bake's and not the marcher's: 0.0133 mm at 3 mm and under, 0.0619 at
+                    // 12 and 0.2192 at 30 (2026-12-29), the loop on or off and before there was
+                    // one. At 3 the scene is held to the floor's budget.
+                    fillet: Fillet { radius: lit(3.0), continuity: Continuity::G1, second: None },
+                });
+                graph.add(Node::Boolean { op: BooleanOp::Difference, inputs: vec![joined.into(), d.into()] });
+                return (doc, graph, Vec::new());
+            }
+            // Each body stamped with the order it is made in, so the fold's order is the order
+            // written.
+            let stamp = |doc: &mut Document, id: NodeId, made: u64| {
+                doc.created.insert(id, 1_700_000_000_000_000 + made);
+            };
+            let first = octahedron(&mut doc, [-0.26, -0.2, 0.0], 0.14);
+            let second = octahedron(&mut doc, [-0.02, -0.17, 0.05], 0.13);
+            let third = octahedron(&mut doc, [0.26, -0.22, -0.04], 0.1);
+            let last = octahedron(&mut doc, [0.3, 0.3, 0.05], 0.16);
+            // Moved, onto the second: the two overlap, so which of them a pixel belongs to is
+            // the fold's own minimum.
+            let leaf = graph.add(Node::Mesh(first));
+            let body = placed(&mut graph, leaf, [0.06, 0.02, 0.03], [0.0; 3], 1.0, [0.0; 3]);
+            stamp(&mut doc, body, 1);
+            // Left where it was read.
+            let body = graph.add(Node::Mesh(second));
+            stamp(&mut doc, body, 2);
+            // Turned and scaled up about its own middle.
+            let leaf = graph.add(Node::Mesh(third));
+            let body = placed(&mut graph, leaf, [0.0, 0.02, 0.0], [20.0, 35.0, 50.0], 1.3, [0.26, -0.22, -0.04]);
+            stamp(&mut doc, body, 3);
+            // The first's bake again, across the scene and turned.
+            let leaf = graph.add(Node::Mesh(first));
+            let body = placed(&mut graph, leaf, [0.0, 0.45, 0.0], [0.0, 0.0, 45.0], 1.0, [-0.26, -0.2, 0.0]);
+            stamp(&mut doc, body, 4);
+            let ball = graph.add(Node::Sphere {
+                centre: fieldform_scene::Place::At(at([0.02, 0.22, 0.0])),
+                radius: lit(0.1 * CAGE_MM),
+            });
+            stamp(&mut doc, ball, 5);
+            // Scaled down about the origin, which carries it inward, and alone after the ball.
+            let leaf = graph.add(Node::Mesh(last));
+            let body = placed(&mut graph, leaf, [0.02, 0.0, 0.0], [0.0, 0.0, 15.0], 0.85, [0.0; 3]);
+            stamp(&mut doc, body, 6);
             return (doc, graph, Vec::new());
         }
         {
@@ -5734,6 +5857,8 @@ impl Scene {
             | Scene::DraftedWallSweep
             | Scene::ImportedMesh
             | Scene::MeshBodies
+            | Scene::PlacedMeshBodies
+            | Scene::JoinedMeshes
             | Scene::CageOnly
             | Scene::CreasedCage
             | Scene::ConformalInfill

@@ -1464,6 +1464,18 @@ fn generate_inner(
                 }
                 first
             }
+            // Each member's binding goes into its table (`body_run_headers` below), so the
+            // bindings need not stand in a row; made here all the same, since a member left
+            // where it was made is skipped by the emission as a plain run's is.
+            BodyRunKind::PlacedBaked => {
+                for member in &run.members {
+                    let leaf = baked_leaf_of(graph, *member)
+                        .or_else(|| placed_baked_leaf_of(graph, *member))
+                        .expect("`body_runs` admits only baked leaves and placements of them here");
+                    intern(&mut cages, leaf);
+                }
+                0
+            }
             // A spine a member; each is walked by this pipe and nothing else (`body_runs`), so
             // none was made by a union's run above.
             BodyRunKind::Pipes => {
@@ -1678,6 +1690,22 @@ fn generate_inner(
                 match run.kind {
                     BodyRunKind::Primitive(shape) => shape.push(&mut table, document, graph, *member),
                     BodyRunKind::Baked => {}
+                    // Where its placement's slots start -- the point pass pushed them, at the
+                    // context the placement hands down -- or `-1` for a leaf with none; then
+                    // its bake's binding.
+                    BodyRunKind::PlacedBaked => {
+                        let placed = placed_baked_leaf_of(graph, *member);
+                        let start = match placed {
+                            Some(_) => placement_start(placement_slots[&plan.inputs_of(*member, 0)].1) as f64,
+                            None => -1.0,
+                        };
+                        let leaf = placed
+                            .or_else(|| baked_leaf_of(graph, *member))
+                            .expect("`body_runs` admits only baked leaves and placements of them here");
+                        let binding = cages.iter().position(|c| *c == leaf).expect("made with the run's bindings");
+                        table.push(ParamRef::Literal(start));
+                        table.push(ParamRef::Literal(binding as f64));
+                    }
                     // Its radius, the one slot its single arm pushes.
                     BodyRunKind::Pipes => table.push(
                         plain_pipe_of(graph, *member).expect("`body_runs` admits only plain pipes here").1,
@@ -4312,13 +4340,19 @@ const VALUE_NORMAL_TWINS: &[&str] = &[
     "wall_revolve_wedge_rim_normal",
 ];
 
-/// `normal` as its twin's call where it has one (`VALUE_NORMAL_TWINS`): `x_normal(args)` becomes
-/// `x_value_normal(args)`, which takes the same arguments.
+/// A baked leaf's normal, whose twin is of another kind than the differenced ones above: no
+/// loop of readings, but one read of the bake that holds the normal and the value both
+/// (`sample_baked_value_normal` in the prelude, which says what the second and third reads cost).
+const BAKED_NORMAL: &str = "sample_baked_normal";
+
+/// `normal` as its twin's call where it has one (`VALUE_NORMAL_TWINS`, `BAKED_NORMAL`):
+/// `x_normal(args)` becomes `x_value_normal(args)`, which takes the same arguments.
 fn value_normal_twin(normal: &str) -> Option<String> {
     let open = normal.find('(')?;
     let name = &normal[..open];
     let head = name.strip_suffix("_normal")?;
-    VALUE_NORMAL_TWINS.contains(&name).then(|| format!("{head}_value_normal{}", &normal[open..]))
+    (VALUE_NORMAL_TWINS.contains(&name) || name == BAKED_NORMAL)
+        .then(|| format!("{head}_value_normal{}", &normal[open..]))
 }
 
 /// A leaf that reaches the GPU as a baked texture rather than as an expression.
@@ -8145,12 +8179,159 @@ fn closure_of(points: &str, lines: &[String], root: &str, prologue: &str) -> Str
             inner.push('\n');
         }
     }
+    // The baked leaves this function reads, which one loop reads for it where there are
+    // `BAKED_GATHER_FLOOR` of them or more: see `gathered_baked_reads`.
+    let kept: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| wanted.contains(&(point_lines.len() + i)))
+        .map(|(_, line)| line.as_str())
+        .collect();
+    inner.push_str(&gathered_baked_reads(&inner, &kept));
+    inner
+}
+
+/// The fewest baked leaves a function reads before one loop reads them all for it.
+///
+/// **Two, a run of baked bodies' own floor** (`BAKED_BODY_RUN_FLOOR`) and for its reason: the
+/// second copy of the read is already the dearest thing in the function for the driver, and the
+/// frame does not move. `gathered_baked_reads` has the table.
+const BAKED_GATHER_FLOOR: usize = 2;
+
+/// The most baked leaves one loop reads for a function; any past them keep the call each had.
+///
+/// **So the loop's three arrays stay inside what WGSL promises a function for its variables**:
+/// 8192 bytes in all (the specification's limits, "variables instantiated in the function
+/// address space that are declared in a single function"). A leaf is 36 of them in the normal
+/// pass -- its binding, its point at a `vec3`'s stride of 16, and its read a `vec4` -- so 128
+/// leaves are 4608 and leave room for whatever else the function declares. No part has come
+/// near it: an atlas shared by that many leaves gives each sixteen cells
+/// (`bake_resolution_limit`).
+const BAKED_GATHER_MOST: usize = 128;
+
+/// `BAKED_GATHER_FLOOR`, unless switched off: `FIELDFORM_NO_BAKED_GATHER` is a measurement's
+/// off switch, as `FIELDFORM_NO_UNION_LOOP` is the union loop's (`run_floor_wanted`), and
+/// leaves every baked leaf the call it was.
+fn baked_gather_floor() -> usize {
+    if std::env::var_os("FIELDFORM_NO_BAKED_GATHER").is_some() {
+        usize::MAX
+    } else {
+        BAKED_GATHER_FLOOR
+    }
+}
+
+/// The calls a line may be nothing but, for it to be a baked leaf's read: the value pass's and
+/// the normal pass's (`value_normal_twin`). Each takes a binding and a point.
+const BAKED_READS: [&str; 2] = ["sample_baked", "sample_baked_value_normal"];
+
+/// A line that declares one name as a baked leaf's read at a named point, and nothing else on
+/// its first line: `    let n7 = sample_baked(2u, p1);`, or the normal pass's three lines, whose
+/// first is the read.
+struct BakedRead<'a> {
+    name: &'a str,
+    call: &'static str,
+    /// The binding as written, `2u`.
+    binding: &'a str,
+    point: &'a str,
+    /// What follows the read's own line, kept as it is.
+    rest: &'a str,
+}
+
+fn baked_read_of(line: &str) -> Option<BakedRead<'_>> {
+    let (first, rest) = line.split_once('\n')?;
+    let (name, call) = first.strip_prefix("    let ")?.split_once(" = ")?;
+    let (function, arguments) = call.split_once('(')?;
+    let call = BAKED_READS.iter().find(|known| **known == function)?;
+    let (binding, point) = arguments.strip_suffix(");")?.split_once(", ")?;
+    let is_name = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let is_binding = binding.strip_suffix('u').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    (is_name(name) && is_binding && is_name(point)).then_some(BakedRead { name, call, binding, point, rest })
+}
+
+/// `lines` as one function's statements, with its baked leaves read by one loop where it reads
+/// `BAKED_GATHER_FLOOR` of them or more. `above` is what the function holds before them: its
+/// prologue and its points.
+///
+/// **Because a baked leaf is the dearest call there is to write out, and a join of them wrote
+/// it out an operand.** `sample_baked` carries the read of a cell beside a crease
+/// (`sample_baked_planes`), and the driver inlines a call wherever it is written
+/// (`split_into_bodies`): a blend of four cages was four copies of that read at each of the six
+/// places `march` reads the field, and sixteen were sixteen. A run of baked *bodies* has been
+/// one walk since `BodyRunKind::Baked`; this is the same turn for the leaves one function
+/// reads, whatever joins them and wherever each is read -- a union, a blend, a difference, a
+/// cage under a placement beside one that is not -- because it is made of the text and asks
+/// nothing of the graph: the bindings and the points go into two arrays, one loop reads them
+/// into a third, and each leaf's line takes its reading from there.
+///
+/// **What may be gathered is a read the function makes come what may, at a point it has
+/// already.** Every point is declared above the first node's line (`closure_of`), so a read at
+/// a declared point can be made where the first of them stood; one inside a block -- a
+/// pattern's loop, a branch -- is made as often as the block says and is left where it is,
+/// which the count of braces answers. The loop's count is `unseen`, which is that number and
+/// not one a driver can read off the text to write the loop out again.
+///
+/// **What it is worth**: `document_cost` on the stress suite's `count-cages-04`, four cages in
+/// one rounded union and three more bodies a moved cage each, cold, an RTX 4080 SUPER on
+/// Vulkan, 2026-12-29, `FIELDFORM_NO_BAKED_GATHER=1` against as it is, each twice, with
+/// `sample_baked` already one read of its bake and the three bodies already a walk. The
+/// compile is the march's pipeline, which is the longest:
+///
+/// | | compile ms | 720 px draft | a 1600 x 900 still |
+/// |---|---|---|---|
+/// | written out | 2 260, 2 326 | 23.0, 20.9 ms | 49.9, 46.9 ms |
+/// | gathered | 1 181, 1 107 | 22.4, 22.1 ms | 44.9, 45.8 ms |
+///
+/// Before any of the three the same part compiled in 14 930 ms.
+fn gathered_baked_reads(above: &str, lines: &[&str]) -> String {
+    let declared: HashSet<&str> = declares(above).into_iter().collect();
+    // Every read at the function's own level, by its place in `lines`.
+    let mut reads: Vec<(usize, BakedRead)> = Vec::new();
+    let mut depth = 0i64;
     for (i, line) in lines.iter().enumerate() {
-        if wanted.contains(&(point_lines.len() + i)) {
-            inner.push_str(line);
+        if depth == 0
+            && let Some(read) = baked_read_of(line).filter(|read| declared.contains(read.point))
+        {
+            reads.push((i, read));
+        }
+        depth += line.matches('{').count() as i64 - line.matches('}').count() as i64;
+    }
+    // One call a loop: a function is of one pass, and so are its reads.
+    if let Some(call) = reads.first().map(|(_, read)| read.call) {
+        reads.retain(|(_, read)| read.call == call);
+    }
+    if reads.len() < baked_gather_floor() {
+        return lines.concat();
+    }
+    reads.truncate(BAKED_GATHER_MOST);
+    let count = reads.len();
+    let call = reads[0].1.call;
+    let read_as = if call == "sample_baked" { "f32" } else { "vec4<f32>" };
+    let bindings: Vec<&str> = reads.iter().map(|(_, read)| read.binding).collect();
+    let points: Vec<&str> = reads.iter().map(|(_, read)| read.point).collect();
+    let mut out = String::new();
+    let mut next = 0;
+    for (i, line) in lines.iter().enumerate() {
+        match reads.get(next) {
+            Some((at, read)) if *at == i => {
+                if next == 0 {
+                    out.push_str(&format!(
+                        "    var baked_of = array<u32, {count}>({});\n\
+                         \x20   var baked_at = array<vec3<f32>, {count}>({});\n\
+                         \x20   var baked: array<{read_as}, {count}>;\n\
+                         \x20   for (var k = 0u; k < unseen({count}u); k = k + 1u) {{\n\
+                         \x20       baked[k] = {call}(baked_of[k], baked_at[k]);\n\
+                         \x20   }}\n",
+                        bindings.join(", "),
+                        points.join(", "),
+                    ));
+                }
+                out.push_str(&format!("    let {} = baked[{next}];\n{}", read.name, read.rest));
+                next += 1;
+            }
+            _ => out.push_str(line),
         }
     }
-    inner
+    out
 }
 
 /// Every name a chunk of generated code declares, over all its lines.
@@ -9069,6 +9250,40 @@ enum BodyRunKind {
     /// passed over where its bake's box is no nearer than what the walk holds
     /// (`sample_baked_within`), which the bodies written out never had.
     Baked,
+    /// Baked leaves some of which stand where a placement puts them: a cage or an imported mesh
+    /// that was moved, turned or scaled, a body each, and any left where they were made among
+    /// them. Two slots of the table a member: where its placement's ten slots start, or `-1`
+    /// for a member with none, and its bake's binding.
+    ///
+    /// **A part read from a file and then arranged**, and the reason this is a kind of its own:
+    /// a moved mesh is a placement over a leaf, which is not a leaf, so each ended the run of
+    /// the leaves about it and took a function -- `sample_baked` and the read of a cell beside
+    /// a crease behind it, a copy a body at every place the field is read. The placement's
+    /// numbers are in the buffer already, ten slots in a row where its point was declared
+    /// (`PointEmitter::transform`), so a member is two numbers more: where those are, and which
+    /// bake. **The binding is in the table and not counted from the first**, so a bake two
+    /// bodies share -- one mesh placed twice, which is how a part is repeated -- is two members
+    /// and no trouble, where a run of plain leaves has to end at it (`body_runs`).
+    ///
+    /// **A member's reading is the placement's own two lines to the letter**
+    /// (`NodeEmitter::transform`): the scale times the leaf's reading at the point the
+    /// placement hands down. The leaf is passed over where its box is no nearer than what the
+    /// walk holds as `Baked`'s is, that limit taken in the leaf's own lengths -- divided by the
+    /// scale, and no limit at all under a scale that is not positive, which no reading bounds.
+    ///
+    /// `document_cost` on the stress suite's `count-cages-16`, fifteen bodies a moved cage each
+    /// and one a rounded union of sixteen cages; cold, an RTX 4080 SUPER on Vulkan, 2026-12-29,
+    /// `FIELDFORM_NO_BODY_LOOP=1` against as it is, the union's sixteen read by one loop in
+    /// both (`gathered_baked_reads`). The compile is the march's pipeline, the longest:
+    ///
+    /// | | compile ms | 720 px draft | a 1600 x 900 still |
+    /// |---|---|---|---|
+    /// | a function a body | 11 494 | 17.6 ms | 36.8 ms |
+    /// | walked | 1 184 | 16.0 ms | 35.7 ms |
+    ///
+    /// Before either, and with `sample_baked` two reads of its bake, the same part compiled in
+    /// 109 480 ms.
+    PlacedBaked,
     /// Pipes of a plain radius: a spine binding each, and its radius in the table.
     ///
     /// A pipe drawn and left a body of its own, which is how a frame of them starts before
@@ -9140,6 +9355,7 @@ impl BodyRunKind {
         match self {
             BodyRunKind::Primitive(shape) => shape.body_walkers(),
             BodyRunKind::Baked => ("baked_body_run", "baked_body_run_nearest"),
+            BodyRunKind::PlacedBaked => ("placed_baked_body_run", "placed_baked_body_run_nearest"),
             BodyRunKind::Pipes => ("pipe_body_run", "pipe_body_run_nearest"),
             BodyRunKind::Extrudes => ("extrude_body_run", "extrude_body_run_nearest"),
             BodyRunKind::Walls => ("wall_body_run", "wall_body_run_nearest"),
@@ -9152,9 +9368,27 @@ impl BodyRunKind {
         match self {
             BodyRunKind::Primitive(shape) => shape.slots(),
             BodyRunKind::Baked => 0,
+            BodyRunKind::PlacedBaked => 2,
             BodyRunKind::Pipes => 1,
             BodyRunKind::Extrudes => 9 + DEPTH_SLOTS,
             BodyRunKind::Walls => 9 + DEPTH_SLOTS + 4,
+        }
+    }
+
+    /// A member's normal and its value from one call, where the kind has such a call: the value
+    /// in `w`, and `1e30` there where the member cannot read less than `LIMIT`.
+    ///
+    /// **A baked leaf's**, whose value and normal are one read of its bake
+    /// (`sample_baked_value_normal_within`): the normal's walk asked for the value and then, of
+    /// the member that won, the normal, which is the read written twice for the driver.
+    fn member_with_normal(self) -> Option<&'static str> {
+        match self {
+            BodyRunKind::Baked => Some("sample_baked_value_normal_within(b, p, LIMIT)"),
+            BodyRunKind::PlacedBaked => Some(
+                "placed_baked(sample_baked_value_normal_within(b, q, \
+                 select(3.4e38, LIMIT / scale, scale > 0.0)), placed, euler, scale)",
+            ),
+            _ => None,
         }
     }
 
@@ -9169,6 +9403,25 @@ impl BodyRunKind {
             // box is no nearer than what the walk holds. `LIMIT` is what the walk holds: its
             // running minimum, by whichever name the walk keeps it.
             BodyRunKind::Baked => ("", "sample_baked_within(b, p, LIMIT)", "sample_baked_normal(b, p)"),
+            // A placement's point and then its value's line, of the slots the placement itself
+            // pushed (`PointEmitter::transform`: the move's three, the turn's three, the scale,
+            // the pivot's three), found through the table; and the leaf's own call for a member
+            // that has no placement, whose scale of one changes no bit of its reading.
+            BodyRunKind::PlacedBaked => (
+                "        let b = u32(params[s + 1u]);\n\
+                 \x20       let placed = params[s] >= 0.0;\n\
+                 \x20       var q = p;\n\
+                 \x20       var euler = vec3<f32>(0.0);\n\
+                 \x20       var scale = 1.0;\n\
+                 \x20       if (placed) {\n\
+                 \x20           let at = u32(params[s]);\n\
+                 \x20           euler = slot_vec3(at + 3u);\n\
+                 \x20           scale = params[at + 6u];\n\
+                 \x20           q = to_local_about(p, slot_vec3(at), euler, scale, slot_vec3(at + 7u));\n\
+                 \x20       }\n",
+                "scale * sample_baked_within(b, q, select(3.4e38, LIMIT / scale, scale > 0.0))",
+                "euler_rotation(euler) * sample_baked_normal(b, q)",
+            ),
             // A union's run of pipes to the letter (`pipe_run_nearest`): the member's own call
             // where its spine is within reach of what the walk holds, and passed over where it
             // is not, a far spine costing one box of its tree.
@@ -9209,7 +9462,8 @@ impl BodyRunKind {
     /// for a primitive, a wall's three polylines, and one for the rest.
     fn bindings(self) -> usize {
         match self {
-            BodyRunKind::Primitive(_) => 0,
+            // A placed leaf's binding is a number in its table, read by the member itself.
+            BodyRunKind::Primitive(_) | BodyRunKind::PlacedBaked => 0,
             BodyRunKind::Baked | BodyRunKind::Pipes | BodyRunKind::Extrudes => 1,
             BodyRunKind::Walls => WALL_PARTS.len(),
         }
@@ -9223,7 +9477,9 @@ impl BodyRunKind {
     /// above the usual one is a measurement asking for a function a body, and is given them.
     fn least(self, floor: usize) -> usize {
         match self {
-            BodyRunKind::Baked if floor <= BODY_RUN_FLOOR => floor.min(BAKED_BODY_RUN_FLOOR),
+            BodyRunKind::Baked | BodyRunKind::PlacedBaked if floor <= BODY_RUN_FLOOR => {
+                floor.min(BAKED_BODY_RUN_FLOOR)
+            }
             BodyRunKind::Walls if floor <= BODY_RUN_FLOOR => floor.min(WALL_RUN_FLOOR),
             _ => floor,
         }
@@ -9273,6 +9529,19 @@ fn baked_leaf_of(graph: &Graph, id: NodeId) -> Option<BakedLeaf> {
         Node::Mesh(mesh) => Some(BakedLeaf::Mesh(*mesh)),
         _ => None,
     }
+}
+
+/// The baked leaf a body is a placement of, if it is that and nothing else.
+fn placed_baked_leaf_of(graph: &Graph, id: NodeId) -> Option<BakedLeaf> {
+    let Node::Transform { input, .. } = graph.node(id)? else { return None };
+    baked_leaf_of(graph, input.source()?)
+}
+
+/// Where a placement's ten slots start, given its scale's: the move's three and the turn's
+/// three stand before it, as `PointEmitter::transform` pushes them, and the pivot's three after.
+/// What a walk of placed leaves reads a member's placement from (`BodyRunKind::PlacedBaked`).
+fn placement_start(scale_slot: usize) -> usize {
+    scale_slot - 6
 }
 
 /// A run among the bodies with what its walk is handed: where its bindings start, and the slot
@@ -9356,8 +9625,12 @@ fn body_runs(
         if plain_extrude_of(document, graph, *id, true) {
             return Some(BodyRunKind::Walls);
         }
+        if placed_baked_leaf_of(graph, *id).is_some() {
+            return Some(BodyRunKind::PlacedBaked);
+        }
         baked_leaf_of(graph, *id).map(|_| BodyRunKind::Baked)
     };
+    let is_baked = |id: &NodeId| matches!(kind_of(id), Some(BodyRunKind::Baked | BodyRunKind::PlacedBaked));
     // Every baked leaf some stretch has reached, whether or not the stretch came to a run: a
     // leaf met again is a second body of the same bake.
     let mut reached: HashSet<BakedLeaf> = HashSet::new();
@@ -9368,6 +9641,26 @@ fn body_runs(
             at += 1;
             continue;
         };
+        // **Baked leaves with a placed one among them are one run, the plain ones too**: a
+        // placement over a leaf and a leaf are two kinds, and left to end each other's stretch
+        // an assembly a few of whose parts were moved would be as many runs as it has moved
+        // parts, and each a copy of the read for the driver. A plain leaf is a member of the
+        // placed kind with no placement. Every leaf of the stretch is reached, so that a run of
+        // plain leaves further on, which counts its bindings from its first, ends at one this
+        // stretch has bound.
+        let baked = bodies[at..].iter().take_while(|id| is_baked(id)).count();
+        if bodies[at..at + baked].iter().any(|id| kind_of(id) == Some(BodyRunKind::PlacedBaked)) {
+            let kind = BodyRunKind::PlacedBaked;
+            let members = bodies[at..at + baked].to_vec();
+            for member in &members {
+                reached.extend(baked_leaf_of(graph, *member).or_else(|| placed_baked_leaf_of(graph, *member)));
+            }
+            if baked >= kind.least(floor) {
+                runs.push(BodyRun { at, kind, members });
+            }
+            at += baked;
+            continue;
+        }
         let mut len = 0;
         while let Some(id) = bodies.get(at + len) {
             if kind_of(id) != Some(kind) {
@@ -9535,6 +9828,20 @@ fn body_run_walks(runs: &[BodyRun], culling: bool) -> String {
         // the normal pass reads every profile solid from its bake, the value it hands up beside
         // the normal as much as the normal, and a walk that read the outline instead would pick
         // its winner by a different number from the bodies written out.
+        // Strictly less either way, so a member keeps a tie against what came before it exactly
+        // as it does in the value's walk.
+        let take = match kind.member_with_normal() {
+            Some(both) => format!(
+                "        let r = {};\n\
+                 \x20       if (r.w < best.w) {{ best = r; }}\n",
+                both.replace("LIMIT", "best.w"),
+            ),
+            None => format!(
+                "        let v = {};\n\
+                 \x20       if (v < best.w) {{ best = vec4<f32>({normal}, v); }}\n",
+                value.replace("LIMIT", "best.w"),
+            ),
+        };
         text.push_str(&to_bake_names(
             &format!(
             "fn {normal_walk}(first: u32, slot: u32, count: u32, body: u32, p: vec3<f32>, \
@@ -9545,13 +9852,11 @@ fn body_run_walks(runs: &[BodyRun], culling: bool) -> String {
              \x20       let s = slot + k * {stride}u;\n\
              {}\
              {reads}\
-             \x20       let v = {};\n\
-             \x20       if (v < best.w) {{ best = vec4<f32>({normal}, v); }}\n\
+             {take}\
              \x20   }}\n\
              \x20   return best;\n\
              }}\n\n",
             binding("k"),
-            value.replace("LIMIT", "best.w"),
             ),
             bake_copy_names(),
         ));
@@ -10367,6 +10672,11 @@ mod boolean_list_tests;
 /// every body that is not in it.
 #[cfg(test)]
 mod body_run_tests;
+
+/// What the generator writes for a baked leaf, a cage or an imported mesh: one read of its bake
+/// a call, and the leaves one function reads by one loop.
+#[cfg(test)]
+mod baked_read_tests;
 
 /// What the generator writes for a thin extrude, and what it keeps out of the text.
 ///

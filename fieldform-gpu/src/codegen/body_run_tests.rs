@@ -168,9 +168,16 @@
         assert!(source.contains("best = baked_body_run(0u, 0u, u32(params["), "{source}");
         assert!(source.contains("= baked_body_run_nearest(0u, 0u, u32(params["), "{source}");
         assert!(!source.contains("fn body_0("), "{source}");
-        // One reading of the bake in each walk and nowhere else in what was generated.
-        assert_eq!(source.matches("sample_baked_within(b, p, ").count(), 2, "the two walks, once each: {source}");
+        // One reading of the bake in each walk and nowhere else in what was generated: the
+        // value's, and the normal's, which takes the normal and the value from one read.
+        assert_eq!(source.matches("sample_baked_within(b, p, best)").count(), 1, "the value's walk: {source}");
+        assert_eq!(
+            source.matches("sample_baked_value_normal_within(b, p, best.w)").count(),
+            1,
+            "the normal's walk: {source}"
+        );
         assert!(!source.contains("sample_baked("), "no body calls its bake by itself: {source}");
+        assert!(!source.contains("sample_baked_normal("), "nor asks its normal by a read of its own: {source}");
         let folded: Vec<BakedLeaf> = document
             .folded_bodies(&graph)
             .iter()
@@ -210,6 +217,181 @@
         assert!(source.contains("fn body_4("), "the second body of the first mesh: {source}");
         assert!(source.contains("= sample_baked(0u, p0);"), "it reads the run's first binding: {source}");
         assert_eq!(program.baked.len(), 4, "four bakes for five bodies");
+    }
+
+    /// `input` under a placement that moves it to `x`, turns it and scales it, each by numbers
+    /// of its own.
+    fn placed(graph: &mut Graph, input: NodeId, x: f64) -> NodeId {
+        graph.add(Node::Transform {
+            input: input.into(),
+            translation: [lit(x), lit(x + 0.25), lit(x + 0.5)],
+            rotation: [lit(10.0), lit(20.0), lit(30.0)],
+            scale: lit(1.5),
+            about: Place::origin(),
+        })
+    }
+
+    /// Stamps `body` with the order it was made in, so the fold's order is the order written.
+    fn made(document: &mut Document, body: NodeId, order: u64) {
+        document.created.insert(body, 1_700_000_000_000_000 + order);
+    }
+
+    /// **An assembly some of whose parts were moved is one walk, the parts left alone too.**
+    /// Five bodies -- a mesh moved, one left where it was read, one moved, the first's bake
+    /// placed again, one left -- are one run of placed leaves: no function for any of them, and
+    /// a table that says of each where its placement's slots are, or that it has none, and
+    /// which bake it reads.
+    #[test]
+    fn moved_meshes_and_the_plain_ones_among_them_are_one_walk() {
+        let mut document = Document::new();
+        let mut graph = Graph::empty();
+        let ids: Vec<_> = (0..4).map(|i| mesh(&mut document, i as f64 * 30.0)).collect();
+        // Each body's bake, and where it was moved to if it was.
+        let bodies: [(usize, Option<f64>); 5] = [(0, Some(100.0)), (1, None), (2, Some(200.0)), (0, Some(300.0)), (3, None)];
+        for (order, (which, moved)) in bodies.iter().enumerate() {
+            let leaf = graph.add(Node::Mesh(ids[*which]));
+            let body = match moved {
+                Some(x) => placed(&mut graph, leaf, *x),
+                None => leaf,
+            };
+            made(&mut document, body, order as u64 + 1);
+        }
+        let program = generate_with_body_floor(&document, &graph, BODY_RUN_FLOOR).expect("generates");
+        validated(&program.source).expect("a shader naga accepts");
+        let source = program.field_function();
+        assert!(source.contains("best = placed_baked_body_run(0u, u32(params["), "{source}");
+        assert!(source.contains("= placed_baked_body_run_nearest(0u, u32(params["), "{source}");
+        for i in 0..5 {
+            assert!(!source.contains(&format!("fn body_{i}(")), "body {i} has a function: {source}");
+            assert!(!source.contains(&format!("fn body_normal_{i}(")), "{source}");
+        }
+        // One reading of the bake in each walk and nowhere else in what was generated.
+        assert_eq!(source.matches("sample_baked_within(b, q, ").count(), 1, "the value's walk: {source}");
+        assert_eq!(source.matches("sample_baked_value_normal_within(b, q, ").count(), 1, "the normal's walk: {source}");
+        assert!(!source.contains("sample_baked("), "no body calls its bake by itself: {source}");
+        assert_eq!(program.baked.len(), 4, "four bakes for five bodies");
+
+        // The header: where the table starts, then the count. The table: two slots a member.
+        let header = {
+            let call = "placed_baked_body_run(0u, u32(params[";
+            let at = source.find(call).expect("the walk's call") + call.len();
+            source[at..at + source[at..].find(']').expect("a slot")].parse::<usize>().expect("a slot's number")
+        };
+        let number = |slot: usize| match program.params[slot] {
+            ParamRef::Literal(v) => v,
+            ref other => panic!("slot {slot} holds {other:?}"),
+        };
+        let table = number(header) as usize;
+        assert_eq!(number(header + 1), 5.0, "the run's count");
+        assert_eq!(program.params.len(), table + 5 * 2, "the table is the buffer's end");
+        for (k, (which, moved)) in bodies.iter().enumerate() {
+            let (start, binding) = (number(table + 2 * k), number(table + 2 * k + 1));
+            assert_eq!(
+                program.baked[binding as usize],
+                BakedLeaf::Mesh(ids[*which]),
+                "member {k} reads its own bake"
+            );
+            match moved {
+                None => assert_eq!(start, -1.0, "member {k} has no placement"),
+                Some(x) => {
+                    // The placement's ten slots as its point's line reads them: the move, the
+                    // turn, the scale, the pivot.
+                    let s = start as usize;
+                    let read: Vec<f64> = (s..s + 10).map(number).collect();
+                    assert_eq!(read, [*x, x + 0.25, x + 0.5, 10.0, 20.0, 30.0, 1.5, 0.0, 0.0, 0.0], "member {k}");
+                }
+            }
+        }
+
+        // The control, a function a body: each placed body's is its placement's two lines, which
+        // the walk's member is held to above by reading the same slots.
+        let written = generate_with_body_floor(&document, &graph, usize::MAX).expect("generates");
+        let source = written.field_function();
+        assert!(source.contains("fn body_4("), "the control: a function a body");
+        assert!(!source.contains("placed_baked_body_run"), "{source}");
+        let s = written.params.iter().position(|p| *p == lit(100.0)).expect("the first body's move");
+        assert!(
+            source.contains(&format!("= params[{}] * n", s + 6)),
+            "a placed body's value is its scale times its leaf's reading: {source}"
+        );
+    }
+
+    /// **Where a part is moved changes no text**, as no number does: the walk finds a member's
+    /// placement through the buffer.
+    #[test]
+    fn moving_a_placed_mesh_is_only_numbers() {
+        let build = |x: f64| {
+            let mut document = Document::new();
+            let mut graph = Graph::empty();
+            for i in 0..3 {
+                let id = mesh(&mut document, i as f64 * 30.0);
+                let leaf = graph.add(Node::Mesh(id));
+                let body = placed(&mut graph, leaf, x + i as f64);
+                made(&mut document, body, i as u64 + 1);
+            }
+            // The meshes are named by ids drawn afresh, which no text holds.
+            generate_with_body_floor(&document, &graph, BODY_RUN_FLOOR).expect("generates")
+        };
+        let (here, there) = (build(10.0), build(-400.0));
+        assert!(here.field_function().contains("placed_baked_body_run("), "the control: they are walked");
+        assert_eq!(here.source, there.source);
+        assert_ne!(here.params, there.params, "the control: the numbers do differ");
+    }
+
+    /// **A lone moved mesh keeps its function**, and so does one beside a body of another kind:
+    /// a run is two or more.
+    #[test]
+    fn one_placed_mesh_is_not_a_run() {
+        let mut document = Document::new();
+        let mut graph = Graph::empty();
+        let id = mesh(&mut document, 0.0);
+        let leaf = graph.add(Node::Mesh(id));
+        let body = placed(&mut graph, leaf, 50.0);
+        made(&mut document, body, 1);
+        let ball = sphere(&mut graph, 200.0);
+        made(&mut document, ball, 2);
+        let program = generate_with_body_floor(&document, &graph, BODY_RUN_FLOOR).expect("generates");
+        validated(&program.source).expect("a shader naga accepts");
+        let source = program.field_function();
+        assert!(!source.contains("placed_baked_body_run"), "{source}");
+        assert!(source.contains("fn body_0("), "{source}");
+    }
+
+    /// **A run of plain meshes after a run of placed ones ends at a bake the placed run has
+    /// bound.** A plain run counts its bindings from its first, so they have to stand in a row,
+    /// and a bake bound already stands where it was bound: the body that reads it again keeps
+    /// its function, and the run takes up after it.
+    #[test]
+    fn a_plain_run_after_a_placed_one_does_not_take_a_bake_already_bound() {
+        let mut document = Document::new();
+        let mut graph = Graph::empty();
+        let ids: Vec<_> = (0..5).map(|i| mesh(&mut document, i as f64 * 30.0)).collect();
+        let body = |document: &mut Document, graph: &mut Graph, order: u64, which: usize, moved: bool| {
+            let leaf = graph.add(Node::Mesh(ids[which]));
+            let body = if moved { placed(graph, leaf, 100.0 + which as f64) } else { leaf };
+            made(document, body, order);
+        };
+        // Placed: the first mesh moved and the second left. Then a ball, which ends the stretch.
+        body(&mut document, &mut graph, 1, 0, true);
+        body(&mut document, &mut graph, 2, 1, false);
+        let ball = sphere(&mut graph, 400.0);
+        made(&mut document, ball, 3);
+        // The first mesh again, left where it was read, and three more.
+        body(&mut document, &mut graph, 4, 0, false);
+        body(&mut document, &mut graph, 5, 2, false);
+        body(&mut document, &mut graph, 6, 3, false);
+        body(&mut document, &mut graph, 7, 4, false);
+        let program = generate_with_body_floor(&document, &graph, BODY_RUN_FLOOR).expect("generates");
+        validated(&program.source).expect("a shader naga accepts");
+        let source = program.field_function();
+        assert!(source.contains("best = placed_baked_body_run(0u, u32(params["), "{source}");
+        assert!(source.contains("fn body_3("), "the first mesh's second body keeps its function: {source}");
+        // The plain run is the three after it, from the binding of the first of them.
+        let first = program.baked.iter().position(|leaf| *leaf == BakedLeaf::Mesh(ids[2])).expect("bound");
+        assert_eq!(program.baked[first + 1], BakedLeaf::Mesh(ids[3]));
+        assert_eq!(program.baked[first + 2], BakedLeaf::Mesh(ids[4]));
+        assert!(source.contains(&format!("best = baked_body_run({first}u, 0u, u32(params[")), "{source}");
+        assert!(source.contains("4u, p, best);"), "the plain run stands where its first member did: {source}");
     }
 
     /// **Pipes left as bodies are one walk over their spines**, each spine a binding of the
