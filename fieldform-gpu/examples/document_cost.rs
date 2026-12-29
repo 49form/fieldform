@@ -54,6 +54,13 @@ use fieldform_gpu::{generate, Camera, Renderer};
 use fieldform_scene::{Node, ParamRef};
 use nalgebra::{Point3, Vector3};
 
+/// The cells along a baked leaf's longest edge: what the viewport settles a cage at, its
+/// `BAKE_RESOLUTION` in `traced/mod.rs`.
+const BAKE_CELLS: usize = 128;
+
+/// What the part's field is compiled to, and a cage subdivided to before it is baked.
+const TOLERANCE_MM: f64 = 0.25;
+
 /// The viewport's own numbers, from `traced/mod.rs`.
 const STEP_BUDGET: f64 = 512.0;
 const STEP_HEADROOM: f64 = 2.0;
@@ -287,7 +294,6 @@ fn drawn_as_the_application_compiles(
     doc: &fieldform_scene::Document,
     drawn: fieldform_scene::Graph,
 ) -> (fieldform_scene::Graph, (Result<fieldform_field::GraphField, fieldform_field::CompileError>, f64)) {
-    const TOLERANCE_MM: f64 = 0.25;
     let compiling = std::time::Instant::now();
     let took = |since: std::time::Instant| since.elapsed().as_secs_f64() * 1000.0;
     let whole = fieldform_field::GraphField::compile_graph(doc, &drawn, TOLERANCE_MM);
@@ -890,8 +896,61 @@ fn main() {
             })
             .count();
         println!("  sections without a bake: {unbaked} (the normal pass walks when any)");
+        // **Every baked leaf baked, as the viewport bakes one** (`traced/rebuild.rs` in the
+        // application): a cage over its hull and a twentieth of the hull's diagonal on every
+        // side, subdivided to this example's tolerance for a box that size; an imported mesh
+        // over its extent and the same margin. Handed no bake the atlas is empty and a cage
+        // draws as nothing at all: until 2026-12-29 a part of cages alone had its frames timed
+        // on rays that crossed an empty scene, and one judged by `FIELDFORM_HITS` had no hit to
+        // judge. One band for every leaf, the widest's, where the application gives each its
+        // own, since `Renderer::new` takes one.
+        let fielding = std::time::Instant::now();
+        let padded = |lo: Point3<f64>, hi: Point3<f64>| {
+            let margin = (hi - lo).norm() * 0.05;
+            let m = Vector3::new(margin, margin, margin);
+            (lo - m, hi + m)
+        };
+        let leaves: Vec<(Box<dyn fieldform_field::ScalarField + Sync>, (Point3<f64>, Point3<f64>))> = program
+            .baked
+            .iter()
+            .map(|leaf| -> (Box<dyn fieldform_field::ScalarField + Sync>, (Point3<f64>, Point3<f64>)) {
+                match leaf {
+                    fieldform_gpu::BakedLeaf::Cage(id) => {
+                        let cage = doc.cage(*id).expect("a cage the program names is a solid in the document");
+                        let at: Vec<Point3<f64>> = cage.vertex_ids().map(|v| cage.vertex_position(v)).collect();
+                        let lo = at.iter().fold(Point3::new(f64::MAX, f64::MAX, f64::MAX), |lo, p| lo.inf(p));
+                        let hi = at.iter().fold(Point3::new(f64::MIN, f64::MIN, f64::MIN), |hi, p| hi.sup(p));
+                        let bounds = padded(lo, hi);
+                        let levels = fieldform_field::levels_for_tolerance((bounds.1 - bounds.0).norm(), TOLERANCE_MM);
+                        let field = fieldform_field::CageField::from_cage(cage, levels).expect("the cage builds");
+                        (Box::new(field), bounds)
+                    }
+                    fieldform_gpu::BakedLeaf::Mesh(id) => {
+                        let data = &doc.meshes[id];
+                        let positions: Vec<Point3<f64>> =
+                            data.positions.iter().map(|p| Point3::new(p[0], p[1], p[2])).collect();
+                        let (lo, hi) = data.bounds().expect("a mesh the program names has points");
+                        let bounds = padded(Point3::from(lo), Point3::from(hi));
+                        let field = fieldform_field::MeshField::from_mesh(positions, data.triangles.clone())
+                            .expect("the mesh is closed");
+                        (Box::new(field), bounds)
+                    }
+                }
+            })
+            .collect();
+        let baked: Vec<(&(dyn fieldform_field::ScalarField + Sync), (Point3<f64>, Point3<f64>))> =
+            leaves.iter().map(|(field, bounds)| (field.as_ref(), *bounds)).collect();
+        let band = baked.iter().map(|(_, (lo, hi))| (hi - lo).norm() * 0.15).fold(f64::NAN, f64::max);
+        let band = if band.is_nan() { size * 0.15 } else { band };
+        if !baked.is_empty() {
+            println!(
+                "  baked leaves: {}, their fields built in {:.0} ms, each baked at {BAKE_CELLS} cells or what the atlas holds",
+                baked.len(),
+                fielding.elapsed().as_secs_f64() * 1000.0
+            );
+        }
         let compiling = std::time::Instant::now();
-        let renderer = match pollster::block_on(Renderer::new(&program, &[], &curves, &[], 64, size * 0.15)) {
+        let renderer = match pollster::block_on(Renderer::new(&program, &baked, &curves, &[], BAKE_CELLS, band)) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("no GPU available ({e})");

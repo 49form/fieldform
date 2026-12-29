@@ -117,6 +117,13 @@ than the column's floor, so a run may call two or three draft frames slower or f
 neither. Why has not been found. A draft frame reported on its own, in a case whose row reads
 near one of those times, is worth a second run before it is believed.
 
+**A cage and an imported mesh are drawn from their bakes since 2026-12-29.** Until then
+`document_cost` handed the renderer no bake, so a part of cages alone had its draft and still
+timed on frames with nothing in them, and a part with a cage among other bodies on frames
+without it. The draft and still of the seven cases that hold a cage (`leaf-cage`,
+`leaf-cage-dense`, `count-cages-*`, `part-implant`, `part-everything`) in a baseline measured
+before that day are of another picture than the same columns measured since.
+
 **Measure a baseline with nothing else building.** The run takes half an hour and every core.
 A build of another checkout beside it doubled the shader columns of the cases it fell on. When
 the machine cannot be kept still, run twice and hold the second to the first: what the two
