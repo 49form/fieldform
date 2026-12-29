@@ -37,8 +37,9 @@ pub struct Coordinates {
     /// The points, in the file's own units, as one loop: from the tail over the top, round the
     /// nose and back along the bottom to the tail. No point is given twice running.
     pub points: Vec<[f64; 2]>,
-    /// Half of the last digit the heights were printed to, in the file's units: how far any one
-    /// of them may be from where its author had it.
+    /// Half of the step the heights were printed in, in the file's units: how far any one of
+    /// them may be from where its author had it. The step is the last place printed, or more
+    /// where every height is so many of it ([`printed_step`]).
     pub half_digit: f64,
 }
 
@@ -76,6 +77,69 @@ fn places(word: &str) -> i32 {
     let after = mantissa.split_once('.').map_or(0, |(_, fraction)| fraction.len() as i32);
     (after - exponent).max(0)
 }
+
+/// The step a column of heights was printed in: one of the last place they were printed to,
+/// times the greatest whole number that goes into nearly every one of them there.
+///
+/// **A table says more of its rounding than how many places it has.** A report that prints
+/// `.01040`, `.01590`, `.02420` has five places and four of them mean something: its heights
+/// were rounded to the fourth, and are off by up to half of that, ten times what the fifth
+/// place would say. One that prints `.00135`, `.00205`, `.00280` was rounded to five in the
+/// fifth place. A fit told the smaller figure follows the rounding and ripples (the airfoil
+/// block spec §5.2), so the step is taken from what the heights have in common.
+///
+/// **Nearly every one, and not every one**: all but one in [`OFF_THE_STEP`]. A report's table
+/// can be in steps of a fourth place with two heights at the nose given to the fifth, or be
+/// another table times 1.2 with three rows that are not; the rounding of such a table is its
+/// many heights' and not its few. A file whose heights share nothing is at its last place.
+///
+/// A file written to more places than can be counted in is taken at its last place.
+fn printed_step(heights: impl Iterator<Item = f64>, places: i32) -> f64 {
+    let last = 10f64.powi(-places);
+    // Beyond this a height times ten to the places is no longer an exact whole number.
+    if places > 9 {
+        return last;
+    }
+    // Each height as so many of the last place. Nought is so many of anything, and says nothing.
+    let counts: Vec<u64> = heights.map(|height| (height.abs() / last).round() as u64).filter(|count| *count != 0).collect();
+    let (Some(&most), spared) = (counts.iter().max(), counts.len() / OFF_THE_STEP) else {
+        return last;
+    };
+    if most > MOST_COUNTED {
+        // Too large to list the divisors of: what goes into every one, by Euclid.
+        let common = counts.iter().fold(0u64, |mut common, &count| {
+            let mut count = count;
+            while count != 0 {
+                (common, count) = (count, common % count);
+            }
+            common
+        });
+        return last * common.max(1) as f64;
+    }
+    // How many of the heights each whole number goes into.
+    let mut goes_into: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    for &count in &counts {
+        let mut divisor = 1;
+        while divisor * divisor <= count {
+            if count % divisor == 0 {
+                *goes_into.entry(divisor).or_default() += 1;
+                if divisor * divisor != count {
+                    *goes_into.entry(count / divisor).or_default() += 1;
+                }
+            }
+            divisor += 1;
+        }
+    }
+    let common = goes_into.into_iter().filter(|(_, into)| into + spared >= counts.len()).map(|(divisor, _)| divisor).max();
+    last * common.unwrap_or(1) as f64
+}
+
+/// One height in this many may be off the step the rest are printed in ([`printed_step`]).
+const OFF_THE_STEP: usize = 20;
+
+/// The largest count of last places whose divisors are listed: above it the step is what goes
+/// into every height, with none spared ([`printed_step`]).
+const MOST_COUNTED: u64 = 10_000_000;
 
 /// Twice the area a closed loop of points goes round, positive when it goes round anticlockwise.
 fn twice_area(points: &[[f64; 2]]) -> f64 {
@@ -194,7 +258,7 @@ pub fn read_coordinates(text: &str) -> Result<Coordinates, String> {
     if let Some(at) = crossing(&points) {
         return Err(format!("its outline crosses itself near {}, {}", at[0], at[1]));
     }
-    let half_digit = 0.5 / 10f64.powi(printed.unwrap_or(0));
+    let half_digit = 0.5 * printed_step(points.iter().map(|p| p[1]), printed.unwrap_or(0));
     // Fitted once here, so what is read is known to draw.
     Fitted::of(&points, half_digit)?;
     Ok(Coordinates { title, comments, points, half_digit })
@@ -717,6 +781,35 @@ mod tests {
             let (_, _, second) = spline.at(end);
             assert!(second[0].abs() < 1e-9 && second[1].abs() < 1e-9, "bending at {end}: {second:?}");
         }
+    }
+
+    /// **A table's rounding is the step its heights are printed in**, which its places alone do
+    /// not say: a fifth place that is always nought is a table rounded to the fourth, and one
+    /// that is nought or five is rounded to five of the fifth.
+    #[test]
+    fn the_step_is_what_the_heights_have_in_common() {
+        let (top, bottom) = lens(12);
+        let looped: Vec<[f64; 2]> = top.iter().rev().chain(bottom.iter().skip(1)).copied().collect();
+        let file = |write: &dyn Fn(f64) -> String| -> String {
+            looped.iter().map(|p| format!("{:.5} {}\n", p[0], write(p[1]))).collect()
+        };
+        let read = |text: String| read_coordinates(&text).expect("it reads").half_digit;
+        assert_eq!(read(file(&|y| format!("{y:.5}"))), 0.5e-5, "five places, all of them used");
+        let fourth = read(file(&|y| format!("{y:.4}0")));
+        assert!((fourth - 0.5e-4).abs() < 1e-12, "a fifth place that is always nought: {fourth}");
+        let fives = read(file(&|y| format!("{:.5}", (y / 5e-5).round() * 5e-5)));
+        assert!((fives - 2.5e-5).abs() < 1e-12, "a fifth place that is nought or five: {fives}");
+        // The same heights in other units keep the step in those units.
+        let larger = read(file(&|y| format!("{:.3}", (y * 100.0 / 5e-3).round() * 5e-3)));
+        assert!((larger - 2.5e-3).abs() < 1e-12, "{larger}");
+        assert_eq!(printed_step([0.5, 0.25].into_iter(), 12), 1e-12, "too many places to count in");
+        assert_eq!(printed_step([0.0, 0.0].into_iter(), 3), 1e-3, "nothing but noughts");
+        // A few heights off the step do not set it: forty in steps of six, and two that are not.
+        let mostly = |odd: usize| (1..=40).map(|k| k as f64 * 6e-5).chain([0.01001, 0.01003, 0.01007].into_iter().take(odd));
+        assert!((printed_step(mostly(2), 5) - 6e-5).abs() < 1e-12, "two in forty-two are spared");
+        assert_eq!(printed_step(mostly(3), 5), 1e-5, "three are too many to spare");
+        // Numbers too large to list the divisors of share what goes into every one of them.
+        assert!((printed_step([123456.78, 0.02].into_iter(), 2) - 0.02).abs() < 1e-12);
     }
 
     /// **The places a number was printed to**, which is where its last digit stands.

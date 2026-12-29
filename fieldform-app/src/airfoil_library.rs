@@ -43,7 +43,35 @@ const OUTLINE_A_SIDE: usize = 20;
 /// report is published on (§5.3). `every_library_section_reads_and_is_as_thick_as_its_name`
 /// holds each of them to that, to its own name's thickness, and to an outline that does not
 /// cross itself. `NOTICE` lists the reports.
-pub(crate) const BUNDLED: &[(&str, &str, &str)] = &[];
+pub(crate) const BUNDLED: &[(&str, &str, &str)] = &[
+    ("General aviation", "ls1-0413.dat", include_str!("../airfoils/general-aviation/ls1-0413.dat")),
+    ("General aviation", "ls1-0413-mod.dat", include_str!("../airfoils/general-aviation/ls1-0413-mod.dat")),
+    ("General aviation", "ms1-0313.dat", include_str!("../airfoils/general-aviation/ms1-0313.dat")),
+    ("General aviation", "ms1-0317.dat", include_str!("../airfoils/general-aviation/ms1-0317.dat")),
+    ("Laminar flow", "nlf1-0215f.dat", include_str!("../airfoils/laminar-flow/nlf1-0215f.dat")),
+    ("Laminar flow", "nlf1-0416.dat", include_str!("../airfoils/laminar-flow/nlf1-0416.dat")),
+    ("Supercritical", "sc2-0402.dat", include_str!("../airfoils/supercritical/sc2-0402.dat")),
+    ("Supercritical", "sc2-0403.dat", include_str!("../airfoils/supercritical/sc2-0403.dat")),
+    ("Supercritical", "sc2-0503.dat", include_str!("../airfoils/supercritical/sc2-0503.dat")),
+    ("Supercritical", "sc2-0404.dat", include_str!("../airfoils/supercritical/sc2-0404.dat")),
+    ("Supercritical", "sc2-0406.dat", include_str!("../airfoils/supercritical/sc2-0406.dat")),
+    ("Supercritical", "sc2-0606.dat", include_str!("../airfoils/supercritical/sc2-0606.dat")),
+    ("Supercritical", "sc2-0706.dat", include_str!("../airfoils/supercritical/sc2-0706.dat")),
+    ("Supercritical", "sc2-1006.dat", include_str!("../airfoils/supercritical/sc2-1006.dat")),
+    ("Supercritical", "sc2-0010.dat", include_str!("../airfoils/supercritical/sc2-0010.dat")),
+    ("Supercritical", "sc2-0410.dat", include_str!("../airfoils/supercritical/sc2-0410.dat")),
+    ("Supercritical", "sc2-0610.dat", include_str!("../airfoils/supercritical/sc2-0610.dat")),
+    ("Supercritical", "sc2-0710.dat", include_str!("../airfoils/supercritical/sc2-0710.dat")),
+    ("Supercritical", "sc2-1010.dat", include_str!("../airfoils/supercritical/sc2-1010.dat")),
+    ("Supercritical", "sc2-0012.dat", include_str!("../airfoils/supercritical/sc2-0012.dat")),
+    ("Supercritical", "sc2-0412.dat", include_str!("../airfoils/supercritical/sc2-0412.dat")),
+    ("Supercritical", "sc2-0612.dat", include_str!("../airfoils/supercritical/sc2-0612.dat")),
+    ("Supercritical", "sc2-0712.dat", include_str!("../airfoils/supercritical/sc2-0712.dat")),
+    ("Supercritical", "sc2-0414.dat", include_str!("../airfoils/supercritical/sc2-0414.dat")),
+    ("Supercritical", "sc2-0614.dat", include_str!("../airfoils/supercritical/sc2-0614.dat")),
+    ("Supercritical", "sc2-0714.dat", include_str!("../airfoils/supercritical/sc2-0714.dat")),
+    ("Supercritical", "sc2-0518.dat", include_str!("../airfoils/supercritical/sc2-0518.dat")),
+];
 
 /// One line of the Shape list.
 #[derive(Debug, Clone, PartialEq)]
@@ -484,14 +512,21 @@ pub(crate) fn stand_offs(points: &[[f64; 2]], half_digit: f64) -> Vec<(usize, f6
             let mut nearest: Vec<usize> = (0..side.len()).filter(|j| *j != i).collect();
             nearest.sort_by_key(|j| (j.abs_diff(i), *j));
             let (first, weights) = cubic(i, [nearest[0], nearest[1], nearest[2], nearest[3]]);
-            let (second, _) = cubic(i, [nearest[0], nearest[1], nearest[2], nearest[4]]);
+            // The other cubics through four of its five nearest: each leaves one of the first
+            // four out for the fifth. Where the five lie on one cubic they all agree.
+            let others = (0..4).map(|out| {
+                let mut through = [nearest[0], nearest[1], nearest[2], nearest[3]];
+                through[out] = nearest[4];
+                (cubic(i, through).0 - first).abs()
+            });
+            let apart = others.fold(0.0, f64::max);
             // Two points of a side at one station, which no cubic passes through.
-            if !(first.is_finite() && second.is_finite()) {
+            if !(first.is_finite() && apart.is_finite()) {
                 continue;
             }
             let miss = (points[side[i]][1] - first).abs();
             let beside_the_nose = if i <= 2 { BESIDE_THE_NOSE } else { 0.0 };
-            let may = (1.0 + weights) * half_digit + (first - second).abs() + beside_the_nose;
+            let may = (1.0 + weights) * half_digit + apart + beside_the_nose;
             if miss > may {
                 found.push((side[i], miss, may));
             }
@@ -549,6 +584,28 @@ mod tests {
         assert!(library.find("NACA 9999").is_none());
     }
 
+    /// The points of the bundled sections that [`stand_offs`] finds, each read a third time on
+    /// the page image, large, and found to be what the table prints: the file, and the point.
+    ///
+    /// They are all in the four tables printed to five and six places at forty-odd stations,
+    /// where a cubic through stations that far apart misses the curve by more than so fine a
+    /// rounding allows; none is off by more than two in the fourth place. The tables at a
+    /// hundred and three stations have none.
+    const READ_AGAIN: &[(&str, f64, f64)] = &[
+        ("ms1-0313.dat", 0.025, 0.03445),
+        ("ms1-0313.dat", 0.0375, 0.041872),
+        ("ms1-0313.dat", 0.175, 0.070963),
+        ("ms1-0317.dat", 0.0125, 0.03099),
+        ("ms1-0317.dat", 0.5, 0.09535),
+        ("ms1-0317.dat", 0.55, 0.09073),
+        ("ms1-0317.dat", 0.8, 0.04687),
+        ("ms1-0317.dat", 0.175, -0.06099),
+        ("ms1-0317.dat", 0.2, -0.0633),
+        ("ms1-0317.dat", 0.525, -0.06389),
+        ("nlf1-0215f.dat", 0.81565, 0.00804),
+        ("nlf1-0416.dat", 0.57122, -0.04063),
+    ];
+
     /// **Every bundled section reads, is as thick as its name says, does not cross itself, and
     /// names its report and its terms** (§5.3, test 14). The reader refuses an outline that
     /// crosses itself, and `bundled_entry` one with no report, table or terms; the thickness is
@@ -568,8 +625,18 @@ mod tests {
             let fitted = fieldform_scene::airfoil::Fitted::of(points, *half_digit).unwrap_or_else(|why| panic!("{file}: {why}"));
             let thick = fitted.thickest() * 100.0;
             assert!((thick - named).abs() < 0.15, "{file}: {} is {thick:.3} % thick", entry.name);
-            let off = stand_offs(points, *half_digit);
-            assert!(off.is_empty(), "{file}: points that stand off their neighbours, as (place, by, may): {off:?}");
+            // A point that stands off its neighbours is one to read again on the page, and
+            // those that were are listed: any other is a digit not yet looked at.
+            for (place, by, may) in stand_offs(points, *half_digit) {
+                let [x, y] = points[place];
+                assert!(
+                    READ_AGAIN.contains(&(*file, x, y)),
+                    "{file}: the point {x}, {y} stands off its neighbours by {by:.6}, and may by {may:.6}: read it again on the page"
+                );
+            }
+            for (_, x, y) in READ_AGAIN.iter().filter(|(of, ..)| of == file) {
+                assert!(points.contains(&[*x, *y]), "{file}: {x}, {y} is listed as read again and is not a point of it");
+            }
             assert!(!entry.outline.is_empty(), "{file}: it draws");
         }
     }
