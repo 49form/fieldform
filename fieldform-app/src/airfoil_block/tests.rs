@@ -153,6 +153,11 @@ fn a_hand_on_its_curves_is_refused_until_they_are_made_editable() {
     app.run_command("delete target='wing tail'");
     assert!(said(&app).contains("cannot be deleted on its own"), "{}", said(&app));
     assert_eq!(app.doc.curves.len(), 3);
+    // A cut is a copy and a delete of the one curve, and is refused as the delete is.
+    app.select_curve(airfoil.lower);
+    app.run_command("cut");
+    assert!(said(&app).contains("drawn by the airfoil"), "{}", said(&app));
+    assert_eq!(app.doc.curves.len(), 3, "nothing was cut");
     // A relation may follow an airfoil's curve, and may not make one follow.
     app.run_command("curve p=0,0,0;-10,5,0;-20,5,0;-30,0,0 'lead'");
     app.run_command("align master=lead end=start slave='wing upper' at=start");
@@ -619,4 +624,356 @@ fn a_document_keeps_its_section_when_the_library_loses_it() {
         assert!(now.iter().zip(was).all(|(a, b)| (a - b).norm() < 1e-9) && now.len() == was.len(), "the same curves from the file");
     }
     assert_eq!(later.airfoil_label(later.airfoil_named("root").expect("its name came too")), "root");
+}
+
+/// The area of a four-digit section from its formula, in chords squared: the outline walked at
+/// four thousand stations a side, closed straight across the tail as the block closes it.
+fn area_from_the_formula(section: &Naca4) -> f64 {
+    let n = 4000;
+    let x = |i: usize| 0.5 * (1.0 - (std::f64::consts::PI * i as f64 / n as f64).cos());
+    let mut outline: Vec<[f64; 2]> = (0..=n).rev().map(|i| section.point(x(i), true)).collect();
+    outline.extend((1..=n).map(|i| section.point(x(i), false)));
+    let twice: f64 = outline.iter().zip(outline.iter().cycle().skip(1)).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum();
+    0.5 * twice.abs()
+}
+
+/// What `expect` last said, having passed.
+fn passed(app: &App) {
+    let record = app.scripting.expect_results.last().expect("an expect ran");
+    assert_eq!(record.verdict, crate::expect::Verdict::Pass, "{}", record.said);
+}
+
+/// **An extruded airfoil measures its area times its length** (test 7): the solid the kernel
+/// builds on the block's curves against the area integrated from the formula, so the curves that
+/// reach the kernel are the section and not merely something that looks like one. Sharp and
+/// open tails both, since a sharp one is a loop of two curves and an open one of three.
+#[test]
+fn an_extruded_airfoil_measures_its_area_times_its_length() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("airfoil naca=2412 chord=100 'root'");
+    app.run_command("extrude profile=root height=40 'wing'");
+    frame(&mut app, Vec::new());
+    let open = area_from_the_formula(&Naca4 { m: 0.02, p: 0.4, t: 0.12, gap: None });
+    assert!((open - 0.0822).abs() < 0.0006, "a 2412 is 0.0822 of its chord squared: {open}");
+    app.run_command(&format!("expect target=wing volume={:.2} tol=0.5%", open * 100.0 * 100.0 * 40.0));
+    passed(&app);
+
+    // Sharp: the tail curve goes, the loop is two curves, and the solid is the smaller section.
+    app.run_command("airfoil block=root trailing=0 chord=150");
+    frame(&mut app, Vec::new());
+    let sharp = area_from_the_formula(&Naca4 { m: 0.02, p: 0.4, t: 0.12, gap: Some(0.0) });
+    assert!(sharp < open && sharp > open * 0.97, "closing the tail takes a little off: {sharp} from {open}");
+    app.run_command(&format!("expect target=wing volume={:.2} tol=0.5%", sharp * 150.0 * 150.0 * 40.0));
+    passed(&app);
+}
+
+/// **A dragged chord compiles no shader** (test 8), by the method of
+/// `fieldform-gpu/examples/draggable_numbers.rs`: the shader's source is generated before and
+/// after the number moves, and is the same text, so the move is a write to a buffer. It holds
+/// because an airfoil's curves keep their number of control points whatever its numbers are, a
+/// section from coordinates included, whose fit is made once and scaled (§5.2).
+#[test]
+fn a_dragged_chord_compiles_no_shader() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    let home = Folder::new("shader");
+    let wing = home.file("wing.dat", &crate::airfoil_library::test_section_file("My wing", 0.06));
+    app.run_command("airfoil naca=2412 chord=100 'root'");
+    app.run_command("extrude profile=root height=40 'wing'");
+    app.run_command(&format!("airfoil file={} chord=100 at=0,60,0 'fitted'", path_word(&wing)));
+    app.run_command("extrude profile=fitted height=40 'fitted wing'");
+    frame(&mut app, Vec::new());
+    let source = |app: &App| fieldform_gpu::generate(&app.doc, app.part_graph()).map(|p| p.source).expect("the part generates");
+    let before = source(&app);
+    for line in [
+        "airfoil block=root chord=117",
+        "airfoil block=root pitch=4 origin=25",
+        "airfoil block=root thickness=14 camber=3 camber_at=35",
+        "airfoil block=fitted chord=131 pitch=-2",
+        "airfoil block=fitted thickness=80",
+    ] {
+        let was = points(&app, the_named(&app, line).upper);
+        app.run_command(line);
+        assert_ne!(points(&app, the_named(&app, line).upper), was, "`{line}` moved the curve: {}", said(&app));
+        assert!(source(&app) == before, "`{line}` changed the shader's source, so a drag of it would compile one");
+    }
+}
+
+/// The airfoil a line of `a_dragged_chord_compiles_no_shader` names with `block=`.
+fn the_named(app: &App, line: &str) -> Airfoil {
+    let name = line.split("block=").nth(1).and_then(|rest| rest.split_whitespace().next()).expect("a line with block=");
+    app.doc.airfoils[&app.airfoil_named(name).expect("an airfoil of that name")].clone()
+}
+
+/// **A pasted and an inserted airfoil are still live** (test 11): a duplicate of the row, a
+/// paste of a body built on it and an extension that holds one each bring the record with them,
+/// under ids of their own, so the copy answers to its numbers and the original does not move.
+#[test]
+fn a_pasted_and_an_inserted_airfoil_are_still_live() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("airfoil naca=4412 chord=80 'root'");
+    app.run_command("extrude profile=root height=10 'slab'");
+    frame(&mut app, Vec::new());
+    let (first, original) = the_airfoil(&app);
+    let original_points = points(&app, original.upper);
+
+    // Each copy stands on curves of its own, and a change to its chord moves those and no others.
+    let live = |app: &mut App, how: &str, known: &[AirfoilId]| -> AirfoilId {
+        let fresh: Vec<AirfoilId> = app.doc.airfoils.keys().copied().filter(|id| !known.contains(id)).collect();
+        assert_eq!(fresh.len(), 1, "{how} brings one airfoil: {}", said(app));
+        let copy = app.doc.airfoils[&fresh[0]].clone();
+        assert!(copy.stands_in(&app.doc), "{how}: its curves came with it");
+        for curve in copy.curves() {
+            assert!(known.iter().all(|id| !app.doc.airfoils[id].owns(curve)), "{how}: a curve shared with another airfoil");
+        }
+        assert_eq!(copy.shape, app.doc.airfoils[&known[0]].shape, "{how}: the same section");
+        let was = points(app, copy.upper);
+        let others: Vec<Vec<Point3<f64>>> = known.iter().map(|id| points(app, app.doc.airfoils[id].upper)).collect();
+        let line = format!("airfoil block={} chord=120", quoted(&app.airfoil_label(fresh[0])));
+        app.run_command(&line);
+        let now = points(app, copy.upper);
+        assert_eq!(now.len(), was.len());
+        assert!((now[now.len() - 1] - now[0]).norm() > (was[was.len() - 1] - was[0]).norm() * 1.4, "{how}: `{line}` — {}", said(app));
+        for (id, was) in known.iter().zip(&others) {
+            assert_eq!(&points(app, app.doc.airfoils[id].upper), was, "{how}: another airfoil moved with it");
+        }
+        fresh[0]
+    };
+
+    // Duplicate, of the row.
+    app.refresh_profiles();
+    let key = app.curve_ui.profiles.key_of(original.upper).expect("its row");
+    app.select_block(outputs::BlockRef::Profile(key));
+    app.run_command("duplicate");
+    let second = live(&mut app, "a duplicate", &[first]);
+
+    // Copy and paste, of a body built on it.
+    let slab = app.node_named("slab").expect("the extrude");
+    app.select_body(Some(slab));
+    app.run_command("copy");
+    app.run_command("paste");
+    let third = live(&mut app, "a paste", &[first, second]);
+    assert_eq!(points(&app, original.upper), original_points, "the original is where it was");
+
+    // An extension: the document as a definition, inserted into another.
+    let definition = crate::extensions::definition::Definition::of(app.doc.clone()).expect("a document of one part");
+    let Some(mut host) = headless_app() else { return };
+    frame(&mut host, Vec::new());
+    host.run_command("airfoil naca=0012 chord=50 'mine'");
+    let (mine, _) = the_airfoil(&host);
+    let mut prepared = crate::extensions::insert::prepare(&host.doc, host.active_part, &definition).expect("the insert is worked out");
+    prepared.write_geometry(&mut host.doc);
+    let commands = std::mem::take(&mut prepared.commands);
+    host.stack.execute(&mut host.doc, Box::new(Batch::new("extension.insert", commands))).expect("the insert runs");
+    host.after_document_change();
+    assert_eq!(host.doc.airfoils.len(), 4, "the three of the file and the host's own");
+    for id in [first, second, third] {
+        assert!(!host.doc.airfoils.contains_key(&id), "an inserted airfoil has an id of its own");
+    }
+    let inserted: Vec<AirfoilId> = host.doc.airfoils.keys().copied().filter(|id| *id != mine).collect();
+    for id in &inserted {
+        let copy = host.doc.airfoils[id].clone();
+        assert!(copy.stands_in(&host.doc) && copy.broken.is_none(), "it stands on curves of the host");
+        assert!(copy.curves().iter().all(|curve| !app.doc.curves.contains_key(curve)), "under ids the file does not have");
+    }
+    // Still live: one of them answers to its numbers.
+    let label = host.airfoil_label(inserted[0]);
+    let was = points(&host, host.doc.airfoils[&inserted[0]].upper);
+    host.run_command(&format!("airfoil block={} pitch=10", quoted(&label)));
+    assert_ne!(points(&host, host.doc.airfoils[&inserted[0]].upper), was, "{}", said(&host));
+    // And one undo takes the whole insert back, the pitch first.
+    host.run_command("undo");
+    host.run_command("undo");
+    assert_eq!(host.doc.airfoils.keys().copied().collect::<Vec<_>>(), vec![mine], "{}", said(&host));
+}
+
+/// **A curve edited where the record is not read comes back marked broken and is not moved**
+/// (§6, test 12). A build that does not know the record lets a point of the curve be dragged like
+/// any other's; on open the curves are checked against the numbers and not rewritten, so the edit
+/// is still there, the row says so, and *Rebuild* is what draws the section again.
+#[test]
+fn a_curve_edited_where_the_record_is_not_read_comes_back_broken_and_is_not_moved() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    let home = Folder::new("broken");
+    app.run_command("airfoil naca=2412 chord=100 'root'");
+    let (id, airfoil) = the_airfoil(&app);
+    let drawn = points(&app, airfoil.upper);
+    // What such a build does: moves a point, and saves.
+    let moved = drawn[3] + Vector3::new(0.0, 4.0, 0.0);
+    app.doc.curves.get_mut(&airfoil.upper).expect("the upper curve").set_control_point(3, moved);
+    let file = home.0.join("edited.fform");
+    let archive = fieldform_io::to_archive(&app.doc).expect("the document writes");
+    archive.write(&file).expect("the file writes");
+
+    let Some(mut later) = headless_app() else { return };
+    later.run_command(&format!("open file={}", path_word(&file)));
+    let (opened, record) = the_airfoil(&later);
+    assert_eq!(opened, id);
+    assert!(record.broken.is_some(), "marked: {}", said(&later));
+    assert!(was_said(&later, "no longer matches its curves"), "{}", said(&later));
+    let found = points(&later, record.upper);
+    assert!((found[3] - moved).norm() < 1e-9, "the edit is as it was found");
+    // Nothing moves it: a settle, and a number typed, which is refused while it is broken.
+    later.after_document_change();
+    later.run_command("airfoil block=root chord=150");
+    assert!(said(&later).contains("-rebuild"), "{}", said(&later));
+    assert_eq!(points(&later, record.upper), found, "left as found");
+    // Rebuild draws it from its numbers again, as one step that undo takes back.
+    later.run_command("airfoil block=root -rebuild");
+    let (_, mended) = the_airfoil(&later);
+    assert!(mended.broken.is_none(), "{}", said(&later));
+    let again = points(&later, mended.upper);
+    assert!(again.iter().zip(&drawn).all(|(a, b)| (a - b).norm() < 1e-9), "the section its numbers draw");
+    later.run_command("undo");
+    assert_eq!(points(&later, record.upper), found, "undo brings the edited curve back");
+    assert!(the_airfoil(&later).1.broken.is_some());
+}
+
+/// **The block is one row of the notebook and one node of the graph** (§7, test 17), called by
+/// its shape or its name in both, with the extrude that reads it wired to that node and none of
+/// its three curves a row or a node of its own.
+#[test]
+fn an_airfoil_is_one_row_of_the_notebook_and_one_node_of_the_graph() {
+    use crate::graph_view::{model::Kind, CurveRow};
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("airfoil naca=2412 chord=100");
+    app.run_command("extrude profile='NACA 2412' height=10 'slab'");
+    frame(&mut app, Vec::new());
+    app.refresh_profiles();
+    let (id, airfoil) = the_airfoil(&app);
+    // The notebook: one row for the loop, which is the airfoil's, called what the airfoil is.
+    let key = app.curve_ui.profiles.key_of(airfoil.upper).expect("its loop is a row");
+    assert_eq!(app.curve_ui.profiles.members(key).map(<[_]>::len), Some(3), "upper, lower and tail");
+    assert_eq!(app.profile_label(key), "NACA 2412");
+    assert_eq!(app.airfoil_of(key), Some(id), "and the row leads to the airfoil's inputs");
+    // The graph: one node for it, and the extrude fed by that node.
+    let list = app.list_readings();
+    let nesting = &list.nesting;
+    let curve_row = |c| match app.folded_curve_row(c, nesting) {
+        Some(crate::blocks::list::Block::Profile(key)) => CurveRow::Profile(app.curve_ui.profiles.members(key).map_or(0, <[_]>::len)),
+        None => app.curve_ui.profiles.key_of(c).map_or(CurveRow::Own, CurveRow::Inside),
+        Some(_) => CurveRow::Own,
+    };
+    let sources = crate::graph_view::sources(
+        &app.doc,
+        app.part_graph(),
+        &list.nesting,
+        &list.listed,
+        &|id| app.body_name(id).unwrap_or("?").to_string(),
+        &|_| None,
+        &curve_row,
+    );
+    let model = crate::graph_view::model::build(&sources);
+    let loops: Vec<_> = model.nodes.iter().filter(|n| matches!(n.kind, Kind::Profile(_))).collect();
+    assert_eq!(loops.len(), 1, "three curves, one airfoil, one node");
+    assert_eq!(loops[0].label, "NACA 2412 \u{b7} airfoil");
+    assert!(!model.nodes.iter().any(|n| matches!(n.kind, Kind::Curve(_))), "no curve of it has a node of its own");
+    let slab = model.nodes.iter().find(|n| n.label == "slab").expect("the extrude");
+    assert!(slab.rows.iter().any(|r| r.from == loops[0].id), "the extrude's row is fed by the airfoil");
+    // Named, it is called by its name in both.
+    app.rename_profile(key, "root");
+    app.refresh_profiles();
+    assert_eq!(app.profile_label(key), "root");
+    assert_eq!(app.airfoil_label(id), "root");
+}
+
+/// **A loft of a sharp tail and an open one says so** (§7): the panel's note, which is a reading
+/// and never a refusal, and is silent when the tails are alike.
+#[test]
+fn a_loft_of_a_sharp_tail_and_an_open_one_says_so() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("airfoil naca=2412 chord=180 'root'");
+    app.run_command("airfoil naca=0010 chord=90 at=0,0,300 'tip'");
+    app.run_command("loft sections=root,tip 'wing'");
+    frame(&mut app, Vec::new());
+    let sections = |app: &App| -> Vec<fieldform_scene::Outline> {
+        let wing = app.node_named("wing").expect("the loft");
+        match app.part_graph().node(wing) {
+            Some(Node::Loft { sections, .. }) => sections.to_vec(),
+            other => panic!("a loft: {other:?}"),
+        }
+    };
+    assert_eq!(app.mixed_tails(&sections(&app)), None, "two open tails line up: {}", said(&app));
+    app.run_command("airfoil block=tip trailing=0");
+    assert_eq!(app.mixed_tails(&sections(&app)), Some("One tail is sharp and one is open, so their edges will not line up."));
+    app.run_command("airfoil block=root trailing=0");
+    assert_eq!(app.mixed_tails(&sections(&app)), None, "two sharp tails line up");
+}
+
+/// **The row's inputs draw, for both kinds of shape, and the Shape list is searched and typed
+/// into** (§7): what is typed narrows the list by name; one to four digits offer the section they
+/// stand for, and Enter takes the first line shown, so `4415` and Enter is the whole of choosing
+/// one. One of the person's own is taken by its file, and the import button is at the foot.
+#[test]
+fn the_shape_list_is_searched_and_takes_four_digits() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    let home = Folder::new("list");
+    app.curve_ui.airfoil_folder = Some(home.0.clone());
+    let wing = home.file("wing.dat", &crate::airfoil_library::test_section_file("My wing", 0.06));
+    app.run_command("airfoil naca=2412 chord=100 'root'");
+    app.run_command(&format!("airfoil file={} at=0,60,0 'fitted'", path_word(&wing)));
+    let ids: Vec<AirfoilId> = app.doc.airfoils.keys().copied().collect();
+    let ctx = app.egui_ctx.clone();
+    let screen = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 900.0))),
+        ..Default::default()
+    };
+
+    // The inputs of each, as the notebook draws them at the head of its row: nothing changes for
+    // being drawn.
+    let before = app.doc.airfoils.clone();
+    for _ in 0..2 {
+        let _ = ctx.run_ui(screen(), |ui| {
+            for id in &ids {
+                app.airfoil_controls(ui, *id);
+            }
+        });
+    }
+    assert_eq!(app.doc.airfoils, before, "drawing the rows changed nothing: {}", said(&app));
+
+    // The list, drawn as its menu draws it, with these events in a frame's input.
+    let library = app.airfoil_sections().clone();
+    let shape = app.doc.airfoils[&app.airfoil_named("root").unwrap()].shape.clone();
+    let key = egui::Id::new("the list under test");
+    let list = |events: Vec<egui::Event>| -> Option<ShapeChoice> {
+        let mut choice = None;
+        let _ = ctx.run_ui(egui::RawInput { events, ..screen() }, |ui| choice = shape_list(ui, &library, &shape, key));
+        choice
+    };
+    assert_eq!(list(Vec::new()), None, "shown, and nothing chosen");
+    // Typed digits are the section they stand for, and Enter takes it.
+    assert_eq!(list(vec![egui::Event::Text("4415".to_string())]), None);
+    assert_eq!(list(vec![crate::app_tests::key(egui::Key::Enter)]), Some(ShapeChoice::Shape(AirfoilShape::naca4(4.0, 40.0, 15.0))));
+    // A name narrows it to the person's own file, which is taken by where it is.
+    assert_eq!(list(vec![egui::Event::Text("my w".to_string())]), None, "the field is clear after a choice");
+    assert_eq!(list(vec![crate::app_tests::key(egui::Key::Enter)]), Some(ShapeChoice::File(home.0.join("wing.dat"))));
+    // Nothing matches: Enter chooses nothing.
+    assert_eq!(list(vec![egui::Event::Text("zzzz".to_string())]), None);
+    assert_eq!(list(vec![crate::app_tests::key(egui::Key::Enter)]), None);
+}
+
+/// **Adding one selects it, so Extrude is the next key** (§7): the new airfoil's row is the
+/// block in hand, and the extrude made straight after reads its loop with nothing picked.
+#[test]
+fn a_new_airfoil_is_in_hand_so_extrude_takes_it() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("airfoil naca=4412 chord=80");
+    let (id, airfoil) = the_airfoil(&app);
+    assert_eq!(app.airfoil_in_hand(), Some(id), "the new airfoil is the block in hand");
+    // The key itself, as the window reports it.
+    frame(&mut app, vec![crate::app_tests::key(egui::Key::E)]);
+    frame(&mut app, Vec::new());
+    app.commit_session();
+    let reads_it = app.part_graph().nodes().any(|(_, node)| match node {
+        Node::Extrude { outline, .. } => outline.curve().is_some_and(|curve| airfoil.owns(curve)),
+        _ => false,
+    });
+    assert!(reads_it, "E made an extrude of the airfoil's loop: {}", said(&app));
 }

@@ -21,6 +21,12 @@ Third-party material that is incorporated or closely followed:
   follows G. M. Machado, M. M. Oliveira and L. A. F. Fernandes, "A Physiologically-based Model for
   Simulation of Color Vision Deficiency", IEEE Transactions on Visualization and Computer Graphics
   15(6), 2009 (its severity-1.0 matrices); the colour difference is CIEDE2000 (CIE 142-2001).
+* Airfoil sections (fieldform-scene/src/airfoil/naca.rs): the NACA four-digit section is worked out
+  from its formula as given in C. L. Ladson, C. W. Brooks, A. S. Hill and D. W. Sproles, "Computer
+  Program To Obtain Ordinates for NACA Airfoils", NASA TM-4741, 1996; no code is carried over.
+* Fitting a section to printed coordinates (fieldform-scene/src/airfoil/points.rs): the smoothing
+  spline follows C. H. Reinsch, "Smoothing by Spline Functions", Numerische Mathematik 10, 1967, as
+  published; no code is carried over.
 * Vendored sources, each under its own licence and kept unmodified: Fidget (vendor/fidget, MPL-2.0)
   and the OpenCASCADE bindings (vendor/opencascade-rs, LGPL-2.1). The STEP importer links
   OpenCASCADE Technology (LGPL-2.1 with the OCCT exception) and runs as its own process.

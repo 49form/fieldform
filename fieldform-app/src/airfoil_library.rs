@@ -40,7 +40,7 @@ const OUTLINE_A_SIDE: usize = 20;
 ///
 /// **One `.dat` a section, in `fieldform-app/airfoils/<group>/`**, each opening with `#` lines
 /// that give the report it was transcribed from, the table in that report, and the terms the
-/// report is published on (§5.3). `every_bundled_section_reads_and_is_as_thick_as_its_name`
+/// report is published on (§5.3). `every_library_section_reads_and_is_as_thick_as_its_name`
 /// holds each of them to that, to its own name's thickness, and to an outline that does not
 /// cross itself. `NOTICE` lists the reports.
 pub(crate) const BUNDLED: &[(&str, &str, &str)] = &[];
@@ -436,6 +436,75 @@ pub(crate) fn test_section_file(title: &str, lift: f64) -> String {
     text
 }
 
+/// The points of a section that stand off their neighbours by more than its rounding allows:
+/// each one's place in the loop, how far off it is, and how far it may be. What finds a digit
+/// read wrongly from a scanned table (the airfoil block spec §5.3, *Getting the digits right*).
+/// The points are on a chord of one, as a report prints them.
+///
+/// **Each point is held against the cubic through its four nearest neighbours on its own
+/// side**, with the heights taken against the square root of the distance from the nose: a
+/// section's height is smooth in that, where against the distance itself it is not at the nose.
+/// It does not matter then how unevenly a table's stations are spaced, which it does where the
+/// outline is measured from point to point.
+///
+/// **What it may be off by is worked out from the neighbours alone, so a wrong height cannot
+/// excuse itself.** A height printed to a digit is within half of it of the truth, and the cubic
+/// adds its four neighbours' errors by its weights. To that is added what a cubic misses of the
+/// curve itself, taken as the difference between two cubics through different neighbours,
+/// neither of which reads the point in question.
+///
+/// **The two stations beside the nose are allowed [`BESIDE_THE_NOSE`] more.** A cambered
+/// section's foremost point is not quite where its table has zero, so there a side's height is
+/// not the smooth thing the cubic takes it for, and the two cubics differ by more at the station
+/// after those as well. A wrong digit in the third place is found everywhere else; at the three
+/// stations nearest the nose, and for one unit in the last place anywhere, it is the second
+/// reading of the page that finds it.
+#[cfg(test)]
+pub(crate) fn stand_offs(points: &[[f64; 2]], half_digit: f64) -> Vec<(usize, f64, f64)> {
+    let nose = (0..points.len()).min_by(|a, b| points[*a][0].total_cmp(&points[*b][0])).unwrap_or(0);
+    let mut found = Vec::new();
+    // Each side as places in the loop, from the nose to the tail.
+    let sides: [Vec<usize>; 2] = [(0..=nose).rev().collect(), (nose..points.len()).collect()];
+    for side in sides {
+        if side.len() < 6 {
+            continue;
+        }
+        let along = |i: usize| (points[side[i]][0] - points[nose][0]).max(0.0).sqrt();
+        // The cubic through four places of the side, read at place `i`, and the sum of its
+        // weights' sizes: how much of its neighbours' rounding it can add up.
+        let cubic = |i: usize, through: [usize; 4]| -> (f64, f64) {
+            through.iter().fold((0.0, 0.0), |(height, weights), j| {
+                let weight: f64 =
+                    through.iter().filter(|k| *k != j).map(|k| (along(i) - along(*k)) / (along(*j) - along(*k))).product();
+                (height + weight * points[side[*j]][1], weights + weight.abs())
+            })
+        };
+        // The nose itself is where the distances are measured from, so it is not asked about.
+        for i in 1..side.len() {
+            let mut nearest: Vec<usize> = (0..side.len()).filter(|j| *j != i).collect();
+            nearest.sort_by_key(|j| (j.abs_diff(i), *j));
+            let (first, weights) = cubic(i, [nearest[0], nearest[1], nearest[2], nearest[3]]);
+            let (second, _) = cubic(i, [nearest[0], nearest[1], nearest[2], nearest[4]]);
+            // Two points of a side at one station, which no cubic passes through.
+            if !(first.is_finite() && second.is_finite()) {
+                continue;
+            }
+            let miss = (points[side[i]][1] - first).abs();
+            let beside_the_nose = if i <= 2 { BESIDE_THE_NOSE } else { 0.0 };
+            let may = (1.0 + weights) * half_digit + (first - second).abs() + beside_the_nose;
+            if miss > may {
+                found.push((side[i], miss, may));
+            }
+        }
+    }
+    found
+}
+
+/// What the two stations beside a section's nose may stand off by besides their rounding, in
+/// chords ([`stand_offs`]).
+#[cfg(test)]
+const BESIDE_THE_NOSE: f64 = 1.0e-3;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,7 +554,7 @@ mod tests {
     /// crosses itself, and `bundled_entry` one with no report, table or terms; the thickness is
     /// held here, to the two digits a section's name ends in.
     #[test]
-    fn every_bundled_section_reads_and_is_as_thick_as_its_name() {
+    fn every_library_section_reads_and_is_as_thick_as_its_name() {
         let mut names = std::collections::HashSet::new();
         for (group, file, text) in BUNDLED {
             assert!(GROUPS.contains(group) && *group != YOURS && *group != NACA, "{file}: {group} is not a group of the library");
@@ -499,8 +568,48 @@ mod tests {
             let fitted = fieldform_scene::airfoil::Fitted::of(points, *half_digit).unwrap_or_else(|why| panic!("{file}: {why}"));
             let thick = fitted.thickest() * 100.0;
             assert!((thick - named).abs() < 0.15, "{file}: {} is {thick:.3} % thick", entry.name);
+            let off = stand_offs(points, *half_digit);
+            assert!(off.is_empty(), "{file}: points that stand off their neighbours, as (place, by, may): {off:?}");
             assert!(!entry.outline.is_empty(), "{file}: it draws");
         }
+    }
+
+    /// **A digit read wrongly stands off its neighbours, and a table read rightly does not**: the
+    /// check a transcription is held to. A 2412 at a hundred and three stations and four places,
+    /// as a report prints one, has no point further off than its rounding; with one height's
+    /// third place changed, that point and no other is found, on either side and at any place
+    /// along it.
+    #[test]
+    fn a_wrong_digit_stands_off_its_neighbours() {
+        use fieldform_scene::airfoil::Naca4;
+        let section = Naca4 { m: 0.02, p: 0.4, t: 0.12, gap: None };
+        let stations = 51;
+        let round = |v: f64| (v * 1e4).round() / 1e4;
+        // The stations a report's table has: close together at the nose, then every 2 %.
+        let x = |i: usize| if i < 10 { [0.0, 0.002, 0.005, 0.0125, 0.025, 0.0375, 0.05, 0.075, 0.1, 0.125][i] } else { 0.15 + (i - 10) as f64 * 0.85 / 41.0 };
+        let table = || -> Vec<[f64; 2]> {
+            let mut points: Vec<[f64; 2]> = (0..=stations).rev().map(|i| section.point(x(i), true)).collect();
+            points.extend((1..=stations).map(|i| section.point(x(i), false)));
+            points.into_iter().map(|[x, y]| [round(x), round(y)]).collect()
+        };
+        let right = table();
+        assert_eq!(right.len(), 2 * stations + 1);
+        assert_eq!(stand_offs(&right, 0.5e-4), Vec::new(), "a table read rightly");
+        // One digit of the third place, 0.0523 read as 0.0533, anywhere but beside the nose; and
+        // there, at the three stations each side of it (48 to 50 and 52 to 54), three of them.
+        let cases = [4, 17, 30, 44, 47, 55, 56, 58, 70, 88, 99].map(|at| (at, 0.001)).into_iter().chain([48, 49, 50, 52, 53, 54].map(|at| (at, 0.003)));
+        for (at, by) in cases {
+            let mut wrong = table();
+            wrong[at][1] += by;
+            let found: Vec<usize> = stand_offs(&wrong, 0.5e-4).into_iter().map(|(at, _, _)| at).collect();
+            assert!(found.contains(&at), "the wrong height at {at} is found: {found:?}");
+            // Its neighbours' cubics read it, the tail's own from four stations away.
+            assert!(found.iter().all(|f| f.abs_diff(at) <= 4), "and nothing far from {at} is blamed: {found:?}");
+        }
+        // Half of that is found as well where the stations are even.
+        let mut slipped = table();
+        slipped[30][1] += 0.0005;
+        assert!(stand_offs(&slipped, 0.5e-4).iter().any(|(at, _, _)| *at == 30));
     }
 
     /// **A person's folder is listed under Yours**, by title or by file name, files that are no

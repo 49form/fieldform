@@ -127,7 +127,8 @@ pub(crate) fn airfoil_with_keys(
 }
 
 /// What a hand on the Shape field asked for.
-enum ShapeChoice {
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ShapeChoice {
     /// A shape to take as it is: a four-digit section, or one the application carries.
     Shape(AirfoilShape),
     /// One of the person's own files, by where it is.
@@ -144,6 +145,95 @@ const SHAPE_LIST_HEIGHT: f32 = 320.0;
 
 /// How wide the small drawing of a section is: its chord.
 const SECTION_DRAWING_WIDTH: f32 = 64.0;
+
+/// What the Shape field opens: a field to search or type digits in, the sections in their
+/// groups, and *Import airfoil...* at the foot. Answers what was chosen, if anything was.
+///
+/// Free of the `App` and of the menu it is shown in, so a test draws it and types into it.
+pub(crate) fn shape_list(
+    ui: &mut egui::Ui,
+    library: &crate::airfoil_library::AirfoilLibrary,
+    shape: &AirfoilShape,
+    filter_key: egui::Id,
+) -> Option<ShapeChoice> {
+    use crate::airfoil_library::{GROUPS, YOURS};
+    let mut choice: Option<ShapeChoice> = None;
+    ui.set_min_width(SHAPE_LIST_WIDTH);
+    let mut filter = ui.data(|d| d.get_temp::<String>(filter_key)).unwrap_or_default();
+    let field =
+        ui.add(egui::TextEdit::singleline(&mut filter).hint_text("Search, or four digits").desired_width(f32::INFINITY));
+    // Asked before the field is given the keys back, which would make it a field that never
+    // lost them.
+    let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    // The list is opened to be typed in, so the field has the keys unless something else in
+    // the list was given them.
+    if !field.has_focus() && ui.memory(|m| m.focused().is_none()) {
+        field.request_focus();
+    }
+    let mut first: Option<ShapeChoice> = None;
+    let mut take = |ui: &mut egui::Ui, picked: bool, this: ShapeChoice| {
+        if picked {
+            choice = Some(this);
+            ui.close();
+        } else if first.is_none() {
+            first = Some(this);
+        }
+    };
+    egui::ScrollArea::vertical().max_height(SHAPE_LIST_HEIGHT).show(ui, |ui| {
+        let typed = filter.trim();
+        // Digits are the section they stand for, whether or not the list has it.
+        if let Some(from_digits) = AirfoilShape::from_digits(typed) {
+            let name = from_digits.name(&crate::airfoil_library::literal);
+            let outline = crate::airfoil_library::outline_of(&from_digits);
+            let picked = section_line(ui, &name, &outline, false).on_hover_text("Worked out from its formula").clicked();
+            take(ui, picked, ShapeChoice::Shape(from_digits));
+        }
+        let mut any = false;
+        for group in GROUPS {
+            let mut offered = library.offered(group, &filter).peekable();
+            if offered.peek().is_none() {
+                continue;
+            }
+            any = true;
+            ui.label(egui::RichText::new(*group).weak().small());
+            for entry in offered {
+                let picked = section_line(ui, &entry.name, &entry.outline, entry.shape.same_section(shape)).on_hover_text(&entry.from).clicked();
+                // One of the person's own is taken by its file, which is what a line can say;
+                // one the application carries is taken as it is.
+                let this = if entry.group == YOURS {
+                    ShapeChoice::File(std::path::PathBuf::from(&entry.from))
+                } else {
+                    ShapeChoice::Shape(entry.shape.clone())
+                };
+                take(ui, picked, this);
+            }
+        }
+        if !any && typed.is_empty() {
+            ui.label(egui::RichText::new("No sections").weak());
+        }
+        for (file, why) in &library.unread {
+            ui.label(egui::RichText::new(format!("{file} is not a section: {why}")).weak().small());
+        }
+    });
+    if entered && let Some(first) = first.take() {
+        choice = Some(first);
+        ui.close();
+    }
+    ui.separator();
+    if ui
+        .button("Import airfoil\u{2026}")
+        .on_hover_text("Reads coordinate files and lists them under Yours; the first becomes this airfoil's shape")
+        .clicked()
+    {
+        choice = Some(ShapeChoice::Import);
+        ui.close();
+    }
+    if choice.is_some() {
+        filter.clear();
+    }
+    ui.data_mut(|d| d.insert_temp(filter_key, filter));
+    choice
+}
 
 /// One line of the Shape list: a small drawing of the section, and its name. `outline` is in
 /// fractions of the chord, drawn at one scale both ways so a thick section looks thick.
@@ -1061,7 +1151,6 @@ impl App {
         shape: &AirfoilShape,
         shape_name: &str,
     ) -> Option<ShapeChoice> {
-        use crate::airfoil_library::{GROUPS, YOURS};
         use egui::containers::menu::{MenuButton, MenuConfig};
         let mut choice: Option<ShapeChoice> = None;
         let filter_key = egui::Id::new(("airfoil_shape_filter", id.raw()));
@@ -1069,80 +1158,7 @@ impl App {
         // Stays open while it is typed in and scrolled: a choice closes it.
         let config = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         let (button, _) = MenuButton::new(format!("{shape_name}  \u{23f7}")).config(config).ui(ui, |ui| {
-            ui.set_min_width(SHAPE_LIST_WIDTH);
-            let mut filter = ui.data(|d| d.get_temp::<String>(filter_key)).unwrap_or_default();
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut filter).hint_text("Search, or four digits").desired_width(f32::INFINITY),
-            );
-            // The list is opened to be typed in, so the field has the keys unless something
-            // else in the list was given them.
-            if !field.has_focus() && ui.memory(|m| m.focused().is_none()) {
-                field.request_focus();
-            }
-            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let mut first: Option<ShapeChoice> = None;
-            let mut take = |ui: &mut egui::Ui, picked: bool, this: ShapeChoice| {
-                if picked {
-                    choice = Some(this);
-                    ui.close();
-                } else if first.is_none() {
-                    first = Some(this);
-                }
-            };
-            egui::ScrollArea::vertical().max_height(SHAPE_LIST_HEIGHT).show(ui, |ui| {
-                let typed = filter.trim();
-                // Digits are the section they stand for, whether or not the list has it.
-                if let Some(from_digits) = AirfoilShape::from_digits(typed) {
-                    let name = from_digits.name(&crate::airfoil_library::literal);
-                    let outline = crate::airfoil_library::outline_of(&from_digits);
-                    let picked = section_line(ui, &name, &outline, false).on_hover_text("Worked out from its formula").clicked();
-                    take(ui, picked, ShapeChoice::Shape(from_digits));
-                }
-                let mut any = false;
-                for group in GROUPS {
-                    let mut offered = library.offered(group, &filter).peekable();
-                    if offered.peek().is_none() {
-                        continue;
-                    }
-                    any = true;
-                    ui.label(egui::RichText::new(*group).weak().small());
-                    for entry in offered {
-                        let picked =
-                            section_line(ui, &entry.name, &entry.outline, entry.shape.same_section(shape)).on_hover_text(&entry.from).clicked();
-                        // One of the person's own is taken by its file, which is what a line can
-                        // say; one the application carries is taken as it is.
-                        let this = if entry.group == YOURS {
-                            ShapeChoice::File(std::path::PathBuf::from(&entry.from))
-                        } else {
-                            ShapeChoice::Shape(entry.shape.clone())
-                        };
-                        take(ui, picked, this);
-                    }
-                }
-                if !any && typed.is_empty() {
-                    ui.label(egui::RichText::new("No sections").weak());
-                }
-                for (file, why) in &library.unread {
-                    ui.label(egui::RichText::new(format!("{file} is not a section: {why}")).weak().small());
-                }
-            });
-            if entered && let Some(first) = first.take() {
-                choice = Some(first);
-                ui.close();
-            }
-            ui.separator();
-            if ui
-                .button("Import airfoil\u{2026}")
-                .on_hover_text("Reads coordinate files and lists them under Yours; the first becomes this airfoil's shape")
-                .clicked()
-            {
-                choice = Some(ShapeChoice::Import);
-                ui.close();
-            }
-            if choice.is_some() {
-                filter.clear();
-            }
-            ui.data_mut(|d| d.insert_temp(filter_key, filter));
+            choice = shape_list(ui, library, shape, filter_key);
         });
         let source = match shape {
             AirfoilShape::Points { source: Some(source), .. } => format!("{source}. "),
