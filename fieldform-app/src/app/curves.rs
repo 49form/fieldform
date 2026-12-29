@@ -196,8 +196,15 @@ impl App {
 
     /// What a profile row is called: the name given to it, or "Profile N" by its place in
     /// the list -- "Open profile N" for an open one, counted on its own.
+    ///
+    /// **An airfoil's row is called by its shape**, `NACA 2412`, until it is given a name: the
+    /// row is its loop's, and what drew the loop is the better word for it than its place in the
+    /// list.
     pub(crate) fn profile_label(&self, key: CurveId) -> String {
         self.doc.profile_names.get(&key).cloned().unwrap_or_else(|| {
+            if let Some(airfoil) = self.airfoil_of(key) {
+                return self.airfoil_label(airfoil);
+            }
             let kind = if self.curve_ui.profiles.is_open(key) { "Open profile" } else { "Profile" };
             format!("{kind} {}", self.curve_ui.profiles.number(key).unwrap_or(0))
         })
@@ -1354,6 +1361,12 @@ impl App {
     pub(crate) fn delete_profile(&mut self, key: CurveId) {
         self.refresh_profiles();
         let Some(members) = self.curve_ui.profiles.members(key).map(|m| m.to_vec()) else { return };
+        // An airfoil's row goes with its record, and is never separated into loose curves: the
+        // row is where its numbers are (`airfoil_block`).
+        if let Some(airfoil) = self.airfoil_of(key) {
+            self.delete_airfoil(airfoil);
+            return;
+        }
         let label = self.profile_label(key);
         let mut users: Vec<String> = self
             .part_graph()
@@ -1422,13 +1435,17 @@ impl App {
         // body sitting on that point lands. The rule itself is the free function, so a test
         // can run it on a document without a window.
         let settled = settle_curves_on_points(&mut self.doc, self.active_part);
+        // **The airfoils between the two** (the airfoil block spec §6): after ends are placed on
+        // their points, since an airfoil may lie on a plane a point moves, and before the
+        // relations, since a relation may follow an airfoil's curve.
+        let drawn = self.refresh_airfoils();
         // **And the relations, after the places.** The re-derivation is the second half of the
         // single derivation: an end that followed its point may be a master, and what follows
         // it follows now. Run here rather than folded into each command, because this is what
         // runs after *every* change -- an edit, an undo, a redo, an open -- so a slave is
         // always where its master puts it, whichever path moved the master.
         let followed = !fieldform_scene::relation::rederive(&mut self.doc).is_empty();
-        settled || followed
+        settled || drawn || followed
     }
 
     /// Whether moving `curve` changes a field: a block reads it, or a block reads a point one
@@ -1444,6 +1461,12 @@ impl App {
         // An axis on a surface is derived from its body, so a hand on its points would be
         // overruled by the next derivation. Refused here, once, for every path that gets this far.
         if let Some(why) = self.surface_axis_refusal(curve) {
+            self.warn(why);
+            return None;
+        }
+        // And an airfoil's points are its block's, for the same reason: written from its numbers
+        // in every settle (the airfoil block spec §6).
+        if let Some(why) = self.airfoil_refusal(curve) {
             self.warn(why);
             return None;
         }
@@ -1617,6 +1640,10 @@ impl App {
     pub(crate) fn change_curve_degree(&mut self, id: CurveId, chosen: usize) {
         let Some(before) = self.doc.curve(id).cloned() else { return };
         if before.degree() == chosen {
+            return;
+        }
+        if let Some(why) = self.airfoil_refusal(id) {
+            self.warn(why);
             return;
         }
         match before.with_degree(chosen) {

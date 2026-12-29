@@ -283,6 +283,16 @@ pub(crate) struct CurveState {
     /// An axis's record as it was when a drag of its U, V or length began, so that the drag lands on
     /// the history as one entry when it ends.
     pub(crate) surface_axis_edit_before: Option<(CurveId, fieldform_scene::SurfaceAxis)>,
+    /// Why an airfoil's curves could not be worked out, by airfoil: a section that folds, a number
+    /// with no value, a frame that is gone. Shown on its row while its last good curves stay.
+    /// Derived in every settle, never saved (`airfoil_block`).
+    pub(crate) airfoil_notes: std::collections::HashMap<fieldform_scene::AirfoilId, String>,
+    /// Each airfoil's greatest thickness and the gap at its tail, in millimetres, as last drawn:
+    /// what its row reads out.
+    pub(crate) airfoil_readouts: std::collections::HashMap<fieldform_scene::AirfoilId, [f64; 2]>,
+    /// An airfoil's record as it was when a drag of one of its numbers began, so that the drag
+    /// lands on the history as one entry when it ends.
+    pub(crate) airfoil_edit_before: Option<(fieldform_scene::AirfoilId, fieldform_scene::Airfoil)>,
     /// Control points picked on curves other than `selected_curve`, so one selection spans
     /// curves: Shift+click adds across them, Ctrl+drag boxes them, and a drag from any picked
     /// point moves the lot as one entry. `selected_points` stays the selected curve's own,

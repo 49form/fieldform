@@ -314,6 +314,23 @@ pub(crate) fn prepare(host: &Document, part: PartId, def: &Definition) -> Result
         sketch.plane = maps.node(sketch.plane)?;
         commands.push(Box::new(SetSketch::insert(curve_map[curve], sketch)));
     }
+    // **An airfoil goes across with its curves and stays one** (the airfoil block spec §6):
+    // without its record an extension holding an airfoil would insert dead curves. Everything it
+    // names is in the file, so everything is redirected; the line across a closed tail is not in
+    // the file, and its id is drawn fresh.
+    let mut airfoils: Vec<&fieldform_scene::Airfoil> = file.airfoils.values().filter(|a| a.stands_in(file)).collect();
+    airfoils.sort_by_key(|a| (file.curves_created.get(&a.upper).copied().unwrap_or(0), a.upper.raw()));
+    for airfoil in airfoils {
+        let fresh_tail = CurveId::new();
+        let copy = airfoil
+            .redirected(
+                &|curve| curve_map.get(&curve).copied().or_else(|| (curve == airfoil.tail).then_some(fresh_tail)),
+                &|node| maps.nodes.get(&node).copied(),
+                &|param| maps.params.get(&param).copied(),
+            )
+            .ok_or("an airfoil names something the file does not hold")?;
+        commands.push(Box::new(fieldform_ops::SetAirfoil::insert(fieldform_scene::AirfoilId::new(), copy)));
+    }
     for (curve, axis) in &file.surface_axes {
         let mut axis = *axis;
         axis.body = maps.node(axis.body)?;

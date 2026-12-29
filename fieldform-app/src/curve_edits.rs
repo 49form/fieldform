@@ -249,6 +249,13 @@ pub(crate) fn join_loop_commands(
             loose.push(what);
             continue;
         }
+        // **And an airfoil's ends are its block's** (the airfoil block spec §6): written from its
+        // numbers in every settle, so a point block that claimed one would be overruled. Its loop
+        // needs no joints, since its ends are written from the same numbers; nothing is said, as
+        // nothing is loose.
+        if [a, b].into_iter().any(|(curve, _)| doc.airfoil_of(curve).is_some()) {
+            continue;
+        }
         let on_a = curves.get(&a.0).and_then(|c| c.placed_on(a.1));
         let on_b = curves.get(&b.0).and_then(|c| c.placed_on(b.1));
         let node = match (on_a, on_b) {
@@ -569,11 +576,27 @@ pub(crate) fn copied_body(doc: &Document, graph: &Graph, root: NodeId) -> Clipbo
             }
         }
     }
+    // **An airfoil is copied whole.** A block built on its loop reads all three curves already;
+    // one that reads a single side — a pipe along the upper curve — brings the others with it,
+    // since the copy is an airfoil too and draws all of them.
+    let airfoils: Vec<fieldform_scene::Airfoil> = doc
+        .airfoils
+        .values()
+        .filter(|a| a.stands_in(doc) && a.curves().iter().any(|c| read.contains(c)))
+        .cloned()
+        .collect();
+    for airfoil in &airfoils {
+        for id in airfoil.curves() {
+            if !read.contains(&id) {
+                read.push(id);
+            }
+        }
+    }
     let curves: Vec<(CurveId, fieldform_scene::Curve)> = read
         .into_iter()
         .filter_map(|c| doc.curve(c).map(|curve| (c, curve.clone())))
         .collect();
-    Clipboard::Body { nodes, root, cages, curves }
+    Clipboard::Body { nodes, root, cages, curves, airfoils }
 }
 
 /// Pastes a body [`copied_body`] put aside into `part`, as **one** entry on `stack`, and answers the
@@ -596,7 +619,9 @@ pub(crate) fn copied_body(doc: &Document, graph: &Graph, root: NodeId) -> Clipbo
 /// `fieldform-field`'s `profile.rs`), so the original stays on its own curves and the paste is
 /// built on its copies. A copy carries the curve and nothing keyed by its id: an axis stood on a
 /// surface pastes as a plain line where the axis was, and a loop whose row was dismissed pastes
-/// as one whose row is not, as a curve copied on its own always has.
+/// as one whose row is not, as a curve copied on its own always has. **An airfoil is the
+/// exception, and goes across with its curves** ([`airfoil_copies`]): a pasted airfoil is still
+/// one, drawing its copies from the same numbers.
 ///
 /// **A cage is still written straight into the document**, as adding a body writes one: there is
 /// no command that adds a cage, so an undo leaves the copy there with no block naming it. That gap
@@ -613,6 +638,7 @@ pub(crate) fn paste_body(
     root: NodeId,
     cages: &[(CageId, fieldform_cage::CageBody)],
     curves: &[(CurveId, fieldform_scene::Curve)],
+    airfoils: &[fieldform_scene::Airfoil],
 ) -> Result<NodeId, String> {
     let before = doc.parts.get(&part).ok_or("the part to paste into is gone")?.graph.clone();
     let mut commands: Vec<Box<dyn fieldform_ops::Command>> = Vec::new();
@@ -636,6 +662,15 @@ pub(crate) fn paste_body(
         node_map.insert(*old, id);
     }
     let pasted = *node_map.get(&root).ok_or("the copy has lost the block it was taken from")?;
+    // The airfoils among what was copied, each a record of its own drawing the copies. Asked of
+    // a document holding only those, so one that has since left the document it was copied from
+    // still pastes as an airfoil.
+    if !airfoils.is_empty() {
+        let mut copied = Document::new();
+        copied.curves = curves.iter().map(|(id, curve)| (*id, curve.clone())).collect();
+        copied.airfoils = airfoils.iter().map(|a| (fieldform_scene::AirfoilId::new(), a.clone())).collect();
+        commands.extend(airfoil_copies(&copied, &curve_map, &|node| node_map.get(&node).copied()));
+    }
     commands.push(Box::new(SetPartGraph::new(part, before, graph)));
     stack
         .execute(doc, Box::new(fieldform_ops::Batch::new("edit.paste", commands)))
@@ -942,6 +977,10 @@ pub(crate) fn hold_join_commands(
     let mut indexed = Vec::new();
     for end in ends {
         let index = end_index(doc, end).ok_or("a curve of the join is gone")?;
+        if doc.airfoil_of(end.curve).is_some() {
+            let name = doc.curve(end.curve).map(|c| c.name.clone()).unwrap_or_default();
+            return Err(format!("an airfoil draws {name}, so its end cannot be held on a point"));
+        }
         if let Some(record) = fieldform_scene::relation::owners_of(doc, end.curve, index, None)
             .first()
             .and_then(|owner| doc.relations.get(owner))
@@ -1335,7 +1374,40 @@ pub(crate) fn duplicate_profile_commands(
             )));
         }
     }
+    commands.extend(airfoil_copies(doc, &map, &|node| Some(node)));
     Ok((commands, copies))
+}
+
+/// The airfoils whose curves were copied, copied with them: each a record of its own that draws
+/// the copies, so a copy of an airfoil is an airfoil and not dead curves (the airfoil block spec
+/// §6). `curves` is the copy made of each curve and `node` of each block.
+///
+/// An airfoil goes across when both of its sides did. The line across its tail is redirected to
+/// its copy, or to an id of its own when the tail is closed and there was no line to copy. What
+/// its frame reads is redirected where it was copied and left as it is where it was not, so a copy
+/// made in the same document lies on the same plane as the original; its variables are shared, as
+/// a copied block's are.
+pub(crate) fn airfoil_copies(
+    doc: &Document,
+    curves: &std::collections::HashMap<CurveId, CurveId>,
+    node: &dyn Fn(NodeId) -> Option<NodeId>,
+) -> Vec<Box<dyn fieldform_ops::Command>> {
+    let mut made: Vec<Box<dyn fieldform_ops::Command>> = Vec::new();
+    for airfoil in doc.airfoils.values() {
+        if !airfoil.stands_in(doc) || !curves.contains_key(&airfoil.upper) || !curves.contains_key(&airfoil.lower) {
+            continue;
+        }
+        let fresh_tail = CurveId::new();
+        let copy = airfoil.redirected(
+            &|curve| Some(curves.get(&curve).copied().unwrap_or(if curve == airfoil.tail { fresh_tail } else { curve })),
+            &|read| node(read).or(Some(read)),
+            &|param| Some(param),
+        );
+        if let Some(copy) = copy {
+            made.push(Box::new(fieldform_ops::SetAirfoil::insert(fieldform_scene::AirfoilId::new(), copy)));
+        }
+    }
+    made
 }
 
 /// A relation moved onto the copies, or `None` when it names a curve the copy does not have.

@@ -313,6 +313,14 @@ impl App {
     /// nothing but its own curves; a point something else stands on is that thing's, and is left.
     pub(crate) fn lie_on_plane(&mut self, curve: CurveId, plane: NodeId) {
         let Some(named) = self.doc.curve(curve).map(|c| c.name.clone()) else { return };
+        // An airfoil lies where its own row says, and its curves are written from there.
+        if let Some(airfoil) = self.airfoil_of(curve) {
+            self.warn(format!(
+                "{named} is drawn by the airfoil {}: its row says which plane it lies on",
+                echo::quoted(&self.airfoil_label(airfoil))
+            ));
+            return;
+        }
         let Ok(frame) = self.plane_laid(plane) else {
             self.warn(format!("{} cannot be read as a plane to lie on", self.body_label(plane)));
             return;

@@ -6034,12 +6034,12 @@
             root: NodeId,
         ) -> NodeId {
             use super::super::{copied_body, paste_body, Clipboard};
-            let Clipboard::Body { nodes, root, cages, curves } =
+            let Clipboard::Body { nodes, root, cages, curves, airfoils } =
                 copied_body(&*doc, &doc.parts[&part].graph, root)
             else {
                 panic!("a block is copied as a body");
             };
-            paste_body(stack, doc, part, &nodes, root, &cages, &curves).expect("the paste applies")
+            paste_body(stack, doc, part, &nodes, root, &cages, &curves, &airfoils).expect("the paste applies")
         }
 
         /// **One undo takes back everything a paste made.**

@@ -55,18 +55,33 @@ impl App {
         chosen: &mut Option<&'static commands::Command>,
         typed: &mut Option<String>,
     ) {
-        // The library's rows, above the registry's own entries: the one menu whose contents are
-        // read from folders rather than from the table.
+        // Asked only while a menu is open, since counting what a two-body tool can take is not
+        // free and the bar is drawn every frame.
+        let ctx = self.command_context();
+        // The library's rows: the one menu whose contents are read from folders rather than from
+        // the table. They go under the table's first group, which is the built-in block (the
+        // airfoil block spec §2: "in a group of its own above the installed extensions"), and
+        // above the rest of it.
+        let mut items = items;
         if title == "Extensions" {
+            let first_line = items.iter().position(|item| matches!(item, commands::MenuItem::Separator));
+            let (built_in, rest) = match first_line {
+                Some(at) => (&items[..at], &items[at + 1..]),
+                None => (&items[..0], items),
+            };
+            if let Some(c) = menu_items(ui, built_in, &ctx) {
+                *chosen = Some(c);
+            }
+            if !built_in.is_empty() {
+                ui.separator();
+            }
             let rows = crate::extensions::rows::menu_rows(self.extensions.library.as_ref());
             if let Some(line) = extension_rows(ui, &rows) {
                 *typed = Some(line);
             }
             ui.separator();
+            items = rest;
         }
-        // Asked only while a menu is open, since counting what a two-body tool can take is not
-        // free and the bar is drawn every frame.
-        let ctx = self.command_context();
         if let Some(c) = menu_items(ui, items, &ctx) {
             *chosen = Some(c);
         }

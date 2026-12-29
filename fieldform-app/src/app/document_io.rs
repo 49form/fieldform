@@ -150,6 +150,11 @@ impl App {
                 for (_, why) in &broken {
                     self.warn(format!("relation broken: {why} — `realign` re-derives it"));
                 }
+                // **And so are airfoils** (the airfoil block spec §6): curves that are not the
+                // ones an airfoil's numbers draw were edited where the record was not read, and
+                // are marked rather than written over. Before the settle below, which would
+                // otherwise draw them again and lose the edit without a word.
+                self.check_airfoils();
                 // Opening a document shows it, which means opening into a mode that can draw
                 // it. The mode used to be left at whatever it already was -- and at launch
                 // that is Polygon, which draws the control cage and nothing else. A part built

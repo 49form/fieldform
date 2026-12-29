@@ -170,6 +170,8 @@ pub(crate) enum Clipboard {
         root: NodeId,
         cages: Vec<(CageId, fieldform_cage::CageBody)>,
         curves: Vec<(CurveId, fieldform_scene::Curve)>,
+        /// The airfoils that draw any of those curves, so the copy is an airfoil too.
+        airfoils: Vec<fieldform_scene::Airfoil>,
     },
     Curve(fieldform_scene::Curve),
 }
