@@ -82,6 +82,43 @@ fn take_a_place() {
     });
 }
 
+/// The backends a test's instance asks for, given the ones the application would ask for: on
+/// Windows the same without OpenGL, where that leaves any.
+///
+/// **Why: with OpenGL among them, two tests can wait on each other for ever, inside the
+/// driver.** An instance that may use OpenGL is given a thread of its own on Windows, to own the
+/// hidden window OpenGL needs ("wgpu-hal WGL Instance Thread"), and that thread ends when the
+/// instance is dropped -- here, as every test ends. NVIDIA's driver is one library for OpenGL
+/// and Vulkan both (`nvoglv64.dll`), and it takes two locks in two orders:
+///
+/// - as that thread leaves, Windows calls the driver holding the loader's lock, and the driver
+///   then waits for its own;
+/// - making a Vulkan device, the driver holds its own lock and loads a library, which waits for
+///   the loader's.
+///
+/// One test ending while another makes its device is each holding what the other waits for.
+/// Both keep their place among the `App`s, every other call into the driver queues behind them
+/// until the four places are gone, and the run stops without a failure to show for it.
+///
+/// Read from the stalled process thread by thread on 2026-12-26 (RTX 4080 SUPER, driver
+/// 32.0.16.1742, 64 threads): `Adapter::open_with_callback` under `headless_app` waiting in
+/// `LoadLibraryExW`, and the instance thread in `LdrShutdownThread` waiting on the driver's
+/// lock. The 41 agent tests at once stalled in three runs of three with OpenGL asked for (23,
+/// 30 and 32 of them done first) and finished in five of five without, in 23 s each; the whole
+/// suite, which had stopped after 14 tests, then ran to its end. One test at a time did not
+/// stall in any run, which fits: the thread of one test's instance has left long before the
+/// next test has a device to make.
+///
+/// **The application is not at risk and keeps OpenGL**, as the last resort it is there: it makes
+/// one instance and holds it until it closes, so no such thread ends while a device is made.
+/// A run asked for OpenGL alone (`WGPU_BACKEND=gl`) is left with it rather than with nothing.
+///
+/// The rule itself is `fieldform-gpu`'s, so that its `Renderer::new` -- what an example or one
+/// of that crate's own tests gets its instance from -- follows the same one.
+pub(crate) fn test_backends(asked: wgpu::Backends) -> wgpu::Backends {
+    fieldform_gpu::without_opengl_on_windows(asked)
+}
+
 /// The application as a window would make it, or `None` where this machine has no adapter.
 ///
 /// A test build keeps its hands off the owner's files: no console log (the name is shared and
@@ -90,9 +127,15 @@ fn take_a_place() {
 ///
 /// It waits for a place first (`take_a_place`), so the card is never asked to hold more `App`s
 /// than `APPS_AT_ONCE`.
+///
+/// Its instance asks for the backends the window's does, less OpenGL on Windows -- see
+/// [`test_backends`].
 pub(crate) fn headless_app() -> Option<App> {
     take_a_place();
-    let config = wgpu_configuration();
+    let mut config = wgpu_configuration();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup {
+        setup.instance_descriptor.backends = test_backends(setup.instance_descriptor.backends);
+    }
     let instance = pollster::block_on(config.wgpu_setup.new_instance());
     let state = match pollster::block_on(eframe::egui_wgpu::RenderState::create(
         &config,

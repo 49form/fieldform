@@ -1371,6 +1371,49 @@ pub fn timing_features(adapter: &wgpu::Adapter) -> wgpu::Features {
         & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES)
 }
 
+/// The backends an instance is asked for where one process makes and drops several, given the
+/// ones it would be asked for otherwise: on Windows the same without OpenGL, where that leaves
+/// any.
+///
+/// **Why: an instance that may use OpenGL, dropped while another makes its device, can stop both
+/// for ever inside the driver.** On Windows such an instance is given a thread of its own
+/// ("wgpu-hal WGL Instance Thread"), which ends when the instance is dropped. NVIDIA's driver is
+/// one library for OpenGL and Vulkan (`nvoglv64.dll`): called as that thread leaves, it holds
+/// the loader's lock and waits for its own, and making a Vulkan device it holds its own and
+/// waits for the loader's. A test binary is where the two meet -- one test ending as another
+/// begins.
+///
+/// Seen in the application's tests, which stalled on it until they asked for this: the stacks
+/// and the counts are with `test_backends` in `fieldform-app/src/app_tests.rs`. This crate's own
+/// tests have not been seen to stall, but they made the same threads -- eight of them in one
+/// binary of two tests, two at a time, and none since (thread names read as it ran, 2026-12-27)
+/// -- so [`Renderer::new`] follows the rule too.
+///
+/// **Not for an application.** One that makes a single instance and keeps it has no such thread
+/// ending while a device is made, and should keep OpenGL as the last resort it is. Backends that
+/// are OpenGL alone are handed back as they are, rather than as none.
+pub fn without_opengl_on_windows(asked: wgpu::Backends) -> wgpu::Backends {
+    let rest = asked.difference(wgpu::Backends::GL);
+    if cfg!(windows) && !rest.is_empty() { rest } else { asked }
+}
+
+#[cfg(test)]
+mod backend_tests {
+    use super::*;
+
+    /// OpenGL and nothing else is taken, on Windows and nowhere else, and never when it is all
+    /// that was asked for: `WGPU_BACKEND=gl` over the application's tests still means OpenGL.
+    #[test]
+    fn opengl_is_left_out_on_windows_alone_and_never_as_the_last_backend_asked_for() {
+        let all = wgpu::Backends::all();
+        let kept = without_opengl_on_windows(all);
+        assert_eq!(kept.contains(wgpu::Backends::GL), !cfg!(windows));
+        assert_eq!(kept | wgpu::Backends::GL, all, "nothing but OpenGL is taken");
+        assert_eq!(without_opengl_on_windows(wgpu::Backends::GL), wgpu::Backends::GL);
+        assert_eq!(without_opengl_on_windows(wgpu::Backends::VULKAN), wgpu::Backends::VULKAN);
+    }
+}
+
 /// What building a renderer cost, part by part.
 ///
 /// **Because "the driver's pipeline and uploads" is four things.** A frozen application named
@@ -2460,7 +2503,12 @@ impl Renderer {
         bake_resolution: usize,
         bake_band: f64,
     ) -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::default();
+        // Every backend but, on Windows, OpenGL: a test binary makes one of these with each
+        // renderer and drops it with the renderer, while another test is making its own -- see
+        // `without_opengl_on_windows`.
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = without_opengl_on_windows(descriptor.backends);
+        let instance = wgpu::Instance::new(descriptor);
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
