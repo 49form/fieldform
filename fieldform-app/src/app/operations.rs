@@ -1741,12 +1741,35 @@ impl App {
     /// Ordered so the message is the most specific one available: a cycle explains itself, the
     /// shader generator catches what it cannot lower, and the kernel catches what only it
     /// knows -- D8's rule that a blend needs true distances.
-    pub(crate) fn refuse_reason(&self, graph: &Graph) -> Option<String> {
+    ///
+    /// **The kernel is asked the way the viewport is about to ask it: at its tolerance, through
+    /// its leaves.** This compiled the whole graph from nothing at a thousandth of a millimetre,
+    /// on every edit, to learn whether it could be compiled. A cage is subdivided to the depth
+    /// its tolerance wants, so that was every cage in the part taken to the deepest level the
+    /// kernel has -- sixteen times the triangles the viewport draws it with -- and its search
+    /// tree built, and all of it dropped. Measured by `benchmarks/stress/count-cages-16`: moving
+    /// one cage of sixteen took 5.4 s, and the script that builds the part 56 s, nearly all of it
+    /// here. The answer does not need any of that. What the check protects is the part on screen,
+    /// which [`Self::rebuild_render_resources`] builds at a thousandth of the scene's size through
+    /// `self.leaves`; asked the same way, a leaf that has not changed is not rebuilt, and one this
+    /// edit adds is built once, here, and is there for the viewport a moment later.
+    pub(crate) fn refuse_reason(&mut self, graph: &Graph) -> Option<String> {
         // A lock first: it is the reason somebody chose, and the most specific one there is.
         if let Some(why) = self.lock_refusal(graph) {
             return Some(why);
         }
-        Self::refusal_of(&self.doc, graph, &|e| self.explain_compile(e))
+        // The viewport's own rule (`rebuild_render_resources`), from the box it last measured; an
+        // empty part has no size to take a thousandth of, and keeps the constant this had.
+        let (lo, hi) = self.pick_bounds();
+        let span = (hi - lo).norm();
+        let tolerance = if span.is_finite() && span > 0.0 { (span * 1e-3).max(1e-4) } else { 1e-3 };
+        // Taken out for the call, because the words for a refusal read the rest of `self`.
+        let mut leaves = std::mem::take(&mut self.leaves);
+        let why = Self::refusal_through(&self.doc, graph, &|e| self.explain_compile(e), &mut |graph: &Graph| {
+            GraphField::compile_cached(&self.doc, graph, tolerance, &mut leaves).map(|_| ())
+        });
+        self.leaves = leaves;
+        why
     }
 
     /// [`Self::refuse_reason`] without the `App`, with the kernel's refusal put into words by
@@ -1769,14 +1792,28 @@ impl App {
         graph: &Graph,
         explain: &dyn Fn(&fieldform_field::CompileError) -> String,
     ) -> Option<String> {
+        Self::refusal_through(doc, graph, explain, &mut |graph: &Graph| {
+            GraphField::compile_graph(doc, graph, 1e-3).map(|_| ())
+        })
+    }
+
+    /// [`Self::refusal_of`], with the kernel asked through `kernel`: from nothing for a caller
+    /// with only a document, and through the viewport's leaves for [`Self::refuse_reason`], which
+    /// says why that matters. The order of the checks and their words are the same either way.
+    fn refusal_through(
+        doc: &Document,
+        graph: &Graph,
+        explain: &dyn Fn(&fieldform_field::CompileError) -> String,
+        kernel: &mut dyn FnMut(&Graph) -> Result<(), fieldform_field::CompileError>,
+    ) -> Option<String> {
         if graph.evaluation_order().is_none() {
             return Some("That would make the part depend on itself".into());
         }
-        let compilers = |graph: &Graph| -> Option<String> {
+        let mut compilers = |graph: &Graph| -> Option<String> {
             if let Err(e) = fieldform_gpu::generate(doc, graph) {
                 return Some(format!("That combination cannot be drawn: {e}"));
             }
-            if let Err(e) = GraphField::compile_graph(doc, graph, 1e-3) {
+            if let Err(e) = kernel(graph) {
                 return Some(explain(&e));
             }
             None

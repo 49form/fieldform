@@ -84,6 +84,9 @@ struct Node {
     right: u32,
 }
 
+/// How many nodes [`Bvh::nearest`] can have waiting: more than the deepest tree needs, see there.
+const NEAREST_STACK: usize = 64;
+
 /// A bounding volume hierarchy over a fixed set of triangles.
 pub(crate) struct Bvh {
     nodes: Vec<Node>,
@@ -260,10 +263,19 @@ impl Bvh {
         let mut best = f64::INFINITY;
         // An explicit stack rather than recursion: this runs once per sample point when
         // meshing, which is millions of times.
-        let mut stack: Vec<(u32, f64)> = Vec::with_capacity(64);
-        stack.push((0, self.nodes[0].bounds.distance_squared(p)));
+        //
+        // **And on the machine's stack, not the heap's.** It was a `Vec` made for every query,
+        // so every reading of a cage or an imported mesh was an allocation and a release beside
+        // its search. The tree halves its triangles at every split ([`subtree_nodes`]) and their
+        // count fits a `u32`, so it is at most 32 levels deep; a node popped pushes two, so the
+        // stack holds at most one more entry than there are levels above it.
+        let mut stack = [(0u32, 0.0f64); NEAREST_STACK];
+        let mut held = 1;
+        stack[0] = (0, self.nodes[0].bounds.distance_squared(p));
 
-        while let Some((index, bound)) = stack.pop() {
+        while held > 0 {
+            held -= 1;
+            let (index, bound) = stack[held];
             // The best hit may have improved since this node was pushed, so re-check.
             if bound >= best {
                 continue;
@@ -289,13 +301,10 @@ impl Bvh {
             // Push the farther child first so the nearer one is popped first: descending
             // toward the likely winner tightens `best` early, which is what makes the pruning
             // above actually prune.
-            if dl <= dr {
-                stack.push((right, dr));
-                stack.push((left, dl));
-            } else {
-                stack.push((left, dl));
-                stack.push((right, dr));
-            }
+            let (far, near) = if dl <= dr { ((right, dr), (left, dl)) } else { ((left, dl), (right, dr)) };
+            stack[held] = far;
+            stack[held + 1] = near;
+            held += 2;
         }
     }
 

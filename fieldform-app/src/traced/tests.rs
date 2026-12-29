@@ -1218,7 +1218,11 @@
 
     fn devices(how_many: usize) -> Devices {
         pollster::block_on(async {
-            let instance = wgpu::Instance::default();
+            // Every backend but, on Windows, OpenGL: an instance that may use it is one more
+            // whose thread can end while another test makes a device -- see `test_backends`.
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            descriptor.backends = crate::app_tests::test_backends(descriptor.backends);
+            let instance = wgpu::Instance::new(descriptor);
             let Ok(adapter) = instance
                 .request_adapter(&wgpu::RequestAdapterOptions::default())
                 .await

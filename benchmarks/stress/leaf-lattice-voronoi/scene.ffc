@@ -1,0 +1,11 @@
+# Stress case: a jittered Voronoi foam in a cube.
+#
+# No two cells alike: a reading looks through the neighbouring seeds, and nothing repeats for a
+# cache or a symmetry to use.
+#
+#   fieldform --run benchmarks/stress/leaf-lattice-voronoi/scene.ffc --exit
+
+cube size=60,60,60 'block'
+tpms cell=voronoi_foam cell_size=10 thickness=1 jitter=0.8 seed=7 origin=0,0,0 'core'
+boolean -i in=core,block 'part'
+saveas file=target/stress/leaf-lattice-voronoi.fform

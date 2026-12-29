@@ -1,0 +1,14 @@
+# Stress case: a pipe along one curve of 4 control points, which is one span of degree 3.
+#
+# A curve is one span, and its degree is its point count less one: every point clicked
+# raises it. Reading a pipe is finding the nearest place on its curve, so this is what
+# a long hand-drawn path costs to flatten, to search and to draw.
+#
+# One of three sizes (4, 12, 36), written by benchmarks/stress/make_counted.py:
+# change the family there rather than this file.
+#
+#   fieldform --run benchmarks/stress/count-pipe-degree-04/scene.ffc --exit
+
+curve p=25.615,0,-0.722;21.305,26.848,4.558;-7.803,33.444,7.255;-24.209,11.444,12.177 'path'
+pipe curve=path radius=2 'tube'
+saveas file=target/stress/count-pipe-degree-04.fform

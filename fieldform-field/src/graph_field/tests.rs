@@ -9609,6 +9609,194 @@ let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("compiles");
         assert!(shortened > 0, "nothing was shortened, so nothing was being tested");
     }
 
+    /// **And the same of a union that has been moved, mirrored, turned or squeezed.**
+    ///
+    /// The box a field is shortened to is a box of the points it is *asked about*; an op that
+    /// moves the point asks what is under it about somewhere else. A union under a move, pruned
+    /// against the box as it was given, kept the ball that stands where the box is *before* the
+    /// move and dropped the one that stands there after it: the mesher's blocks and the shader's
+    /// bake then read a field with the wrong half of the part in it. Each case here puts two
+    /// balls a long way apart, moves the pair so that one ball lands where the other one was
+    /// built, and asks about a box round that place.
+    #[test]
+    fn a_moved_union_pruned_to_a_region_answers_exactly_as_the_whole_one_does() {
+        let lit = ParamRef::Literal;
+        let pair = |graph: &mut Graph| {
+            let mut ball = |x: f64| {
+                graph.add(Node::Sphere {
+                    centre: fieldform_scene::Place::At([lit(x), lit(0.0), lit(0.0)]),
+                    radius: lit(20.0),
+                })
+            };
+            let (a, b) = (ball(0.0), ball(300.0));
+            graph.add(Node::Boolean {
+                op: fieldform_scene::BooleanOp::Union,
+                inputs: vec![a.into(), b.into()],
+            })
+        };
+        let moved = |translation: [f64; 3], rotation: [f64; 3], scale: f64| {
+            let mut graph = Graph::empty();
+            let both = pair(&mut graph);
+            graph.add(Node::Transform {
+                input: both.into(),
+                translation: translation.map(lit),
+                rotation: rotation.map(lit),
+                scale: lit(scale),
+                about: fieldform_scene::Place::origin(),
+            });
+            graph
+        };
+        let under = |node: &dyn Fn(fieldform_scene::NodeId) -> Node| {
+            let mut graph = Graph::empty();
+            let both = pair(&mut graph);
+            graph.add(node(both));
+            graph
+        };
+        let cases: Vec<(&str, Graph)> = vec![
+            // The far ball brought to where the near one was built.
+            ("moved", moved([-300.0, 0.0, 0.0], [0.0; 3], 1.0)),
+            // Turned half way round about Z and brought back: the two change places.
+            ("turned", moved([300.0, 0.0, 0.0], [0.0, 0.0, 180.0], 1.0)),
+            // Turned a quarter, so the pair stands along Y where neither was built.
+            ("quartered", moved([0.0, 0.0, 0.0], [0.0, 0.0, 90.0], 1.0)),
+            // Shrunk to a tenth, so the far ball stands 30 mm out and the box at 300 is empty.
+            ("shrunk", moved([0.0, 0.0, 0.0], [0.0; 3], 0.1)),
+            // Reflected in the plane half way between them: the two change places again.
+            (
+                "mirrored",
+                under(&|both| Node::Mirror {
+                    input: both.into(),
+                    frame: fieldform_scene::Frame::at_along(fieldform_scene::Axis::X, [lit(150.0), lit(0.0), lit(0.0)]),
+                    join: false,
+                }),
+            ),
+            // And joined to its reflection in a plane to one side: four balls from two.
+            (
+                "mirrored and joined",
+                under(&|both| Node::Mirror {
+                    input: both.into(),
+                    frame: fieldform_scene::Frame::at_along(fieldform_scene::Axis::X, [lit(-90.0), lit(0.0), lit(0.0)]),
+                    join: true,
+                }),
+            ),
+            // Wound about Z, which swings the far ball round the near one as Z climbs.
+            (
+                "twisted",
+                under(&|both| Node::Twist {
+                    input: both.into(),
+                    degrees_per_mm: lit(6.0),
+                    frame: fieldform_scene::Frame::default(),
+                }),
+            ),
+        ];
+        for (name, graph) in &cases {
+            let field = GraphField::compile_graph(&Document::new(), graph, 1e-3).expect("compiles");
+            let (mut asked, mut shortened) = (0usize, 0usize);
+            // Boxes of 60 mm across the plane the balls stand in, wherever they now stand.
+            for i in -8..8 {
+                for j in -8..8 {
+                    let lo = Point3::new(f64::from(i) * 60.0 - 30.0, f64::from(j) * 60.0 - 30.0, -30.0);
+                    let hi = Point3::new(lo.x + 60.0, lo.y + 60.0, 30.0);
+                    let region = field.for_region(lo, hi);
+                    let Some(pruned) = region.field() else {
+                        continue;
+                    };
+                    if pruned.op_count() < field.op_count() {
+                        shortened += 1;
+                    }
+                    for n in 0..60 {
+                        let t = f64::from(n) / 59.0;
+                        let p = Point3::new(
+                            lo.x + t * 60.0,
+                            lo.y + ((t * 7.0).fract()) * 60.0,
+                            lo.z + ((t * 13.0).fract()) * 60.0,
+                        );
+                        asked += 1;
+                        assert_eq!(
+                            field.distance(p).to_bits(),
+                            pruned.distance(p).to_bits(),
+                            "{name}: pruned {} against {} at {p:?}",
+                            pruned.distance(p),
+                            field.distance(p),
+                        );
+                    }
+                }
+            }
+            assert!(asked > 0, "{name}: no box held a surface, so nothing was being tested");
+            // Still worth something: a box round one ball of a pair that stands apart holds one
+            // ball. (Shrunk, the two share a box; wound, the far one is smeared round the near.)
+            if !matches!(*name, "shrunk" | "twisted") {
+                assert!(shortened > 0, "{name}: nothing was shortened under the move");
+            }
+        }
+    }
+
+    /// **And of a cut: a hole nowhere near a box is not read in it.**
+    ///
+    /// A difference is the most of the body and the negated holes, so a hole whose negation is
+    /// below the body's least value everywhere in a box can never be that most. A ball of forty
+    /// voids, asked about box by box: the same answer to the bit, from fewer ops.
+    #[test]
+    fn a_cut_pruned_to_a_region_answers_exactly_as_the_whole_one_does() {
+        let lit = ParamRef::Literal;
+        let mut graph = Graph::empty();
+        let mut ball = |at: [f64; 3], radius: f64| {
+            graph.add(Node::Sphere { centre: fieldform_scene::Place::At(at.map(lit)), radius: lit(radius) })
+        };
+        let mut inputs = vec![ball([0.0; 3], 300.0).into()];
+        for i in 0..40 {
+            let f = f64::from(i);
+            let at = |seed: f64| ((f * seed).fract() - 0.5) * 520.0;
+            inputs.push(ball([at(0.754_877_666_2), at(0.569_840_290_9), at(0.430_159_709_1)], 25.0).into());
+        }
+        graph.add(Node::Boolean { op: fieldform_scene::BooleanOp::Difference, inputs });
+        let field = GraphField::compile_graph(&Document::new(), &graph, 1e-3).expect("compiles");
+
+        let (mut regions, mut shortened, mut to_the_body) = (0usize, 0usize, 0usize);
+        let (grid, step) = (8, 80.0);
+        for i in 0..grid {
+            for j in 0..grid {
+                for k in 0..grid {
+                    let lo = Point3::new(
+                        -320.0 + f64::from(i) * step,
+                        -320.0 + f64::from(j) * step,
+                        -320.0 + f64::from(k) * step,
+                    );
+                    let hi = Point3::new(lo.x + step, lo.y + step, lo.z + step);
+                    let region = field.for_region(lo, hi);
+                    let Some(pruned) = region.field() else {
+                        continue;
+                    };
+                    regions += 1;
+                    if pruned.op_count() < field.op_count() {
+                        shortened += 1;
+                    }
+                    if pruned.op_count() == 1 {
+                        to_the_body += 1;
+                    }
+                    for n in 0..60 {
+                        let t = f64::from(n) / 59.0;
+                        let p = Point3::new(
+                            lo.x + t * step,
+                            lo.y + ((t * 7.0).fract()) * step,
+                            lo.z + ((t * 13.0).fract()) * step,
+                        );
+                        assert_eq!(
+                            field.distance(p).to_bits(),
+                            pruned.distance(p).to_bits(),
+                            "pruned {} against {} at {p:?}",
+                            pruned.distance(p),
+                            field.distance(p),
+                        );
+                    }
+                }
+            }
+        }
+        assert!(regions > 20, "only {regions} boxes held a surface");
+        assert_eq!(shortened, regions, "a box of 80 mm cannot be near all forty voids");
+        assert!(to_the_body > 0, "no box of the outer skin was left with the body alone");
+    }
+
     /// **Across a curve is not along it**, and for anything but a straight line the two differ.
     ///
     /// Reported of a pipe on a degree-five spine: its radius ramp read a plane at the curve's

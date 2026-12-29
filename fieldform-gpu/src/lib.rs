@@ -51,7 +51,8 @@ pub use environment::{
 pub use render::render_units;
 pub use render::{field_band_step, FIELD_PLANE, 
     BuildCost,
-    bake_resolution_limit, compiled_source, draft_compile_in_flight, required_limits, timing_features, Camera, Hit,
+    bake_resolution_limit, compiled_source, draft_compile_in_flight, required_limits, timing_features,
+    without_opengl_on_windows, Camera, Hit,
     ImageTile, Occlusion, PipelineShelf, ReflectedLobe, Reflections, RenderError, Renderer, RendererBytes, ShadowCatcher, StillWants,
     DrawnUnit, Sections, SkipGridReading, UnitOf,
     TileMaskReading, MAX_SECTIONS,

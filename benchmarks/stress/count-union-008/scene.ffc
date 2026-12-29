@@ -1,0 +1,20 @@
+# Stress case: 8 different bodies scattered through a box and joined by one union.
+#
+# Nothing repeats, so nothing folds: every body is its own node with its own place.
+# A reading far from most of them should not have to visit most of them.
+#
+# One of three sizes (8, 32, 128), written by benchmarks/stress/make_counted.py:
+# change the family there rather than this file.
+#
+#   fieldform --run benchmarks/stress/count-union-008/scene.ffc --exit
+
+sphere radius=13.712 centre=-15.65,-29.748,-12.168 'b0'
+cube size=27.508,19.256,13.754 centre=12.948,6.21,17.521 edge=1 'b1'
+cylinder radius=4.637 from=4.65,-27.517,-12.137 to=4.65,-27.517,3.32 'b2'
+torus major_radius=7.948 minor_radius=2.384 centre=-4.277,-0.021,20.002 'b3'
+capsule start_radius=5.956 end_radius=3.573 from=14.067,-4.003,16.362 to=37.889,-4.003,16.362 'b4'
+sphere radius=12.567 centre=-26.787,-27.34,15.73 'b5'
+cube size=23.981,16.787,11.991 centre=27.096,17.995,16.691 edge=1 'b6'
+cylinder radius=4.863 from=25.915,-25.675,-35.469 to=25.915,-25.675,-19.259 'b7'
+boolean -u in=b0,b1,b2,b3,b4,b5,b6,b7 'heap'
+saveas file=target/stress/count-union-008.fform

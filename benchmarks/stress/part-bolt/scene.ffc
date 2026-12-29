@@ -1,0 +1,18 @@
+# Stress case: a hexagon-head bolt, M12 by 50, with its head crowned.
+#
+# A thread joined to a head cut from three slabs and a sphere. The thread's detail is a fraction
+# of a millimetre over a part sixty long, so a mesh fine enough for the flanks is fine everywhere
+# it cannot tell it does not need to be.
+#
+#   fieldform --run benchmarks/stress/part-bolt/scene.ffc --exit
+
+thread designation=M12 length=50 origin=0,0,0 axis=z 'shank'
+cube size=19,40,8 centre=0,0,-4 'flat_a'
+cube size=19,40,8 centre=0,0,-4 turn=0,0,60 'flat_b'
+cube size=19,40,8 centre=0,0,-4 turn=0,0,120 'flat_c'
+boolean -i in=flat_a,flat_b,flat_c 'hexagon'
+sphere radius=15 centre=0,0,4 'crown'
+boolean -i in=hexagon,crown 'head'
+cylinder radius=6 from=0,0,-1 to=0,0,2 'neck'
+boolean -u in=head,neck,shank 'bolt'
+saveas file=target/stress/part-bolt.fform

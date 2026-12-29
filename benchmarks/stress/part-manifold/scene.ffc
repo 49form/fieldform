@@ -1,0 +1,26 @@
+# Stress case: a three-way manifold, pipes along space curves blended at a hub and hollowed.
+#
+# Three pipes leave a ball along curves that leave the plane, joined with a generous blend and
+# shelled to a 2 mm wall, with a flange on each end. A shell over a blend over curve-following
+# leaves: every reading searches three curves and the result is thin all over.
+#
+#   fieldform --run benchmarks/stress/part-manifold/scene.ffc --exit
+
+sphere radius=14 centre=0,0,0 'hub'
+curve p=0,0,0;30,0,0;50,0,20;80,0,20 'ca'
+pipe curve=ca radius=8 'ta'
+curve p=0,0,0;-20,20,0;-40,40,-10;-70,40,-10 'cb'
+pipe curve=cb radius=8 'tb'
+curve p=0,0,0;0,-30,10;10,-50,30;10,-80,30 'cc'
+pipe curve=cc radius=8 'tc'
+boolean -u in=hub,ta,tb,tc radius=5 'solid'
+shell target=solid thickness=2 'hollow'
+cylinder radius=16 from=76,0,20 to=82,0,20 'flange_a'
+cylinder radius=16 from=-66,40,-10 to=-72,40,-10 'flange_b'
+cylinder radius=16 from=10,-76,30 to=10,-82,30 'flange_c'
+boolean -u in=hollow,flange_a,flange_b,flange_c 'flanged'
+cylinder radius=6 from=70,0,20 to=90,0,20 'open_a'
+cylinder radius=6 from=-60,40,-10 to=-80,40,-10 'open_b'
+cylinder radius=6 from=10,-70,30 to=10,-90,30 'open_c'
+boolean -s in=flanged,open_a,open_b,open_c 'manifold'
+saveas file=target/stress/part-manifold.fform

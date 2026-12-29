@@ -69,6 +69,9 @@
 use crate::id::ParamId;
 use crate::Axis;
 
+mod program;
+pub use program::Program;
+
 /// An expression as typed, parsed, with the text kept beside the tree for display.
 ///
 /// The tree is the truth and the text is derived from it after a rename; between renames the
@@ -129,7 +132,7 @@ pub enum Expr {
 }
 
 /// An arithmetic operator between two operands.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum BinOp {
     /// `+`.
     Add,
@@ -144,7 +147,7 @@ pub enum BinOp {
 }
 
 /// The functions known. See the module notes for what is deliberately not here.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Function {
     /// The size of a number.
     Abs,

@@ -1,0 +1,13 @@
+# Stress case: a Schwarz diamond wrapped about an axis, in a tube.
+#
+# The cells follow rings rather than a grid, so every reading is mapped through the wrap first and
+# the bound on how far the lattice bends has to cover the cells stretching with radius.
+#
+#   fieldform --run benchmarks/stress/leaf-lattice-cylindrical/scene.ffc --exit
+
+cylinder radius=30 from=0,0,-30 to=0,0,30 'outer'
+cylinder radius=10 from=0,0,-40 to=0,0,40 'bore'
+boolean -s in=outer,bore 'tube'
+tpms cell=schwarz_d map=cylindrical cell_radius=5 cell_height=10 arc=18 phase=sheet thickness=0.8 origin=0,0,0 'core'
+boolean -i in=core,tube 'part'
+saveas file=target/stress/leaf-lattice-cylindrical.fform

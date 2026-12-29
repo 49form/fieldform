@@ -29,7 +29,62 @@ fn editors_stand_in() -> NodeId {
     *ID.get_or_init(NodeId::new)
 }
 
+/// How much of the part's size a plane laid under it takes for its falloff: of the half diagonal
+/// of the box the bodies lie in. Five millimetres under a ball of 10 mm radius, which is what the
+/// block was drawn at -- and fifty under one of 100 mm, where five left a shadow too faint to find.
+const FALLOFF_OF_THE_PART: f64 = 0.29;
+
 impl App {
+    /// The shadow plane as it lies under the part as the part stands: flat on the world, at the
+    /// lowest the bodies reach and under their middle, with the falloff that suits their size.
+    /// `None` where the part shows no body to lay it under.
+    ///
+    /// **A plane at the origin is a plane through the middle of whatever was made there**, which
+    /// is where every primitive is made: the part hid all but a sliver of its own shadow, and the
+    /// block looked as though it cast none. And the falloff is a length, so one fixed at five
+    /// millimetres faded the shadow of a part a metre across before it left the part. Typed
+    /// numbers, as a new light's place is: the plane stays where it is laid when the part
+    /// changes, and `shadowplane -under` lays it again.
+    pub(crate) fn plane_under_the_part(&self) -> Option<(Frame, f64)> {
+        let (lo, hi) = self.bodies_box()?;
+        let radius = (hi - lo).norm() * 0.5;
+        if !(radius.is_finite() && radius > 0.0) {
+            return None;
+        }
+        let lit = ParamRef::Literal;
+        let frame = Frame::At {
+            origin: [lit((lo.x + hi.x) * 0.5), lit((lo.y + hi.y) * 0.5), lit(lo.z)],
+            axis: [lit(0.0), lit(0.0), lit(1.0)],
+        };
+        Some((frame, crate::number_fields::tidy_mm(FALLOFF_OF_THE_PART * radius)))
+    }
+
+    /// Lays `rig`'s plane under the part, and answers whether there was a part to lay it under.
+    fn lay_plane_under_the_part(&self, rig: &mut LightRig) -> bool {
+        let Some((frame, falloff)) = self.plane_under_the_part() else { return false };
+        rig.plane.frame = frame;
+        rig.plane.falloff = ParamRef::Literal(falloff);
+        true
+    }
+
+    /// The block as it is made: the view's three lights as they are, and the plane under the
+    /// part. Making it still changes nothing in the picture, since nothing casts on the plane yet.
+    fn new_rig(&self) -> LightRig {
+        let mut rig = LightRig::studio();
+        self.lay_plane_under_the_part(&mut rig);
+        rig
+    }
+
+    /// Called as `rig` takes its first light fixed in the world, which is when its plane first
+    /// has something to catch: a plane nobody has touched since a block made with no part to lay
+    /// it under -- or by a version that left every plane at the origin -- is laid under the part
+    /// now. One that was laid already, or set by hand, is left where it is.
+    fn lay_an_untouched_plane(&self, rig: &mut LightRig) {
+        if !rig.lights.iter().any(RigLight::is_point) && rig.plane == LightRig::studio().plane {
+            self.lay_plane_under_the_part(rig);
+        }
+    }
+
     /// The block's lights resolved for this frame, or `None` for the view's own: there is no
     /// block, or its eye is shut.
     pub(crate) fn view_lights(&self) -> Option<fieldform_gpu::Rig> {
@@ -122,7 +177,7 @@ impl App {
             return;
         }
         let made = self.doc.lighting.is_none();
-        let mut rig = self.doc.lighting.clone().unwrap_or_else(LightRig::studio);
+        let mut rig = self.doc.lighting.clone().unwrap_or_else(|| self.new_rig());
         // Read as a yes or a no, not as "given": `hidden=0` opens the eye.
         if let Some(v) = args.get("hidden") {
             rig.hidden = !matches!(v.text().trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no");
@@ -143,7 +198,7 @@ impl App {
     /// there is none, so a script can start with a light.
     pub(crate) fn light_from_console(&mut self, args: &Args) {
         let verb = "light";
-        let mut rig = self.doc.lighting.clone().unwrap_or_else(LightRig::studio);
+        let mut rig = self.doc.lighting.clone().unwrap_or_else(|| self.new_rig());
         let named = args.get("name").map(|v| v.text().trim().to_string()).filter(|n| !n.is_empty());
         let existing = named.as_deref().and_then(|n| Self::light_called(&rig, n));
         if console_keys::flag(args, "remove") {
@@ -176,6 +231,7 @@ impl App {
                     reach: ParamRef::Literal(8.0 * radius),
                 };
                 light.name = named.clone();
+                self.lay_an_untouched_plane(&mut rig);
                 light
             }
         };
@@ -243,12 +299,16 @@ impl App {
     }
 
     /// `shadowplane origin=… axis=… on=… darkness=… falloff=…`: the plane the point lights'
-    /// shadows fall on. Makes the block first if there is none.
+    /// shadows fall on; `-under` lays it under the part as the part stands, before any other key
+    /// is read, so a number typed beside it is kept. Makes the block first if there is none.
     pub(crate) fn shadow_plane_from_console(&mut self, args: &Args) {
         let verb = "shadowplane";
         let lookup = |t: &str| self.lookup(t);
-        let mut rig = self.doc.lighting.clone().unwrap_or_else(LightRig::studio);
+        let mut rig = self.doc.lighting.clone().unwrap_or_else(|| self.new_rig());
         let read = (|| -> Result<(), String> {
+            if console_keys::flag(args, "under") && !self.lay_plane_under_the_part(&mut rig) {
+                return Err(format!("`{verb} -under` lays the plane under the part, and the part shows no body to lay it under"));
+            }
             let plane = &mut rig.plane;
             if let Some(v) = args.get("on") {
                 plane.frame = Frame::From { node: console_keys::block_called(verb, "on", &v.text(), &lookup)? };
@@ -380,6 +440,7 @@ impl App {
                             8.0 * radius,
                         );
                         light.name = None;
+                        self.lay_an_untouched_plane(&mut rig);
                         rig.lights.push(light);
                     }
                 });
@@ -387,6 +448,25 @@ impl App {
                 ui.label(egui::RichText::new("Shadow plane").strong());
                 let frame = rig.plane.frame;
                 rig.plane.frame = self.frame_controls(ui, editors_stand_in(), "Facing:", frame, Some(Frame::default()));
+                // The way back for a plane the part has outgrown, or one left through the middle
+                // of it: there the part hides its own shadow and the block seems to cast none.
+                let under = self.plane_under_the_part();
+                ui.add_enabled_ui(under.is_some(), |ui| {
+                    if ui
+                        .button("Lay it under the part")
+                        .on_hover_text(
+                            "Lays the plane flat under the part as it stands, at the lowest the part reaches, with a \
+                             falloff that suits its size. A plane that passes through the part has its shadow hidden \
+                             by the part.",
+                        )
+                        .on_disabled_hover_text("The part shows no body to lay the plane under.")
+                        .clicked()
+                        && let Some((frame, falloff)) = under
+                    {
+                        rig.plane.frame = frame;
+                        rig.plane.falloff = ParamRef::Literal(falloff);
+                    }
+                });
                 let (d, _) = self.parametric_field_in(
                     ui,
                     "Darkness:",

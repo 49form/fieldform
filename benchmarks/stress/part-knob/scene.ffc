@@ -1,0 +1,16 @@
+# Stress case: a knurled knob, forty grooves twisted both ways and cut from a blank.
+#
+# A diamond knurl is two sets of helical grooves of opposite hand. Each set is one groove in a
+# radial pattern of forty under a twist, and both are cut from the blank with a tapped hole down
+# the middle: eighty thin features around a rim, every one of them under a twist.
+#
+#   fieldform --run benchmarks/stress/part-knob/scene.ffc --exit
+
+cylinder radius=15 from=0,0,0 to=0,0,20 edge=2 'blank'
+cylinder radius=1.1 from=15.3,0,-4 to=15.3,0,24 'groove'
+pattern target=groove kind=radial count=40 axis=z origin=0,0,0 'grooves'
+twist target=grooves rate=3 axis=z origin=0,0,0 'left_hand'
+twist target=grooves rate=-3 axis=z origin=0,0,0 'right_hand'
+boolean -s in=blank,left_hand,right_hand 'knurled'
+hole target=knurled at=0,0,20 dir=0,0,-1 designation=M8 depth=14 'tap'
+saveas file=target/stress/part-knob.fform

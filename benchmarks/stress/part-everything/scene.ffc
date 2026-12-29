@@ -1,0 +1,33 @@
+# Stress case: one of nearly everything in a single part.
+#
+# A lattice-filled base, a threaded stud with a spring round it, a cage for a handle, a swept and
+# a revolved body, a twisted bar, a ring of beads from a pattern, and a pipe, all in one union.
+# No one would build this, and that is what it is for: it is the document whose shader carries
+# every kind of block at once, and the one a reading has the most ways to be slow in.
+#
+#   fieldform --run benchmarks/stress/part-everything/scene.ffc --exit
+
+cube size=120,120,16 centre=0,0,8 edge=3 'slab'
+infill target=slab wall=2 cell=gyroid cell_size=8 phase=sheet thickness=0.8 'base'
+thread designation=M10 length=30 origin=0,0,16 axis=z 'stud'
+coil diameter=26 turns=6 pitch=5 circle=1.5 origin=0,0,16 axis=z 'spring'
+cage 'handle'
+refine cage=handle
+scale target=handle by=0.25 about=0,0,0
+move target=handle by=-40,-40,34
+sphere radius=4 centre=45,0,20 'bead'
+pattern target=bead kind=radial count=12 axis=z origin=0,0,0 'beads'
+cube size=10,10,50 centre=40,40,41 edge=1 'bar'
+twist target=bar rate=3 axis=z origin=40,40,16 'twisted_bar'
+curve p=-40,40,16;-40,40,46;-10,50,56;10,30,40 'path'
+pipe curve=path radius=4 'tube'
+line p0=37,-43,16 p1=43,-43,16 's1'
+line p0=43,-43,16 p1=43,-37,16 's2'
+line p0=43,-37,16 p1=37,-37,16 's3'
+line p0=37,-37,16 p1=37,-43,16 's4'
+curve p=40,-40,16;40,-40,36;50,-30,46;50,-20,56 'rise'
+sweep profile=s1 spine=rise twist=90 'post'
+curve p=6,0,46;16,0,50;18,0,60;8,0,66 'lip'
+revolve curve=lip wall=1.5 axis=z origin=0,0,0 'cup'
+boolean -u in=base,stud,spring,handle,beads,twisted_bar,tube,post,cup 'everything'
+saveas file=target/stress/part-everything.fform

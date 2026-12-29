@@ -1,0 +1,45 @@
+# Stress case: one bar under a stack of 32 modifiers: twist, move, turn, scale, in turn.
+#
+# Each modifier maps the point before the body is read, and a twist loosens the bound
+# on how fast the distance can change, so a deep stack is read slowly twice over: more
+# work per reading, and shorter steps towards the surface.
+#
+# One of three sizes (2, 8, 32), written by benchmarks/stress/make_counted.py:
+# change the family there rather than this file.
+#
+#   fieldform --run benchmarks/stress/count-modifiers-32/scene.ffc --exit
+
+cube size=30,20,60 centre=0,0,0 edge=3 'bar0'
+twist target=bar0 rate=0.4 axis=z origin=0,0,0 'bar1'
+move target=bar1 by=3,-2,1 -wrap 'bar2'
+turn target=bar2 by=0,7,11 -wrap 'bar3'
+scale target=bar3 by=1.03 -wrap 'bar4'
+twist target=bar4 rate=0.4 axis=x origin=0,0,0 'bar5'
+move target=bar5 by=3,-2,1 -wrap 'bar6'
+turn target=bar6 by=0,7,11 -wrap 'bar7'
+scale target=bar7 by=1.03 -wrap 'bar8'
+twist target=bar8 rate=0.4 axis=y origin=0,0,0 'bar9'
+move target=bar9 by=3,-2,1 -wrap 'bar10'
+turn target=bar10 by=0,7,11 -wrap 'bar11'
+scale target=bar11 by=1.03 -wrap 'bar12'
+twist target=bar12 rate=0.4 axis=z origin=0,0,0 'bar13'
+move target=bar13 by=3,-2,1 -wrap 'bar14'
+turn target=bar14 by=0,7,11 -wrap 'bar15'
+scale target=bar15 by=1.03 -wrap 'bar16'
+twist target=bar16 rate=0.4 axis=x origin=0,0,0 'bar17'
+move target=bar17 by=3,-2,1 -wrap 'bar18'
+turn target=bar18 by=0,7,11 -wrap 'bar19'
+scale target=bar19 by=1.03 -wrap 'bar20'
+twist target=bar20 rate=0.4 axis=y origin=0,0,0 'bar21'
+move target=bar21 by=3,-2,1 -wrap 'bar22'
+turn target=bar22 by=0,7,11 -wrap 'bar23'
+scale target=bar23 by=1.03 -wrap 'bar24'
+twist target=bar24 rate=0.4 axis=z origin=0,0,0 'bar25'
+move target=bar25 by=3,-2,1 -wrap 'bar26'
+turn target=bar26 by=0,7,11 -wrap 'bar27'
+scale target=bar27 by=1.03 -wrap 'bar28'
+twist target=bar28 rate=0.4 axis=x origin=0,0,0 'bar29'
+move target=bar29 by=3,-2,1 -wrap 'bar30'
+turn target=bar30 by=0,7,11 -wrap 'bar31'
+scale target=bar31 by=1.03 -wrap 'bar32'
+saveas file=target/stress/count-modifiers-32.fform

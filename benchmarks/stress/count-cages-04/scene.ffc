@@ -1,0 +1,27 @@
+# Stress case: 4 subdivision cages, each edited and refined, joined with a rounded union.
+#
+# A cage is the dearest leaf to build and to read. Several in one part is an ordinary
+# sculpted assembly, and each one is a field of its own to build, search and draw.
+#
+# One of three sizes (1, 4, 16), written by benchmarks/stress/make_counted.py:
+# change the family there rather than this file.
+#
+#   fieldform --run benchmarks/stress/count-cages-04/scene.ffc --exit
+
+cage 'k0'
+cageextrude cage=k0 faces=0 distance=40
+refine cage=k0
+cage 'k1'
+cageextrude cage=k1 faces=1 distance=40
+refine cage=k1
+move target=k1 by=130,0,0
+cage 'k2'
+cageextrude cage=k2 faces=2 distance=40
+refine cage=k2
+move target=k2 by=0,130,0
+cage 'k3'
+cageextrude cage=k3 faces=3 distance=40
+refine cage=k3
+move target=k3 by=130,130,0
+boolean -u in=k0,k1,k2,k3 radius=6 'bodies'
+saveas file=target/stress/count-cages-04.fform

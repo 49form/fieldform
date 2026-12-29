@@ -719,6 +719,7 @@ pub const VERBS: &[Verb] = &[
                 key("origin", &["plane.frame"]),
                 key("axis", &["plane.frame"]),
                 key("on", &["plane.frame"]),
+                key("under", &["plane.frame", "plane.falloff"]),
                 key("darkness", &["plane.darkness"]),
                 key("falloff", &["plane.falloff"]),
             ],

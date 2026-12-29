@@ -1,0 +1,9 @@
+# Stress case: a long fine thread, M12 x 1.75 over 120 mm (about 69 pitches).
+#
+# A thread's flanks are a millimetre apart on a body a hundred long, so the detail a faithful mesh
+# has to reach is small against the part, and there is a great deal of it.
+#
+#   fieldform --run benchmarks/stress/leaf-thread/scene.ffc --exit
+
+thread designation=M12 length=120 'rod'
+saveas file=target/stress/leaf-thread.fform

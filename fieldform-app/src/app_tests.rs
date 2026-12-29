@@ -82,6 +82,43 @@ fn take_a_place() {
     });
 }
 
+/// The backends a test's instance asks for, given the ones the application would ask for: on
+/// Windows the same without OpenGL, where that leaves any.
+///
+/// **Why: with OpenGL among them, two tests can wait on each other for ever, inside the
+/// driver.** An instance that may use OpenGL is given a thread of its own on Windows, to own the
+/// hidden window OpenGL needs ("wgpu-hal WGL Instance Thread"), and that thread ends when the
+/// instance is dropped -- here, as every test ends. NVIDIA's driver is one library for OpenGL
+/// and Vulkan both (`nvoglv64.dll`), and it takes two locks in two orders:
+///
+/// - as that thread leaves, Windows calls the driver holding the loader's lock, and the driver
+///   then waits for its own;
+/// - making a Vulkan device, the driver holds its own lock and loads a library, which waits for
+///   the loader's.
+///
+/// One test ending while another makes its device is each holding what the other waits for.
+/// Both keep their place among the `App`s, every other call into the driver queues behind them
+/// until the four places are gone, and the run stops without a failure to show for it.
+///
+/// Read from the stalled process thread by thread on 2026-12-26 (RTX 4080 SUPER, driver
+/// 32.0.16.1742, 64 threads): `Adapter::open_with_callback` under `headless_app` waiting in
+/// `LoadLibraryExW`, and the instance thread in `LdrShutdownThread` waiting on the driver's
+/// lock. The 41 agent tests at once stalled in three runs of three with OpenGL asked for (23,
+/// 30 and 32 of them done first) and finished in five of five without, in 23 s each; the whole
+/// suite, which had stopped after 14 tests, then ran to its end. One test at a time did not
+/// stall in any run, which fits: the thread of one test's instance has left long before the
+/// next test has a device to make.
+///
+/// **The application is not at risk and keeps OpenGL**, as the last resort it is there: it makes
+/// one instance and holds it until it closes, so no such thread ends while a device is made.
+/// A run asked for OpenGL alone (`WGPU_BACKEND=gl`) is left with it rather than with nothing.
+///
+/// The rule itself is `fieldform-gpu`'s, so that its `Renderer::new` -- what an example or one
+/// of that crate's own tests gets its instance from -- follows the same one.
+pub(crate) fn test_backends(asked: wgpu::Backends) -> wgpu::Backends {
+    fieldform_gpu::without_opengl_on_windows(asked)
+}
+
 /// The application as a window would make it, or `None` where this machine has no adapter.
 ///
 /// A test build keeps its hands off the owner's files: no console log (the name is shared and
@@ -90,9 +127,15 @@ fn take_a_place() {
 ///
 /// It waits for a place first (`take_a_place`), so the card is never asked to hold more `App`s
 /// than `APPS_AT_ONCE`.
+///
+/// Its instance asks for the backends the window's does, less OpenGL on Windows -- see
+/// [`test_backends`].
 pub(crate) fn headless_app() -> Option<App> {
     take_a_place();
-    let config = wgpu_configuration();
+    let mut config = wgpu_configuration();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut config.wgpu_setup {
+        setup.instance_descriptor.backends = test_backends(setup.instance_descriptor.backends);
+    }
     let instance = pollster::block_on(config.wgpu_setup.new_instance());
     let state = match pollster::block_on(eframe::egui_wgpu::RenderState::create(
         &config,
@@ -6070,6 +6113,71 @@ fn the_light_block_starts_as_the_views_lights_and_takes_lights_fixed_in_the_worl
     assert_eq!(app.doc.lighting.as_ref().map(|r| r.lights.len()), Some(4), "one undo puts the whole block back");
     app.delete_block(outputs::BlockRef::Lighting);
     assert!(app.doc.lighting.is_none(), "its row's Delete takes it too");
+}
+
+/// **A new light-and-shadow block's plane lies under the part, with a falloff the part's size.**
+/// It started at the world's origin with a falloff of five millimetres whatever was in the
+/// document, so a part made at the origin hid its own shadow and a large one's faded away before
+/// it showed. Now `lights`, `light` and `shadowplane` each make the block with its plane at the
+/// lowest the bodies reach; a block made before there was a part lays its plane as it takes its
+/// first light fixed in the world; a plane somebody set is left where they set it; and
+/// `shadowplane -under` lays it again, keeping what is typed beside it.
+#[test]
+fn a_new_light_blocks_plane_lies_under_the_part_with_a_falloff_its_size() {
+    // The plane's origin, its axis, its falloff and its darkness, as numbers.
+    fn plane(app: &App) -> ([f64; 3], [f64; 3], f64, f64) {
+        let plane = app.doc.lighting.as_ref().expect("a light-and-shadow block").plane.clone();
+        let fieldform_scene::Frame::At { origin, axis } = plane.frame else { panic!("a typed frame, not {:?}", plane.frame) };
+        (origin.map(|r| app.resolve(r)), axis.map(|r| app.resolve(r)), app.resolve(plane.falloff), app.resolve(plane.darkness))
+    }
+    let started = |made: &[&str]| -> Option<App> {
+        let mut app = headless_app()?;
+        frame(&mut app, Vec::new());
+        for line in made {
+            app.run_command(line);
+        }
+        Some(app)
+    };
+
+    // Each verb that makes the block, on a ball at the origin and on one ten times the size.
+    let Some(app) = started(&["sphere radius=10 'ball'", "lights"]) else { return };
+    assert_eq!(plane(&app), ([0.0, 0.0, -10.0], [0.0, 0.0, 1.0], 5.0, 0.6), "{}", last_said(&app));
+    assert!(app.view_lights().is_some_and(|rig| rig.points.is_empty()), "and still nothing casts on it");
+    let app = started(&["sphere radius=100 'ball'", "light"]).expect("an adapter");
+    assert_eq!(plane(&app), ([0.0, 0.0, -100.0], [0.0, 0.0, 1.0], 50.0, 0.6), "{}", last_said(&app));
+    let app = started(&["sphere radius=10 centre=30,0,20 'ball'", "shadowplane darkness=0.4"]).expect("an adapter");
+    assert_eq!(plane(&app), ([30.0, 0.0, 10.0], [0.0, 0.0, 1.0], 5.0, 0.4), "{}", last_said(&app));
+
+    // Made with nothing to lay it under, it is where the scene crate leaves it, and is laid as
+    // the first light fixed in the world is added -- by the console and by the block's button.
+    let mut app = started(&["lights"]).expect("an adapter");
+    assert_eq!(app.doc.lighting.as_ref().unwrap().plane, fieldform_scene::LightRig::studio().plane);
+    app.run_command("cube size=40,40,40 'box'");
+    app.run_command("light 'Lamp'");
+    assert_eq!(plane(&app), ([0.0, 0.0, -20.0], [0.0, 0.0, 1.0], 10.0, 0.6), "{}", last_said(&app));
+    // A second light moves nothing, though the part has grown under the plane since.
+    app.run_command("sphere radius=50 'ball'");
+    app.run_command("light 'Second'");
+    assert_eq!(plane(&app).0, [0.0, 0.0, -20.0], "{}", last_said(&app));
+
+    // A plane somebody set is theirs, first light or not.
+    let mut app = started(&["sphere radius=10 'ball'", "shadowplane origin=0,0,-30 falloff=2", "light"]).expect("an adapter");
+    assert_eq!(plane(&app), ([0.0, 0.0, -30.0], [0.0, 0.0, 1.0], 2.0, 0.6), "{}", last_said(&app));
+    // Until they ask for it under the part again, which keeps the darkness and any number typed
+    // beside the flag, and is one undo step.
+    app.run_command("shadowplane darkness=0.3");
+    app.run_command("shadowplane -under");
+    assert_eq!(plane(&app), ([0.0, 0.0, -10.0], [0.0, 0.0, 1.0], 5.0, 0.3), "{}", last_said(&app));
+    app.run_command("undo");
+    assert_eq!(plane(&app), ([0.0, 0.0, -30.0], [0.0, 0.0, 1.0], 2.0, 0.3), "{}", last_said(&app));
+    app.run_command("shadowplane -under falloff=3");
+    assert_eq!(plane(&app), ([0.0, 0.0, -10.0], [0.0, 0.0, 1.0], 3.0, 0.3), "{}", last_said(&app));
+
+    // With no body to lay it under, the flag says so and makes nothing.
+    let mut app = started(&[]).expect("an adapter");
+    app.run_command("shadowplane -under");
+    assert!(last_said_by_a_command(&app).contains("no body to lay it under"), "{}", last_said(&app));
+    assert!(app.doc.lighting.is_none(), "a refused line makes no block");
 }
 
 /// **A read paints its body, and only while it is shown and the body is drawn**: made from the

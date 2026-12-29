@@ -1291,7 +1291,8 @@ fn build() -> Vec<Command> {
                    `toward=right,up,back` aims a studio light; `light 'Lamp' -remove` takes it out."),
         op("view.shadow_plane", "shadowplane", "Shadow plane")
             .hint("Where the point lights' shadows fall: `shadowplane origin=0,0,0 axis=z darkness=0.6 \
-                   falloff=5`, or `on=<plane block>`."),
+                   falloff=5`, or `on=<plane block>`. It starts under the part, and `shadowplane -under` lays it \
+                   there again once the part has changed."),
         op("view.perf", "perf", "Performance log")
             .hint("A line per traced frame into a file beside the console's, saying what it cost."),
         op("view.estimate", "estimate", "Estimate lattice")

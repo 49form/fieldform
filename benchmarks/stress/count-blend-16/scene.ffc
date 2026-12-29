@@ -1,0 +1,44 @@
+# Stress case: a chain of 16 rounded unions, each joining one more ball to all before it.
+#
+# A blend is not associative, so a chain built one body at a time is a tree as deep
+# as it is long, and the innermost join is read through every one outside it.
+#
+# One of three sizes (4, 16, 64), written by benchmarks/stress/make_counted.py:
+# change the family there rather than this file.
+#
+#   fieldform --run benchmarks/stress/count-blend-16/scene.ffc --exit
+
+sphere radius=8 centre=0,0,0 'b0'
+sphere radius=6.106 centre=9.519,-0.797,-0.202 'b1'
+boolean -u in=b0,b1 radius=2 'j1'
+sphere radius=6.806 centre=18.574,-3.244,-2.874 'b2'
+boolean -u in=j1,b2 radius=2 'j2'
+sphere radius=7.027 centre=27.024,2.149,0.51 'b3'
+boolean -u in=j2,b3 radius=2 'j3'
+sphere radius=5.27 centre=34.443,7.331,6.35 'b4'
+boolean -u in=j3,b4 radius=2 'j4'
+sphere radius=7.456 centre=42.693,10.393,9.296 'b5'
+boolean -u in=j4,b5 radius=2 'j5'
+sphere radius=5.416 centre=52.37,8.903,7.577 'b6'
+boolean -u in=j5,b6 radius=2 'j6'
+sphere radius=8.842 centre=60.524,4.649,12.375 'b7'
+boolean -u in=j6,b7 radius=2 'j7'
+sphere radius=7.506 centre=68.579,2.523,10.557 'b8'
+boolean -u in=j7,b8 radius=2 'j8'
+sphere radius=5.553 centre=75.964,2.181,13.235 'b9'
+boolean -u in=j8,b9 radius=2 'j9'
+sphere radius=6.706 centre=86.519,0.091,16.817 'b10'
+boolean -u in=j9,b10 radius=2 'j10'
+sphere radius=6.158 centre=95.305,5.463,12.417 'b11'
+boolean -u in=j10,b11 radius=2 'j11'
+sphere radius=6 centre=105.014,2.57,11.654 'b12'
+boolean -u in=j11,b12 radius=2 'j12'
+sphere radius=7.971 centre=115.721,-0.185,12.083 'b13'
+boolean -u in=j12,b13 radius=2 'j13'
+sphere radius=6.354 centre=123.31,0.928,11.663 'b14'
+boolean -u in=j13,b14 radius=2 'j14'
+sphere radius=8.837 centre=130.44,-4.47,10.881 'b15'
+boolean -u in=j14,b15 radius=2 'j15'
+sphere radius=6.129 centre=139.503,-4.684,13.316 'b16'
+boolean -u in=j15,b16 radius=2 'j16'
+saveas file=target/stress/count-blend-16.fform

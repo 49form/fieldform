@@ -17,7 +17,7 @@
 //! counts such points so the person is told where their formula has no value.
 
 use crate::{Normalization, ScalarField};
-use fieldform_scene::{Document, Expr, Expression, Node, ParamId, WrittenClaim, WrittenDivisor};
+use fieldform_scene::{Document, Expr, Expression, Node, ParamId, Program, WrittenClaim, WrittenDivisor};
 use nalgebra::{Point3, Vector3};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -45,10 +45,11 @@ pub const SLOPE_CLIMBS: usize = 8;
 
 /// The slope of `expression`'s value at `p`, its parameters as `values`: the length of its
 /// gradient, by central differences `h` either side. `None` where a reading has no value.
-fn slope_at(expression: &Expression, values: &HashMap<ParamId, f64>, p: Point3<f64>, h: f64) -> Option<f64> {
-    let raw = |q: Point3<f64>| {
-        expression.evaluate_at(&|id| values.get(&id).copied(), [q.x, q.y, q.z]).ok().filter(|v| v.is_finite())
-    };
+///
+/// Read through `program`, the text laid out once for the thousands of readings a measurement
+/// takes: the same values as the tree's, to the bit ([`Program`]).
+fn slope_at(program: &Program, p: Point3<f64>, h: f64) -> Option<f64> {
+    let raw = |q: Point3<f64>| program.value_at([q.x, q.y, q.z]).filter(|v| v.is_finite());
     let along = |axis: usize| -> Option<f64> {
         let mut o = Vector3::zeros();
         o[axis] = h;
@@ -70,8 +71,8 @@ const JUMP_RATIO: f64 = 4.0;
 /// Whether the `slope` read at `p` over a step of `h` is a jump in the value and not a slope:
 /// see [`JUMP_RATIO`]. A reading that is rounding and nothing else is one by the same test,
 /// which is right: neither is a rate a divisor can cover.
-fn jumps_at(expression: &Expression, values: &HashMap<ParamId, f64>, p: Point3<f64>, h: f64, slope: f64) -> bool {
-    slope_at(expression, values, p, h * JUMP_STEP).is_some_and(|wide| slope > JUMP_RATIO * wide)
+fn jumps_at(program: &Program, p: Point3<f64>, h: f64, slope: f64) -> bool {
+    slope_at(program, p, h * JUMP_STEP).is_some_and(|wide| slope > JUMP_RATIO * wide)
 }
 
 /// What [`steepest_slope`] found of a text over its region.
@@ -115,6 +116,7 @@ pub fn steepest_slope(
 ) -> Steepest {
     let half = size * 0.5;
     let span = size.max();
+    let program = &expression.program(&|id| values.get(&id).copied());
     // Small against any feature a text can have at a size worth drawing, and large against
     // what a double loses of a value the size of the region.
     let h = (span * 1e-6).max(1e-9);
@@ -133,7 +135,7 @@ pub fn steepest_slope(
     let mut found: Vec<(f64, usize)> = places
         .par_iter()
         .enumerate()
-        .filter_map(|(i, p)| slope_at(expression, values, *p, h).map(|s| (s, i)))
+        .filter_map(|(i, p)| slope_at(program, *p, h).map(|s| (s, i)))
         .collect();
     // Steepest first, and by place where two are as steep, so the order is the same every run.
     found.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -145,7 +147,7 @@ pub fn steepest_slope(
         if starts.len() == SLOPE_CLIMBS {
             break;
         }
-        if jumps_at(expression, values, places[*i], h, *slope) {
+        if jumps_at(program, places[*i], h, *slope) {
             jump.get_or_insert(places[*i]);
         } else {
             starts.push((*slope, *i));
@@ -165,9 +167,9 @@ pub fn steepest_slope(
                     for way in [-1.0, 1.0] {
                         let mut q = at;
                         q[axis] = (q[axis] + way * step[axis]).clamp(-half[axis], half[axis]);
-                        if let Some(s) = slope_at(expression, values, q, h)
+                        if let Some(s) = slope_at(program, q, h)
                             && s > moved.map_or(best, |(s, _)| s)
-                            && !jumps_at(expression, values, q, h, s)
+                            && !jumps_at(program, q, h, s)
                         {
                             moved = Some((s, q));
                         }
@@ -300,10 +302,10 @@ pub fn written_divisor_of(
 /// The Expression block's field, in its own frame: the region's box is about the origin.
 #[derive(Clone, Debug)]
 pub struct WrittenField {
-    expression: Expression,
-    /// The value of every parameter the text reads, resolved once at compile time: a slot in
-    /// the shader, a number here.
-    values: HashMap<ParamId, f64>,
+    /// The text over the value of every parameter it reads -- a slot in the shader, a number
+    /// here, resolved once at compile time -- laid out once to be read at every point: what
+    /// [`Self::raw`] runs.
+    program: Program,
     /// The Lipschitz divisor, over nought.
     divisor: f64,
     /// Half the region's extent along each axis.
@@ -332,16 +334,21 @@ impl WrittenField {
                 return Err("a parameter the text reads has no value".into());
             }
         }
-        Ok(Self { expression, values, divisor, half: size * 0.5, claim })
+        let program = expression.program(&|id| values.get(&id).copied());
+        Ok(Self { program, divisor, half: size * 0.5, claim })
     }
 
     /// The expression's own value at `p`, before the divisor and the region: `None` where a
     /// step of it is not a number.
+    ///
+    /// **Through the program, not the tree.** A reading walked the tree: a parameter looked up
+    /// by name wherever the text names it and a list allocated for every call, at every point a
+    /// mesh asks about. Laid out once, the bundled trefoil knot reads in a fraction of the time
+    /// and its Coarse tessellation with it (`benchmarks/stress`, `leaf-expression-knot`), and
+    /// the value is the tree's to the bit, which `the_program_reads_the_text_as_the_tree_does`
+    /// holds here and `fieldform-scene`'s own test holds over every operator.
     pub fn raw(&self, p: Point3<f64>) -> Option<f64> {
-        self.expression
-            .evaluate_at(&|id| self.values.get(&id).copied(), [p.x, p.y, p.z])
-            .ok()
-            .filter(|v| v.is_finite())
+        self.program.value_at([p.x, p.y, p.z]).filter(|v| v.is_finite())
     }
 
     /// The region's own distance: an axis-aligned box about the origin.
@@ -406,6 +413,33 @@ mod tests {
                 Point3::new(7.0 * (t * 0.618).sin(), 7.0 * (t * 0.271).cos(), 7.0 * (t * 0.173).sin())
             })
             .collect()
+    }
+
+    /// The field's own reading is the tree walk's, to the bit, in and out of the region and
+    /// where the text has no value: a root of a negative, a division by nought.
+    #[test]
+    fn the_program_reads_the_text_as_the_tree_does() {
+        for text in [
+            "sqrt(x*x + y*y + z*z) - radius",
+            "sin(x * 36) + cos(y * 36) * sin(z * 36) - radius / 10",
+            "sqrt(x - 1) + 1 / y + log(z)",
+            "max(abs(mod(x + radius/6, radius/3) - radius/6), abs(mod(y + radius/6, radius/3) - radius/6)) - radius/18",
+        ] {
+            let field = written(text, 1.0, 30.0, WrittenClaim::LowerBound);
+            // The tree walk the program replaced, over the values `written` gives the field.
+            let radius = ParamId::new();
+            let tree = Expression::parse_field(text, &|n| (n == "radius").then_some(radius)).unwrap();
+            let by_the_tree = |p: Point3<f64>| {
+                tree.evaluate_at(&|id| (id == radius).then_some(5.0), [p.x, p.y, p.z]).ok().filter(|v| v.is_finite())
+            };
+            for p in probes().into_iter().chain([Point3::origin(), Point3::new(1.0, 0.0, -2.0), Point3::new(40.0, 0.0, 0.0)]) {
+                assert_eq!(
+                    field.raw(p).map(f64::to_bits),
+                    by_the_tree(p).map(f64::to_bits),
+                    "{text} at {p:?}"
+                );
+            }
+        }
     }
 
     /// The D8 property, applied to a source whose correctness is the person's rather than ours:

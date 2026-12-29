@@ -1,0 +1,17 @@
+# Stress case: a square bar swept along one curve of 12 control points, twisting as it goes.
+#
+# A sweep searches its spine as a pipe does and then reads a section turned by the
+# law, so it shows what the search costs when the answer is not just a distance.
+#
+# One of three sizes (4, 12, 36), written by benchmarks/stress/make_counted.py:
+# change the family there rather than this file.
+#
+#   fieldform --run benchmarks/stress/count-sweep-degree-12/scene.ffc --exit
+
+line p0=35.841,-3,-0.035 p1=41.841,-3,-0.035 's1'
+line p0=41.841,-3,-0.035 p1=41.841,3,-0.035 's2'
+line p0=41.841,3,-0.035 p1=35.841,3,-0.035 's3'
+line p0=35.841,3,-0.035 p1=35.841,-3,-0.035 's4'
+curve p=38.841,0,-0.035;22.335,28.145,3.458;-9.853,42.231,8.363;-37.544,17.748,11.348;-38.644,-19.07,16.187;-8.225,-38.144,19.827;28.586,-34.804,24.416;42.714,0.718,27.83;20.744,27.063,31.352;-10.384,41.352,36.205;-31.841,14.402,40.451;-31.739,-16.331,43.577 'path'
+sweep profile=s1 spine=path twist=180 'bar'
+saveas file=target/stress/count-sweep-degree-12.fform

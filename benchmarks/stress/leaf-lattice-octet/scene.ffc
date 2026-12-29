@@ -1,0 +1,11 @@
+# Stress case: an octet truss in a cube, six cells a side, with joined struts.
+#
+# Beams rather than a sheet: a reading is the nearest of a cell's struts, and the join rounds
+# where they meet, so each reading does more than a sheet's and its bound is looser.
+#
+#   fieldform --run benchmarks/stress/leaf-lattice-octet/scene.ffc --exit
+
+cube size=60,60,60 'block'
+tpms cell=octet cell_size=10 radius=0.8 origin=0,0,0 'core'
+boolean -i in=core,block 'part'
+saveas file=target/stress/leaf-lattice-octet.fform

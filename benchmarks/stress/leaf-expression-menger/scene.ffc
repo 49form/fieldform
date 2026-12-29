@@ -1,0 +1,14 @@
+# Stress case: a written field with much fine detail, the third Menger sponge.
+#
+# Cheap per term, but the surface is all edges and holes down to a twenty-seventh of the body, so
+# a tessellation divides everywhere and reads the text more often than any other bundled form.
+#
+# The text is the bundled extension's own, from tools/extensions/organic-and-fractal/menger-sponge-3.ffc, so the case does not
+# depend on which extensions the machine has installed.
+#
+#   fieldform --run benchmarks/stress/leaf-expression-menger/scene.ffc --exit
+
+param name=size value=60
+number name=span expr="size + 4"
+expression text="max(sqrt(max(abs(x) - size/2, 0)^2 + max(abs(y) - size/2, 0)^2 + max(abs(z) - size/2, 0)^2) + min(max(abs(x), abs(y), abs(z)) - size/2, 0), size/6 - min(max(abs(x), abs(y)), max(abs(y), abs(z)), max(abs(z), abs(x))), size/18 - min(max(abs(mod(x + size/6, size/3) - size/6), abs(mod(y + size/6, size/3) - size/6)), max(abs(mod(y + size/6, size/3) - size/6), abs(mod(z + size/6, size/3) - size/6)), max(abs(mod(z + size/6, size/3) - size/6), abs(mod(x + size/6, size/3) - size/6))), size/54 - min(max(abs(mod(x + size/18, size/9) - size/18), abs(mod(y + size/18, size/9) - size/18)), max(abs(mod(y + size/18, size/9) - size/18), abs(mod(z + size/18, size/9) - size/18)), max(abs(mod(z + size/18, size/9) - size/18), abs(mod(x + size/18, size/9) - size/18))))" size=span,span,span divisor=1 claim=bound 'Menger'
+saveas file=target/stress/leaf-expression-menger.fform

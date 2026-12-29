@@ -779,12 +779,16 @@ pub(crate) fn improve_shape_cancellable(
     }
     // What a flip could not mend, a collapse may. Charged as a flip pass is: an incidence list
     // a vertex and the triangles' flags are the same order of memory.
+    //
+    // The folds a pass found no mend for, and left as it found them, are handed to the next:
+    // see [`mend_pass`].
+    let mut no_mend = HashSet::new();
     for _ in 0..MOST_MEND_PASSES {
         if cancel.is_cancelled() {
             return None;
         }
         let _held = cancel.hold(per_pass)?;
-        let made = mend_pass(mesh, field, tolerance_mm);
+        let made = mend_pass(mesh, field, tolerance_mm, &mut no_mend);
         if made == 0 {
             break;
         }
@@ -823,7 +827,25 @@ fn folded(mesh: &FieldMesh, field: &(dyn ScalarField + Sync), t: [u32; 3]) -> bo
 ///
 /// One mend per neighbourhood per pass, since a triangle changed by one has stale neighbours
 /// for the next. Vertices a collapse leaves unused are left in the list, as [`weld`] leaves them.
-fn mend_pass(mesh: &mut FieldMesh, field: &(dyn ScalarField + Sync), tolerance_mm: f64) -> usize {
+///
+/// **`no_mend` is the folds the last pass found no mend for and left as it found them**, by
+/// their corners; this pass does not look again, and leaves its own there for the next. Most
+/// folds that can be mended are mended by the first pass, and the ones that cannot -- a pit
+/// narrower than a cell is still narrower than a cell -- were worked out again by every pass
+/// after it, to the same answer: of the 7 900 folds in a part of every kind of body the first
+/// pass mended 3 200 and the next three 640 between them, each of the three working out the
+/// 3 200 that have no mend, which was 15 s of the part's 43 s tessellation
+/// (`benchmarks/stress`, `part-everything`). Whether a fold has a mend is read from the
+/// triangles round its three corners, the positions and the field ([`mend_by_collapse`]). A
+/// mend marks every corner of every triangle it removes or changes, so a fold with no corner
+/// marked by the end of a pass has the same triangles round it in the next, in the same order,
+/// and the same answer.
+fn mend_pass(
+    mesh: &mut FieldMesh,
+    field: &(dyn ScalarField + Sync),
+    tolerance_mm: f64,
+    no_mend: &mut HashSet<[u32; 3]>,
+) -> usize {
     let candidates: Vec<usize> = {
         let mesh: &FieldMesh = mesh;
         (0..mesh.triangles.len()).into_par_iter().filter(|&i| folded(mesh, field, mesh.triangles[i])).collect()
@@ -831,27 +853,75 @@ fn mend_pass(mesh: &mut FieldMesh, field: &(dyn ScalarField + Sync), tolerance_m
     if candidates.is_empty() {
         return 0;
     }
+    // Which triangles touch each vertex, kept only for the corners of the folds: a mend reads
+    // the triangles round the two ends of an edge of a fold and nothing further out, and a
+    // list for every vertex of a mesh of millions was most of a pass that mends a few hundred.
+    let mut wanted = vec![false; mesh.positions.len()];
+    for &i in &candidates {
+        for &v in &mesh.triangles[i] {
+            wanted[v as usize] = true;
+        }
+    }
     let mut around: Vec<Vec<usize>> = vec![Vec::new(); mesh.positions.len()];
     for (i, t) in mesh.triangles.iter().enumerate() {
         for &v in t {
-            around[v as usize].push(i);
+            if wanted[v as usize] {
+                around[v as usize].push(i);
+            }
         }
     }
+    drop(wanted);
     let mut gone = vec![false; mesh.triangles.len()];
     let mut touched = vec![false; mesh.positions.len()];
     let mut made = 0;
-    for i in candidates {
+    // **Every fold's mend worked out side by side, from the mesh as the pass found it, and made
+    // in turn.** Working a mend out is the dear half: a grid of readings across each triangle it
+    // would leave, for each way of collapsing each edge, a few thousand readings a fold. In turn,
+    // on one core, that was nearly the whole of a tessellation wherever folds come by the
+    // thousand, which is any body thinner than the detail asked for: 455 s of the 475 s a part
+    // of every kind of body took at Coarse, 103 s of 107 s on a gyroid of twelve cells a side
+    // and 12.6 s of 12.7 s on a run of tubing whose mesh is 5 600 triangles (`benchmarks/stress`:
+    // `part-everything`, `count-lattice-cells-12`, `count-pipe-spans-128`). Side by side those
+    // are 23 s, 11 s and 1.1 s on 36 threads, and the meshes are the same meshes.
+    //
+    // It is the same mend either way. The walk below passes over a fold with a corner an
+    // earlier mend touched, and a mend touches every corner of every triangle it removes or
+    // changes. So where a fold is not passed over, no triangle round either end of the edge it
+    // collapses has been removed or changed -- one that had would have marked that end -- and
+    // those triangles, with the positions, which a mend never moves, are all that working it
+    // out reads. What it would have read in turn is what it read here.
+    //
+    // A fold the walk then passes over has been worked out for nothing, as a pair the flips
+    // pass over has been judged for nothing: the price of doing the dear half on every core.
+    let worked: Vec<_> = {
+        let mesh: &FieldMesh = mesh;
+        let (around, gone, no_mend) = (&around, &gone, &*no_mend);
+        candidates
+            .par_iter()
+            .map(|&i| {
+                let t = mesh.triangles[i];
+                // Found to have none by the last pass, and nothing round it changed since.
+                if no_mend.contains(&t) {
+                    return None;
+                }
+                let p = |v: u32| mesh.positions[v as usize];
+                let mut edges = [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])];
+                edges.sort_by(|x, y| (p(x.0) - p(x.1)).norm().total_cmp(&(p(y.0) - p(y.1)).norm()));
+                edges.iter().flat_map(|&(a, b)| [(a, b), (b, a)]).find_map(|(keep, go)| {
+                    mend_by_collapse(mesh, field, tolerance_mm, around, gone, keep, go)
+                })
+            })
+            .collect()
+    };
+    // The folds with no mend, to be told from the ones a mend beside them has since changed.
+    let mut unmended: Vec<usize> = Vec::new();
+    for (i, mended) in candidates.into_iter().zip(worked) {
         let t = mesh.triangles[i];
         if gone[i] || t.iter().any(|&v| touched[v as usize]) {
             continue;
         }
-        let p = |v: u32| mesh.positions[v as usize];
-        let mut edges = [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])];
-        edges.sort_by(|x, y| (p(x.0) - p(x.1)).norm().total_cmp(&(p(y.0) - p(y.1)).norm()));
-        let mended = edges.iter().flat_map(|&(a, b)| [(a, b), (b, a)]).find_map(|(keep, go)| {
-            mend_by_collapse(mesh, field, tolerance_mm, &around, &gone, keep, go)
-        });
         let Some((keep, go, dying, changed)) = mended else {
+            unmended.push(i);
             continue;
         };
         for &d in &dying {
@@ -869,6 +939,15 @@ fn mend_pass(mesh: &mut FieldMesh, field: &(dyn ScalarField + Sync), tolerance_m
         touched[go as usize] = true;
         made += 1;
     }
+    // What the next pass need not look at again: a fold with no mend and no corner marked, now
+    // that every mend of this pass has been made.
+    no_mend.clear();
+    no_mend.extend(
+        unmended
+            .into_iter()
+            .map(|i| mesh.triangles[i])
+            .filter(|t| t.iter().all(|&v| !touched[v as usize])),
+    );
     if made > 0 {
         let mut k = 0;
         mesh.triangles.retain(|_| {
@@ -2672,7 +2751,8 @@ mod tests {
         while flip_pass(&mut mesh, &DrilledPlate, tolerance.chord_mm) > 0 {}
         let flipped = facing_in(&mesh);
         assert!(flipped > 0, "the control: the flips alone leave the point's folds");
-        while mend_pass(&mut mesh, &DrilledPlate, tolerance.chord_mm) > 0 {}
+        let mut no_mend = HashSet::new();
+        while mend_pass(&mut mesh, &DrilledPlate, tolerance.chord_mm, &mut no_mend) > 0 {}
         assert_eq!(facing_in(&mesh), 0, "{flipped} facing in before the mend");
         assert_eq!(shared_by_more_than_two(&mesh), 0);
     }
