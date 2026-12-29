@@ -958,6 +958,71 @@ fn the_shape_list_is_searched_and_takes_four_digits() {
     assert_eq!(list(vec![crate::app_tests::key(egui::Key::Enter)]), None);
 }
 
+/// **A section the application carries is drawn by its name, on any machine** (§5.3, §7): the
+/// spec's own line, `airfoil library="SC(2)-0610" chord=150`. Its points are the report's table,
+/// the row says which report and table, each group of the list is offered, the text form writes
+/// it as `library=` and that line draws the same section again, and the list finds it by a part
+/// of its name.
+#[test]
+fn a_section_of_the_library_is_drawn_by_its_name() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.curve_ui.airfoil_folder = Some(Folder::new("library-yours").0.clone());
+    app.run_command("airfoil library=\"SC(2)-0610\" chord=150");
+    let (id, airfoil) = the_airfoil(&app);
+    let AirfoilShape::Points { name, points, source, .. } = &airfoil.shape else { panic!("coordinates: {}", said(&app)) };
+    assert_eq!((name.as_str(), points.len()), ("SC(2)-0610", 205), "the table's 103 stations, over and under");
+    let source = source.as_deref().expect("a section of a report says which");
+    assert!(source.contains("NASA TP-2969") && source.contains("table XII"), "{source}");
+    assert_eq!(app.airfoil_label(id), "SC(2)-0610");
+    let [thick, _] = app.curve_ui.airfoil_readouts[&id];
+    assert!((thick - 15.0).abs() < 0.1, "a ten per cent section on a chord of 150 is {thick} mm thick");
+
+    // Its thickness is a scale over the section as the report has it.
+    app.run_command("airfoil block='SC(2)-0610' thickness=50");
+    assert!((app.curve_ui.airfoil_readouts[&id][0] - thick / 2.0).abs() < 0.05, "{}", said(&app));
+    app.run_command("airfoil block='SC(2)-0610' thickness=100");
+
+    // Every group of the list, in the reports' own order.
+    app.run_command("airfoil -sections");
+    assert!(was_said(&app, "General aviation: LS(1)-0413, LS(1)-0413 Mod, MS(1)-0313, MS(1)-0317"), "{}", said(&app));
+    assert!(was_said(&app, "Laminar flow: NLF(1)-0215F, NLF(1)-0416"), "{}", said(&app));
+    assert!(was_said(&app, "Supercritical: SC(2)-0402, SC(2)-0403, SC(2)-0503") && was_said(&app, "SC(2)-0714, SC(2)-0518"), "{}", said(&app));
+
+    // The text form names it, and the name draws it again to the point.
+    let script = app.agent_script();
+    assert!(script.omitted.is_empty(), "{:?}\n{}", script.omitted, script.text);
+    assert!(script.text.lines().any(|l| l.starts_with("airfoil ") && l.contains("library=") && l.contains("SC(2)-0610")), "{}", script.text);
+    let Some(mut rebuilt) = headless_app() else { return };
+    frame(&mut rebuilt, Vec::new());
+    for line in script.text.lines().filter(|l| !l.starts_with('#')) {
+        rebuilt.run_command(line);
+    }
+    assert_eq!(the_airfoil(&rebuilt).1.shape, airfoil.shape, "{}\n{}", script.text, said(&rebuilt));
+    assert_eq!(drawn_by_label(&rebuilt), drawn_by_label(&app), "{}", script.text);
+
+    // The list finds a section by a part of its name, and Enter takes the first shown.
+    let library = app.airfoil_sections().clone();
+    let ctx = app.egui_ctx.clone();
+    let key = egui::Id::new("the library's list under test");
+    let list = |events: Vec<egui::Event>| -> Option<ShapeChoice> {
+        let mut choice = None;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| choice = shape_list(ui, &library, &airfoil.shape, key));
+        choice
+    };
+    assert_eq!(list(Vec::new()), None);
+    assert_eq!(list(vec![egui::Event::Text("nlf".to_string())]), None);
+    let Some(ShapeChoice::Shape(AirfoilShape::Points { name, points, .. })) = list(vec![crate::app_tests::key(egui::Key::Enter)]) else {
+        panic!("Enter takes the first laminar-flow section")
+    };
+    assert_eq!((name.as_str(), points.len()), ("NLF(1)-0215F", 61));
+}
+
 /// **Adding one selects it, so Extrude is the next key** (§7): the new airfoil's row is the
 /// block in hand, and the extrude made straight after reads its loop with nothing picked.
 #[test]

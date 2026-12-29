@@ -587,10 +587,10 @@ mod tests {
     /// The points of the bundled sections that [`stand_offs`] finds, each read a third time on
     /// the page image, large, and found to be what the table prints: the file, and the point.
     ///
-    /// They are all in the four tables printed to five and six places at forty-odd stations,
-    /// where a cubic through stations that far apart misses the curve by more than so fine a
-    /// rounding allows; none is off by more than two in the fourth place. The tables at a
-    /// hundred and three stations have none.
+    /// They are all in the four tables printed to five and six places at thirty to forty-five
+    /// stations a side, where a cubic through stations that far apart misses the curve by more
+    /// than so fine a rounding allows; none stands off by more than 0.0004 of the chord. The
+    /// other twenty-three tables have none.
     const READ_AGAIN: &[(&str, f64, f64)] = &[
         ("ms1-0313.dat", 0.025, 0.03445),
         ("ms1-0313.dat", 0.0375, 0.041872),
