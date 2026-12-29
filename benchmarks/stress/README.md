@@ -108,3 +108,16 @@ of one to four cases, and in 1.5 to 1.8 s launched alone, all in the same progra
 application's first seconds are slower for has not been found. Until it is, a build time is
 comparable only with one taken at the same place in the same run, which is why `--only` still
 builds everything, and a part built first thing in a new window takes longer than its row says.
+
+**The draft frame of some cases is one of two times.** In about one case in six a draft frame
+of 720 pixels takes 13 ms in one run and 22 ms in the next, in the same program on an idle
+machine: `count-sweep-degree-04` read 22.6, 13.8, 21.7 and 13.3 ms in four runs, and
+`count-blend-64`, `part-bracket` and `count-loft-sections-2` move the same way. That is more
+than the column's floor, so a run may call two or three draft frames slower or faster that are
+neither. Why has not been found. A draft frame reported on its own, in a case whose row reads
+near one of those times, is worth a second run before it is believed.
+
+**Measure a baseline with nothing else building.** The run takes half an hour and every core.
+A build of another checkout beside it doubled the shader columns of the cases it fell on. When
+the machine cannot be kept still, run twice and hold the second to the first: what the two
+disagree on, other than the draft frames above, was the other program.
