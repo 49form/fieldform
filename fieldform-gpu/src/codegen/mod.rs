@@ -1907,7 +1907,7 @@ fn generate_inner(
     ]
     .join("\n");
     let prelude = prelude();
-    let reads_short = body_reads_short(graph, &bodies);
+    let reads_short = body_reads_short(document, graph, &bodies);
     let source = format!(
         "{prelude}\n\
          // ---- generated from the composition graph ----\n\
@@ -5584,6 +5584,10 @@ fn normal_function(
             // `field_normal` is what the marcher reads, so the *unwarped* body's normal was
             // lighting an attracted surface. `attract_normal` applies `Dg^T`, which is what a
             // warped gradient actually is.
+            //
+            // **At this node's own point, `{p}`, and not at `p{inner}`**, which is where the
+            // pull carried it and where the body below is read. The warp's factors are those of
+            // the distance from the curve to the point asked about, as the kernel has them.
             Node::Attract { input, toward, .. } => {
                 let c = curves
                     .iter()
@@ -5596,7 +5600,7 @@ fn normal_function(
                         value_of(&slot, (*input, inner))?
                     ),
                     format!(
-                        "attract_normal({c}u, p{inner}, params[{st}], params[{fo}], {})",
+                        "attract_normal({c}u, {p}, params[{st}], params[{fo}], {})",
                         normal_of(&slot, (*input, inner))?
                     ),
                 )
@@ -8733,17 +8737,33 @@ impl PatternLoop {
 /// the rate there, so `open_and_lit` measures it, at the pixels these bodies own and at no
 /// others. A body is counted by what it is made of, so a written field under a boolean, a
 /// blend or an offset is measured as one that is a body itself.
-fn body_reads_short(graph: &Graph, bodies: &[NodeId]) -> String {
+///
+/// **And a body that shows the inside of a pattern that reads its join**
+/// (`fieldform_field::pattern_shows_its_inside`): a ring of blades shelled reads the distance
+/// beside its outer face and its form over the divisor beside its inner one, and one scale for
+/// the part is wrong on one of them. Such a body is measured too. It is no reason for the
+/// floor's shadow to be had from hits alone, which is the part's second answer and a written
+/// field's only.
+fn body_reads_short(document: &fieldform_scene::Document, graph: &Graph, bodies: &[NodeId]) -> String {
+    let written = |root: &NodeId| {
+        graph.subtree_of(*root).iter().any(|id| matches!(graph.node(*id), Some(Node::Expression { .. })))
+    };
+    let shows_inside = |root: &NodeId| {
+        graph.subtree_of(*root).iter().any(|id| {
+            let Some(node @ Node::Pattern { .. }) = graph.node(*id) else { return false };
+            fieldform_field::PatternLayout::of(document, graph, *id).is_ok_and(|layout| {
+                fieldform_field::pattern_shows_its_inside(document, graph, *id, &layout, fillet_radius(document, node))
+            })
+        })
+    };
     let short: Vec<String> = bodies
         .iter()
         .enumerate()
-        .filter(|(_, root)| {
-            graph.subtree_of(**root).iter().any(|id| matches!(graph.node(*id), Some(Node::Expression { .. })))
-        })
+        .filter(|(_, root)| written(root) || shows_inside(root))
         .map(|(i, _)| format!("body == {i}u"))
         .collect();
-    let any = !short.is_empty();
-    let test = if any { short.join(" || ") } else { "false".to_string() };
+    let any = bodies.iter().any(written);
+    let test = if short.is_empty() { "false".to_string() } else { short.join(" || ") };
     // The floor's shadow is marched past every body at once, so it asks of the part.
     format!("fn body_reads_short(body: u32) -> bool {{\n    return {test};\n}}\nfn part_reads_short() -> bool {{\n    return {any};\n}}\n")
 }

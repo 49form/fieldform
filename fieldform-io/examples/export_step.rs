@@ -2,9 +2,9 @@
 // Copyright (c) 2026 49form
 //! A part written as STEP by retracing its blocks, and the result measured against the field.
 //!
-//! **Phase 0 of `.claude/specs/step-export-spec.md`: a test of the idea, not the exporter.** A
-//! field has no faces, so the usual way to write one as a B-rep is to fit sheets over its zero
-//! set, which is slow and gives a patchwork. But a part here is not only a field: it is a graph
+//! **Phase 0 of the STEP export design, a draft kept outside the repository: a test of the
+//! idea, not the exporter.** A field has no faces, so the usual way to write one as a B-rep is
+//! to fit sheets over its zero set, which is slow and gives a patchwork. But a part here is not only a field: it is a graph
 //! of blocks most of which are ordinary CAD features driven by NURBS curves. So this walks the
 //! graph and asks the kernel for the same feature -- a sphere for a sphere, the profile's own
 //! curves swept for an extrude, turned for a revolve -- and combines them with the kernel's

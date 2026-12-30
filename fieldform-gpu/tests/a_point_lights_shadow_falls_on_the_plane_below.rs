@@ -13,18 +13,27 @@ use nalgebra::{Point3, Vector3};
 const SIZE: u32 = 360;
 
 fn camera() -> Camera {
-    Camera::looking_at(
-        Point3::new(0.0, -150.0, 60.0),
-        Point3::origin(),
-        Vector3::z(),
-        (Point3::new(0.0, 0.0, 10.0), 40.0),
-        45.0,
-        1.0,
-    )
+    camera_about((Point3::new(0.0, 0.0, 10.0), 40.0))
 }
+
+/// The camera, told that every surface lies inside `scene`.
+fn camera_about(scene: (Point3<f64>, f64)) -> Camera {
+    Camera::looking_at(Point3::new(0.0, -150.0, 60.0), Point3::origin(), Vector3::z(), scene, 45.0, 1.0)
+}
+
+/// The sphere that just holds the part, which is a ball of 10 mm about `(0, 0, 20)`.
+const TIGHT: ([f64; 3], f64) = ([0.0, 0.0, 20.0], 10.25);
 
 /// The still of the sphere over the plane, with a catcher whose shadow is `darkness` dark, or none.
 fn frame(darkness: Option<f64>) -> Result<Vec<u8>, RenderError> {
+    frame_of(darkness, false, 5.0, camera())
+}
+
+/// The same through `camera`, its shadow as soft as a light `falloff` wide makes it; and with
+/// `bounded` the shader is told the sphere every surface lies inside, as the application tells it
+/// for a part with no unbounded body: the floor's shadow is then marched only where that sphere
+/// could shade the plane.
+fn frame_of(darkness: Option<f64>, bounded: bool, falloff: f64, mut camera: Camera) -> Result<Vec<u8>, RenderError> {
     let lit = ParamRef::Literal;
     let mut g = Graph::empty();
     g.add(Node::Sphere { centre: Place::At([lit(0.0), lit(0.0), lit(20.0)]), radius: lit(10.0) });
@@ -40,7 +49,7 @@ fn frame(darkness: Option<f64>) -> Result<Vec<u8>, RenderError> {
         })
         .collect();
     renderer.set_params(&values);
-    let mut camera = camera();
+    camera.start_at_scene = bounded;
     camera.occlusion = Some(Occlusion::for_scene(Vector3::new(-0.3, -0.4, 0.86), 40.0));
     let light = [0.0, 0.0, 100.0];
     camera.shadows = darkness.map(|darkness| {
@@ -52,8 +61,9 @@ fn frame(darkness: Option<f64>) -> Result<Vec<u8>, RenderError> {
             centre: Point3::origin(),
             radius: 200.0,
             darkness,
-            // The block's own default: soft-edged, and faded over fifty millimetres from what casts it.
-            falloff: 5.0,
+            // Five is the block's own default: soft-edged, and faded over fifty millimetres from
+            // what casts it.
+            falloff,
             lights,
             count: 1,
         }
@@ -100,4 +110,52 @@ fn a_point_lights_shadow_falls_on_the_plane_below_and_nowhere_else() {
     // A catcher whose shadow has no darkness darkens nothing.
     let under_faded = brightness_at(&faded, 0.0, -7.0);
     assert!(under_faded.abs_diff(under_plain) <= 6, "a shadow nought dark reads {under_faded} against {under_plain}");
+}
+
+/// **The floor's shadow marched only where the part could shade it is the shadow marched whole.**
+/// Told the sphere the part lies inside, the catcher reads the field only along the stretch of
+/// each ray that the sphere is near enough to darken, and reads nothing at all for a point of the
+/// plane no such stretch reaches. The picture is the one it was: the same dark under the ball, the
+/// same soft edge, and the plane clear of it untouched.
+///
+/// **With the sphere that just holds the ball, and a light wide enough to shade well outside it.**
+/// A soft shadow darkens the plane where a ray passes near the part without meeting it, so the
+/// stretch reaches out of the sphere by the ray's own length over the softness. In a roomy sphere
+/// under a sharp light, a stretch cut off at the sphere itself drew the same picture, and this
+/// test could not tell the two apart; here the edge is mostly outside the sphere's own shadow.
+#[test]
+fn the_floors_shadow_marched_in_its_span_is_the_shadow_marched_whole() {
+    let about = || camera_about((Point3::from(TIGHT.0), TIGHT.1));
+    // Fifty wide a hundred up: the softest a shadow is drawn.
+    let falloff = 50.0;
+    let whole = match frame_of(Some(0.9), false, falloff, about()) {
+        Ok(rgba) => rgba,
+        Err(RenderError::NoAdapter) => return,
+        Err(e) => panic!("the frame would not draw: {e}"),
+    };
+    let spanned = frame_of(Some(0.9), true, falloff, about()).expect("draws");
+    let plain = frame_of(None, true, falloff, about()).expect("draws");
+    // Not vacuous: there is a shadow, most of it the soft edge that is neither dark nor clear.
+    let sum = |rgba: &[u8], i: usize| rgba[i] as i32 + rgba[i + 1] as i32 + rgba[i + 2] as i32;
+    let (mut dark, mut edge) = (0, 0);
+    let (mut worst, mut apart) = (0, 0);
+    // The plane alone: a pixel the ball covers is the ball's, and a camera that starts its rays at
+    // the eye, as the whole march's does, draws a ball this near its sphere differently.
+    let ground = [plain[0], plain[1], plain[2]];
+    for i in (0..whole.len()).step_by(4) {
+        if plain[i..i + 3] != ground {
+            continue;
+        }
+        let fall = sum(&plain, i) - sum(&whole, i);
+        dark += usize::from(fall > 150);
+        edge += usize::from((20..=150).contains(&fall));
+        let off = (0..3).map(|c| (whole[i + c] as i32 - spanned[i + c] as i32).abs()).max().unwrap_or(0);
+        worst = worst.max(off);
+        apart += usize::from(off > 2);
+    }
+    assert!(edge > 2000, "a shadow with a wide soft edge: {dark} dark pixels and {edge} on its edge");
+    // A reading is taken at other places along a ray that starts where the stretch begins, so a
+    // pixel of the soft edge may differ by a level or two; none by as much as would show.
+    assert!(worst <= 6, "a pixel differs by {worst} of 255 between the two marches");
+    assert!(apart * 20 < edge, "{apart} pixels differ by more than 2 of 255, of {edge} on the edge");
 }

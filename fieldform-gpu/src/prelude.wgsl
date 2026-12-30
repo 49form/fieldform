@@ -9519,9 +9519,13 @@ fn attract_stretch(strength: f32) -> f32 {
 //
 // `along` is the zero vector at a joint or an end, where the curve has no one direction. That
 // is a real distinction rather than a missing value -- see `Nearest::along` on the CPU side.
+//
+// `within` is whether the curve comes within the reach the search was given. Where it does not,
+// the search stopped as soon as that was known and `point` is not the nearest.
 struct CurveHit {
     point: vec3<f32>,
     along: vec3<f32>,
+    within: bool,
 }
 
 // The nearest point on a curve's spine to `p`, and the curve's direction there.
@@ -9534,13 +9538,27 @@ struct CurveHit {
 // The nearest *point* rather than the nearest distance, which is why this is not
 // `pipe_distance` with one line changed: that one stays in squared distances and never has to
 // say where. The CPU keeps the same two searches apart, for the same reason.
-fn closest_on_curve(index: u32, p: vec3<f32>) -> CurveHit {
+//
+// **Only as far as `reach`, which is as far as an attractor acts.** Past its falloff the warp is
+// the identity whatever the nearest point is, so a search told the reach stops at the spine's
+// box where the point is further than that from all of it, and rules out every stretch that is
+// (`nearest_segment_within`). Searched to the end, a ring of six bodies each drawn toward a curve
+// walked six spines at every reading of every ray, for the one or two the point was in reach of:
+// a vase's moving frame was 107 ms, and 37 with the search stopped. Within reach the segment
+// found is the one the whole search finds, by the same tie rule, so no value moves.
+fn closest_on_curve(index: u32, p: vec3<f32>, reach: f32) -> CurveHit {
     let span = curve_spans[index];
     var hit: CurveHit;
     hit.point = curve_points[span.start].xyz;
     hit.along = vec3<f32>(0.0);
+    hit.within = true;
     if span.count > 1u {
-        let near = nearest_segment(span, p);
+        let cap = reach * reach;
+        let near = nearest_segment_within(span, p, cap);
+        if near.d2 >= cap {
+            hit.within = false;
+            return hit;
+        }
         hit.point = near.q;
         let ab = curve_points[span.start + near.i + 1u].xyz - curve_points[span.start + near.i].xyz;
         let denom = dot(ab, ab);
@@ -9558,7 +9576,11 @@ fn attract_point(index: u32, p: vec3<f32>, strength: f32, falloff: f32) -> vec3<
     if span.count == 0u || falloff <= 0.0 || strength == 0.0 {
         return p;
     }
-    let away = p - closest_on_curve(index, p).point;
+    let hit = closest_on_curve(index, p, falloff);
+    if !hit.within {
+        return p;
+    }
+    let away = p - hit.point;
     let x = clamp(length(away) / falloff, 0.0, 1.0);
     return p + away * (strength * (1.0 - x * x * (3.0 - 2.0 * x)));
 }
@@ -9575,7 +9597,12 @@ fn attract_point(index: u32, p: vec3<f32>, strength: f32, falloff: f32) -> vec3<
 // `fieldform_field::attract::warp_normal` is the same arithmetic, and the two must agree: this
 // is what lights the surface on screen, and that is what a mesh or a measurement would use.
 // `an_attracted_surface_faces_where_its_own_field_says_it_does` holds the CPU side against the
-// field's own gradient; nothing holds this one except being the same six lines.
+// field's own gradient, and `a_body_drawn_toward_a_curve_is_drawn_where_its_field_is` holds this
+// one to that on the card.
+//
+// **`p` is the point asked about, before the pull.** The factors are those of its distance from
+// the curve. Handed the point the pull carried it to, which is further out, this turned every
+// pulled surface's normal by the wrong amounts: 13.7 degrees at the worst on a ball.
 fn attract_normal(
     index: u32,
     p: vec3<f32>,
@@ -9587,7 +9614,10 @@ fn attract_normal(
     if span.count == 0u || falloff <= 0.0 || strength == 0.0 {
         return inner;
     }
-    let hit = closest_on_curve(index, p);
+    let hit = closest_on_curve(index, p, falloff);
+    if !hit.within {
+        return inner;
+    }
     let away = p - hit.point;
     let d = length(away);
     // On the curve there is no radial direction, and beyond the reach the warp is the identity.

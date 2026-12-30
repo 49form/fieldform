@@ -731,7 +731,8 @@ fn build() -> Vec<Command> {
         op("notebook.sections", "notebook", "Notebook sections")
             .hint("The block list's sections, one edit a line: `notebook add=\"Wheels\" after=\"Frame\"`, \
                    `rename=\"Frame\" to=\"Chassis\"`, `move=\"Wheels\" by=-1`, `collapse=` or `expand=`, \
-                   `put=\"Sphere_0\" into=\"Wheels\"`, `delete=\"Wheels\"`."),
+                   `put=\"Sphere_0\" into=\"Wheels\"`, `delete=\"Wheels\"`. New blocks go to the active \
+                   section: the last one added, or `active=\"Frame\"`."),
         op("block.rename", "rename", "Rename...").menu(EDIT, 1).when(something_selected)
             .keys(&["F2"])
             .hint("A new name for the selected row, typed into the row. From the console any row by \

@@ -300,12 +300,20 @@ impl Notebook {
     pub fn assign(&mut self, row: SectionRow, section: NotebookSectionId) -> Result<(), SectionError> {
         self.materialise();
         self.index(section)?;
-        self.members.retain(|m| m.row != row);
-        if section != self.home() {
-            self.members.push(SectionMember { row, section });
-            self.members.sort_by_key(|m| m.row);
-        }
+        self.assign_all([(row, section)]);
         Ok(())
+    }
+
+    /// Puts each row under the section beside it, sorting once however many there are: an import
+    /// brings hundreds. A section that is not there takes nothing.
+    pub fn assign_all(&mut self, rows: impl IntoIterator<Item = (SectionRow, NotebookSectionId)>) {
+        self.materialise();
+        let put: std::collections::HashMap<SectionRow, NotebookSectionId> =
+            rows.into_iter().filter(|(_, section)| self.index(*section).is_ok()).collect();
+        let home = self.home();
+        self.members.retain(|m| !put.contains_key(&m.row));
+        self.members.extend(put.into_iter().filter(|(_, s)| *s != home).map(|(row, section)| SectionMember { row, section }));
+        self.members.sort_by_key(|m| m.row);
     }
 
     /// The section a deleted one's released rows go to: the one above it, or below if it was

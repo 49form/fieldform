@@ -688,7 +688,7 @@ mod tests {
         std::fs::write(folder.0.join("b-wing.dat"), lens_file("My wing", 0.06)).unwrap();
         std::fs::write(folder.0.join("a-untitled.TXT"), lens_file("", 0.04)).unwrap();
         std::fs::write(folder.0.join("broken.dat"), "Broken\n0 0\n1 x\n").unwrap();
-        std::fs::write(folder.0.join("notes.md"), "not a section").unwrap();
+        std::fs::write(folder.0.join("notes.csv"), "not a section").unwrap();
         std::fs::write(folder.0.join("clash.dat"), lens_file("NACA 0012", 0.05)).unwrap();
         let library = AirfoilLibrary::load(Some(&folder.0));
         let yours: Vec<&str> = library.offered(YOURS, "").map(|e| e.name.as_str()).collect();

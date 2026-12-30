@@ -872,6 +872,7 @@ pub const VERBS: &[Verb] = &[
         op: "notebook.sections",
         keys: Keys::Declared {
             reads: &[
+                switch("active"),
                 switch("add"),
                 switch("after"),
                 switch("rename"),

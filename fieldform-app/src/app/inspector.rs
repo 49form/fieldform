@@ -969,6 +969,7 @@ impl App {
                     }
                 });
                 }
+                self.layout.rows.begin(ui.max_rect().left());
                 egui::ScrollArea::vertical().id_salt("blocks").scroll_source(if graph_here { egui::scroll_area::ScrollSource::NONE } else { egui::scroll_area::ScrollSource::ALL }).show(ui, |ui| {
 
                 if graph_here {
@@ -1066,6 +1067,7 @@ impl App {
                     if section.collapsed {
                         continue;
                     }
+                    let from = ui.cursor().min;
                     for &i in &members {
                         let row = &rows[i];
                         let first_of_branch =
@@ -1078,6 +1080,12 @@ impl App {
                             self.put_block_in_section(&crate::blocks::list::Block::Node(dragged.id), section.id);
                         }
                         self.block_row(ui, row, nesting, None);
+                    }
+                    // A click on a row, whatever in it the click was for, is work in its section, and
+                    // what is made next goes there.
+                    let to = egui::pos2(ui.max_rect().right().max(self.layout.rows.edge().unwrap_or(from.x)), ui.cursor().min.y);
+                    if crate::app::notebook_sections::clicked_in(ui, egui::Rect::from_min_max(from, to)) {
+                        self.activate_section(section.id);
                     }
                 }
                 if ui
@@ -1165,6 +1173,11 @@ impl App {
                 // this" question has the right answer.
                 self.record_parameter_edits();
                 });
+                // The rows are drawn to the edge the frame before found; where it has moved,
+                // they are drawn again to this one.
+                if self.layout.rows.end() {
+                    ui.ctx().request_repaint();
+                }
     }
 }
 

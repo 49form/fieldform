@@ -160,8 +160,23 @@ impl App {
         self.splash_shown = false;
         self.material_gesture = None;
         self.gesture = None;
+        // **In a section of its own, at the foot of the notebook and named after it** (backlog item
+        // 231), so that two or three are told apart from the start. The active section stays where
+        // it was: what is made next is the person's own work and not part of the extension.
+        let before = self.doc.notebook.clone();
+        let mut book = before.clone();
+        let under = match book.add(None, label) {
+            Ok(section) => section,
+            Err(why) => {
+                self.warn(format!("{label} was not inserted: {why}"));
+                return;
+            }
+        };
+        book.assign_all(prepared.rows().into_iter().map(|row| (row, under)));
+        let heading = book.sections.iter().find(|s| s.id == under).map(|s| s.name.clone()).unwrap_or_default();
         prepared.write_geometry(&mut self.doc);
-        let commands = std::mem::take(&mut prepared.commands);
+        let mut commands = std::mem::take(&mut prepared.commands);
+        commands.push(Box::new(fieldform_ops::SetNotebook::new(before, book)));
         if let Err(e) = self.stack.execute(&mut self.doc, Box::new(Batch::new("extension.insert", commands))) {
             prepared.unwrite_geometry(&mut self.doc);
             self.warn(format!("{label} was not inserted: {e}"));
@@ -180,7 +195,7 @@ impl App {
         let blocks = prepared.nodes.len();
         let numbers = def.doc.parameters.len();
         let mut said = format!(
-            "Inserted {label}: {blocks} block{}{}",
+            "Inserted {label} under {heading:?}: {blocks} block{}{}",
             if blocks == 1 { "" } else { "s" },
             match numbers {
                 0 => String::new(),

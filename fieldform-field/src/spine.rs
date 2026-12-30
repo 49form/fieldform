@@ -40,6 +40,8 @@ pub struct Spine {
     /// Which of the points are the curve's own corners ([`corner_marks`]), one a point; empty
     /// where the spine was not made from a curve, and then every joint is taken for a corner.
     corners: Vec<bool>,
+    /// The box the points lie in, least corner and greatest; `None` for a spine of no points.
+    bounds: Option<(Point3<f64>, Point3<f64>)>,
 }
 
 /// Which of a walk's points are corners of the curve it walked, one a point: the curve's own
@@ -133,7 +135,10 @@ impl Spine {
             }
             cumulative.push(total);
         }
-        Self { points, cumulative, corners: Vec::new() }
+        let bounds = points.first().map(|first| {
+            points.iter().fold((*first, *first), |(lo, hi), p| (lo.inf(p), hi.sup(p)))
+        });
+        Self { points, cumulative, corners: Vec::new(), bounds }
     }
 
     /// The polyline's points in order, millimetres; a closed curve's last repeats its first.
@@ -213,6 +218,23 @@ impl Spine {
         let length = self.cumulative.get(i + 1).copied().unwrap_or(0.0) - self.cumulative[i];
         let fraction = if length > 0.0 { ((arc - self.cumulative[i]) / length).clamp(0.0, 1.0) } else { 0.0 };
         (i, fraction)
+    }
+
+    /// [`Spine::nearest`] for a reader that does nothing with a spine further than `reach` from
+    /// `p`: `None` where the spine's box says all of it is, without a segment being looked at,
+    /// and for an empty spine.
+    ///
+    /// An attractor's, whose warp is the identity past its falloff whatever the nearest point
+    /// is. A body drawn toward a curve is read at every point a mesher or a ray asks of it, and
+    /// nearly all of those are out of the curve's reach. Where the box is in reach the answer is
+    /// `nearest`'s own, which may itself be further than `reach`.
+    pub fn nearest_within(&self, p: Point3<f64>, reach: f64) -> Option<Nearest> {
+        let (lo, hi) = self.bounds?;
+        let outside: f64 = (0..3).map(|k| (lo[k] - p[k]).max(p[k] - hi[k]).max(0.0).powi(2)).sum();
+        if outside > reach * reach {
+            return None;
+        }
+        self.nearest(p)
     }
 
     /// The nearest point on the spine to `p`, how far it is, and how far along.
@@ -342,6 +364,56 @@ mod tests {
             Point3::new(10.0, 0.0, 0.0),
             Point3::new(20.0, 0.0, 0.0),
         ])
+    }
+
+    /// **A search stopped at its reach misses nothing within it.** Where it answers, the answer
+    /// is the whole search's; where it does not, the whole search's nearest point is further
+    /// than the reach. And it does stop: most of the points about a bent spine, asked with a
+    /// short reach, are answered without a segment looked at.
+    #[test]
+    fn a_search_stopped_at_its_reach_misses_nothing_within_it() {
+        // A quarter turn of 40 mm radius in the XY plane, lifted as it goes.
+        let spine = Spine::new(
+            (0..=48)
+                .map(|i| {
+                    let a = f64::from(i) / 48.0 * std::f64::consts::FRAC_PI_2;
+                    Point3::new(40.0 * a.cos(), 40.0 * a.sin(), 6.0 * a)
+                })
+                .collect(),
+        );
+        for reach in [0.5, 4.0, 15.0, 60.0] {
+            let (mut stopped, mut answered) = (0, 0);
+            for i in 0..21 {
+                for j in 0..21 {
+                    for k in 0..9 {
+                        let p = Point3::new(
+                            f64::from(i) * 7.0 - 60.0,
+                            f64::from(j) * 7.0 - 60.0,
+                            f64::from(k) * 7.0 - 25.0,
+                        );
+                        let whole = spine.nearest(p).expect("a spine of points");
+                        match spine.nearest_within(p, reach) {
+                            Some(found) => {
+                                assert_eq!(found, whole, "at {p:?}, reach {reach}");
+                                answered += 1;
+                            }
+                            None => {
+                                assert!(whole.distance > reach, "{p:?} is {} from the spine, within {reach}", whole.distance);
+                                stopped += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(answered > 0, "reach {reach}: some point is within the box");
+            if reach < 20.0 {
+                assert!(stopped > answered, "reach {reach}: {stopped} stopped, {answered} searched");
+            }
+        }
+        assert!(Spine::default().nearest_within(Point3::origin(), 5.0).is_none(), "an empty spine");
+        let point = Spine::new(vec![Point3::new(1.0, 2.0, 3.0)]);
+        assert!(point.nearest_within(Point3::new(1.0, 2.0, 6.0), 4.0).is_some());
+        assert!(point.nearest_within(Point3::new(1.0, 2.0, 9.0), 4.0).is_none());
     }
 
     #[test]

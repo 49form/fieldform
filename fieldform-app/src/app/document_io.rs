@@ -33,6 +33,7 @@ impl App {
         self.active_cage = *doc.cages.keys().next().expect("with_cage inserts one");
         self.active_part = active_part;
         self.doc = doc;
+        self.start_sections_afresh();
         // No path, so the next Save asks for one. Carrying the old document's path forward
         // would make Save overwrite a file this document was never opened from.
         self.saving.file = None;
@@ -112,8 +113,18 @@ impl App {
                     None => doc.add_cage(Cage::cube_of(DEFAULT_BODY_MM)),
                 };
 
+                // **A Tessellate block of a document just opened waits to be asked** (the owner's
+                // ruling). Left active it started on the open, on every core, beside a viewport
+                // somebody was trying to turn, for a mesh nobody had asked for in this sitting:
+                // one at Fine ran two and a half minutes without ending. So each is switched off
+                // as it is read, and its box or its Run is what starts it. Said below by name,
+                // since a block that ran by itself the last time and does not now is otherwise a
+                // block that looks broken.
+                let held = hold_tessellations(&mut doc);
+
                 self.note_document_replaced();
                 self.doc = doc;
+                self.start_sections_afresh();
                 self.active_part = part;
                 self.active_cage = cage;
                 // A document being opened is waited for whole, so its shader's pipelines are
@@ -177,7 +188,9 @@ impl App {
                 self.settle_curves_on_points();
                 self.rebuild_curve_display();
                 self.rebuild_render_resources();
-                // What is in memory is exactly what was read, so nothing is pending.
+                // What is in memory is what was read, so nothing is pending. A Tessellate block
+                // held above is no edit either: the next open would hold it again, so a save
+                // that wrote it switched off wrote nothing the file's reader would not have.
                 self.mark_replaced();
                 if let Some((center, radius)) = self.scene_bounds() {
                     self.camera.frame(center, radius);
@@ -199,6 +212,9 @@ impl App {
                 match self.compile_error() {
                     Some(why) => self.warn(format!("Opened {} — {why}", file_name(&path))),
                     None => self.say(format!("Opened {}", file_name(&path))),
+                }
+                if let Some(words) = held_words(&held) {
+                    self.say(words);
                 }
             }
             Err(e) => self.warn(e.to_string()),
@@ -642,6 +658,38 @@ impl App {
         // Whatever ran consumed it; one that returned before asking must not leave it set for
         // the next, unrelated, discard.
         self.saving.discard_answered = false;
+    }
+}
+
+/// Switches off every Tessellate block of a document being opened, and answers the names of
+/// the ones that were on.
+fn hold_tessellations(doc: &mut Document) -> Vec<String> {
+    doc.tessellations
+        .iter_mut()
+        .filter(|t| t.active)
+        .map(|t| {
+            t.active = false;
+            t.title().to_string()
+        })
+        .collect()
+}
+
+/// What the console says of the blocks [`hold_tessellations`] switched off, or `None` for none.
+///
+/// **Said, not warned**: nothing is wrong, and a warning stops a script that was not told to
+/// keep going.
+fn held_words(held: &[String]) -> Option<String> {
+    match held {
+        [] => None,
+        [one] => Some(format!(
+            "{one} is switched off, as a Tessellate block is when its document opens: tick its \
+             box or press Run to mesh"
+        )),
+        many => Some(format!(
+            "{} are switched off, as a Tessellate block is when its document opens: tick a box \
+             or press Run to mesh",
+            many.join(", ")
+        )),
     }
 }
 

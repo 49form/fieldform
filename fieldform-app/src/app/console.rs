@@ -59,36 +59,39 @@ impl App {
 
     /// The command line, wherever it is put: one field with one id in either layout, so the
     /// history, completion and Tab behave the same in both.
+    ///
+    /// **An empty hint is no hint.** Handed to egui it is still one, and an empty field with a
+    /// hint has its caret where the hint begins, at the field's left however the field is
+    /// aligned: on the wrong side of the prompt, half the window from where the typing went.
     pub(crate) fn console_edit<'a>(&'a mut self, hint: &'a str) -> egui::TextEdit<'a> {
-        egui::TextEdit::singleline(&mut self.console.input)
+        let edit = egui::TextEdit::singleline(&mut self.console.input)
             .id(CONSOLE_INPUT_ID.with("console"))
             .desired_width(f32::INFINITY)
-            .hint_text(hint)
-            .font(egui::TextStyle::Monospace)
+            .font(egui::TextStyle::Monospace);
+        if hint.is_empty() { edit } else { edit.hint_text(hint) }
     }
 
-    /// The last `count` lines the console said, oldest first, and what it is doing now.
-    pub(crate) fn console_lines(&self, ui: &mut egui::Ui, count: usize) {
+    /// The last `count` lines the console said, oldest first, and what it is doing now, each with
+    /// its ink.
+    pub(crate) fn console_said(&self, visuals: &egui::Visuals, count: usize) -> Vec<(String, egui::Color32)> {
         let from = self.console.log.len().saturating_sub(count);
-        for line in self.console.log.iter().skip(from) {
+        let said = self.console.log.iter().skip(from).map(|line| {
             let shown = if line.said > 1 {
                 format!("{}  \u{00d7} {}", line.text, line.said)
             } else {
                 line.text.clone()
             };
-            let text = egui::RichText::new(shown).monospace();
-            if line.ok {
-                ui.label(text.weak());
-            } else {
-                ui.label(text.color(ui.visuals().warn_fg_color));
-            }
-        }
-        // The one line that is rewritten rather than added to.
-        if let Some(doing) = &self.console.progress {
-            ui.label(egui::RichText::new(doing).monospace().color(ui.visuals().strong_text_color()));
-        }
-        if let Some(compiling) = &self.console.compiling {
-            ui.label(egui::RichText::new(compiling).monospace().color(ui.visuals().strong_text_color()));
+            (shown, if line.ok { visuals.weak_text_color() } else { visuals.warn_fg_color })
+        });
+        // And the lines that are rewritten rather than added to.
+        let doing = self.console.progress.iter().chain(&self.console.compiling);
+        said.chain(doing.map(|line| (line.clone(), visuals.strong_text_color()))).collect()
+    }
+
+    /// [`Self::console_said`], a label a line.
+    pub(crate) fn console_lines(&self, ui: &mut egui::Ui, count: usize) {
+        for (text, ink) in self.console_said(ui.visuals(), count) {
+            ui.label(egui::RichText::new(text).monospace().color(ink));
         }
     }
 

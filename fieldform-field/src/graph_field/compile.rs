@@ -3522,7 +3522,9 @@ impl GraphField {
             // untouched, which is the honest answer to being drawn toward nothing. Not an
             // error, because a curve can legitimately be a single point mid-edit.
             Op::Attract { input, spine, strength, falloff, stretch } => {
-                let warped = match spine.nearest(p) {
+                // Asked only as far as the falloff reaches: past it the warp is the identity, and
+                // most of what is asked of an attracted body is.
+                let warped = match spine.nearest_within(p, *falloff) {
                     Some(n) => crate::attract::warp_point(p, n.point, *strength, *falloff),
                     None => p,
                 };
@@ -3756,7 +3758,13 @@ impl GraphField {
             // whatever this returns is the rule the GPU has to match, and a `None` here left
             // the two sides free to disagree about which way a surface faced.
             Op::Attract { input, spine, strength, falloff, .. } => {
-                let nearest = spine.nearest(p)?;
+                if spine.is_empty() {
+                    return None;
+                }
+                // Out of the falloff's reach nothing is warped and nothing is turned.
+                let Some(nearest) = spine.nearest_within(p, *falloff) else {
+                    return self.normal_in(*input, p, gap);
+                };
                 let warped = crate::attract::warp_point(p, nearest.point, *strength, *falloff);
                 let inner = self.normal_in(*input, warped, gap)?;
                 Some(crate::attract::warp_normal(

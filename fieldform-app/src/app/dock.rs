@@ -143,6 +143,8 @@ pub(crate) struct Docked {
     /// By [`Pane`]'s order; `None` for one that floats or is put away.
     pub(crate) cards: [Option<egui::Rect>; 3],
     pub(crate) clear: egui::Rect,
+    /// How much of each card's width is there for contents wider than the panel's own.
+    pub(crate) grown: [f32; 3],
 }
 
 /// The height at the top of the window that is the menu's alone: no panel docks, floats or snaps
@@ -157,10 +159,16 @@ pub(crate) fn below_menu(mut screen: egui::Rect) -> egui::Rect {
 
 /// The docked panels of `screen`. The sides come first, so that they run the whole height and the
 /// top and bottom lie between them. On one edge the shelf is the outermost.
-pub(crate) fn docked_layout(places: &[Place; 3], open: [bool; 3], screen: egui::Rect) -> Docked {
+///
+/// A panel at a side whose contents are wider than it by `over` is that much wider, inward: at
+/// the right it would otherwise grow off the window, and what keeps clear of the panels would run
+/// under it at either. [`Docked::grown`] says by how much, since the contents are still laid out
+/// by the panel's own width, or it could never narrow again.
+pub(crate) fn docked_layout(places: &[Place; 3], open: [bool; 3], over: [f32; 3], screen: egui::Rect) -> Docked {
     let mut room = screen.shrink(INSET);
     let mut clear = screen;
     let mut cards = [None; 3];
+    let mut grown = [0.0; 3];
     for side in [Dock::Left, Dock::Right, Dock::Top, Dock::Bottom] {
         for pane in [Pane::Shelf, Pane::Blocks, Pane::Graph] {
             let place = places[pane as usize];
@@ -171,10 +179,14 @@ pub(crate) fn docked_layout(places: &[Place; 3], open: [bool; 3], screen: egui::
                 Dock::Left | Dock::Right => (place.wide, screen.width() * 0.45, room.width()),
                 _ => (place.high, screen.height() * 0.5, room.height()),
             };
-            let thick = kept
+            let own = kept
                 .unwrap_or(pane.docked_size(side))
                 .clamp(pane.thinnest(side), window.max(pane.thinnest(side)))
                 .min(left.max(0.0));
+            if matches!(side, Dock::Left | Dock::Right) {
+                grown[pane as usize] = over[pane as usize].clamp(0.0, (left - own).max(0.0));
+            }
+            let thick = own + grown[pane as usize];
             let mut card = room;
             match side {
                 Dock::Left => {
@@ -201,7 +213,7 @@ pub(crate) fn docked_layout(places: &[Place; 3], open: [bool; 3], screen: egui::
             cards[pane as usize] = Some(card);
         }
     }
-    Docked { cards, clear }
+    Docked { cards, clear, grown }
 }
 
 /// A panel held by its title bar.
@@ -340,7 +352,7 @@ impl App {
 
     /// The docked panels of the window `screen`, as they are now, all of them below the menu.
     pub(crate) fn docked(&self, screen: egui::Rect) -> Docked {
-        docked_layout(&self.layout.places, self.panes_shown(), below_menu(screen))
+        docked_layout(&self.layout.places, self.panes_shown(), self.layout.over, below_menu(screen))
     }
 
     /// The panels over the viewport.
@@ -355,7 +367,7 @@ impl App {
             }
             let card = docked.cards[pane as usize];
             let (at, size) = match card {
-                Some(card) => (card.min, card.size()),
+                Some(card) => (card.min, card.size() - egui::vec2(docked.grown[pane as usize], 0.0)),
                 None if place.dock == Dock::Float => {
                     let screen = ctx.content_rect();
                     let size = place.size.min(screen.size() - egui::vec2(20.0, 20.0));
@@ -434,7 +446,19 @@ impl App {
     }
 
     fn pane_body(&mut self, ui: &mut egui::Ui, pane: Pane) {
+        // Read first: what is wider than a `Ui` widens it.
+        let own = ui.max_rect().right();
         self.pane_header(ui, pane);
+        self.pane_contents(ui, pane);
+        // What the panel and its title bar are drawn out to in the next frame.
+        let over = (ui.min_rect().right() - own).max(0.0);
+        if (self.layout.over[pane as usize] - over).abs() > 0.5 {
+            ui.ctx().request_repaint();
+        }
+        self.layout.over[pane as usize] = over;
+    }
+
+    fn pane_contents(&mut self, ui: &mut egui::Ui, pane: Pane) {
         match pane {
             Pane::Blocks => self.side_contents(ui, true),
             Pane::Graph => {
@@ -454,6 +478,16 @@ impl App {
     fn pane_header(&mut self, ui: &mut egui::Ui, pane: Pane) {
         let whole = ui.max_rect();
         let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), HEADER), egui::Sense::hover());
+        // **Drawn out to the panel's right edge, wherever its contents have pushed that** (the
+        // owner, 2026-12-29: Dock and the close "always pinned to the right hand side"). A panel
+        // grows to hold a row wider than it, and its buttons stayed where its own width ended, in
+        // the middle of the grown panel. Drawn there and not laid out there: a bar that took the
+        // room would be part of what the growth is measured from, and the panel could not narrow.
+        // Along the top or the bottom a panel is as wide as it can be, and grows out of sight.
+        let bar = match self.place(pane).dock {
+            Dock::Top | Dock::Bottom => bar,
+            _ => bar.with_max_x(bar.right() + self.layout.over[pane as usize]),
+        };
         let handle = ui
             .interact(bar, egui::Id::new(("pane_header", pane.word())), egui::Sense::click_and_drag())
             .on_hover_cursor(egui::CursorIcon::Grab);
@@ -554,7 +588,7 @@ impl App {
             let shown = side.and_then(|side| {
                 let mut places = self.layout.places;
                 places[moving.pane as usize].dock = side;
-                docked_layout(&places, self.panes_shown(), screen).cards[moving.pane as usize]
+                docked_layout(&places, self.panes_shown(), self.layout.over, screen).cards[moving.pane as usize]
             });
             if let Some(shown) = shown {
                 let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("dock_preview")));
@@ -610,17 +644,17 @@ mod tests {
     #[test]
     fn docked_panels_leave_the_rest_clear() {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
-        let docked = docked_layout(&usual_places(), [true, true, false], screen);
+        let docked = docked_layout(&usual_places(), [true, true, false], [0.0; 3], screen);
         let (blocks, graph) = (docked.cards[0].expect("blocks"), docked.cards[1].expect("graph"));
         assert_eq!(blocks, egui::Rect::from_min_max(egui::pos2(10.0, 10.0), egui::pos2(380.0, 990.0)));
         assert_eq!(graph, egui::Rect::from_min_max(egui::pos2(390.0, 730.0), egui::pos2(1590.0, 990.0)));
         assert_eq!(docked.clear, egui::Rect::from_min_max(egui::pos2(380.0, 0.0), egui::pos2(1600.0, 730.0)));
-        assert_eq!(docked_layout(&usual_places(), [false; 3], screen).clear, screen);
+        assert_eq!(docked_layout(&usual_places(), [false; 3], [0.0; 3], screen).clear, screen);
 
         // The shelf as a strip along the bottom: thinner than a panel, and outside the graph.
         let mut places = usual_places();
         places[Pane::Shelf as usize].dock = Dock::Bottom;
-        let docked = docked_layout(&places, [false, true, true], screen);
+        let docked = docked_layout(&places, [false, true, true], [0.0; 3], screen);
         let (graph, shelf) = (docked.cards[1].expect("graph"), docked.cards[2].expect("shelf"));
         assert_eq!((shelf.height(), shelf.bottom()), (86.0, 990.0));
         assert_eq!(graph.bottom(), shelf.top() - INSET);

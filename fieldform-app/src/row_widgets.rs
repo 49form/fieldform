@@ -159,6 +159,23 @@ pub(crate) fn mode_button(selected: bool, text: impl Into<egui::WidgetText>) -> 
     egui::Button::selectable(selected, text.into()).frame_when_inactive(true)
 }
 
+/// **Words set heavier than the interface's one weight**: drawn twice, a pixel or so apart, at
+/// `size`. The interface's face comes in one weight, and what egui calls strong is a brighter ink
+/// and no heavier. A second face for one line of a list is not worth its weight in the binary.
+pub(crate) fn heavy_label(ui: &mut egui::Ui, text: &str, size: f32, sense: egui::Sense) -> egui::Response {
+    let ink = ui.visuals().strong_text_color();
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(size), ink);
+    // A whole number of the screen's pixels, so both strikes are as sharp as one.
+    let pixel = 1.0 / ui.ctx().pixels_per_point();
+    let spread = (size * 0.05 / pixel).round().max(1.0) * pixel;
+    let (rect, response) = ui.allocate_exact_size(galley.size() + egui::vec2(spread, 0.0), sense);
+    if ui.is_rect_visible(rect) {
+        ui.painter().galley(rect.min, galley.clone(), ink);
+        ui.painter().galley(rect.min + egui::vec2(spread, 0.0), galley, ink);
+    }
+    response
+}
+
 /// One appearance channel, as a row of the Display table: its name, and a number dragged within
 /// its range at the right edge. Returns whether it changed.
 pub(crate) fn channel(

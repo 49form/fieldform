@@ -1939,24 +1939,32 @@ fn caught(p: vec3<f32>, n: vec3<f32>) -> f32 {
     var light = 0u;
     var aim = catcher_sample(p, 0u, hits_only);
     var weight = catcher_weight(p, n, 0u);
+    var span = catcher_span(start, aim, base * 0.004, hits_only);
     var lit = 1.0;
     var nearest = 0.0;
     var steps = 0u;
-    var t = base * 0.004;
+    var t = span.x;
     var lit_sum = 0.0;
     var weight_sum = 0.0;
     for (var i = 0u; i < lights * CATCHER_STEPS; i = i + 1u) {
-        let d = scene(start + aim.xyz * t);
-        var ratio = catcher_softness(aim.w) * d * scale / t;
-        if hits_only {
-            ratio = select(1.0, 0.0, d * scale <= base * 0.0005);
+        // Past the stretch the part can shade, which is at once where it can shade none of it,
+        // this light is done with no reading taken.
+        var done = t > span.y;
+        var d = 0.0;
+        if !done {
+            d = scene(start + aim.xyz * t);
+            var ratio = catcher_softness(aim.w) * d * scale / t;
+            if hits_only {
+                ratio = select(1.0, 0.0, d * scale <= base * 0.0005);
+            }
+            if ratio < lit {
+                lit = ratio;
+                nearest = t;
+            }
+            steps = steps + 1u;
+            done = lit < 0.005 || steps >= CATCHER_STEPS;
         }
-        if ratio < lit {
-            lit = ratio;
-            nearest = t;
-        }
-        steps = steps + 1u;
-        if lit < 0.005 || t > aim.w || steps >= CATCHER_STEPS {
+        if done {
             let fade = 1.0 / (1.0 + pow(nearest / (10.0 * camera.catcher_look.y), 2.0));
             lit_sum = lit_sum + weight * (1.0 - (1.0 - clamp(lit, 0.0, 1.0)) * fade);
             weight_sum = weight_sum + weight;
@@ -1966,15 +1974,47 @@ fn caught(p: vec3<f32>, n: vec3<f32>) -> f32 {
             }
             aim = catcher_sample(p, light, hits_only);
             weight = catcher_weight(p, n, light);
+            span = catcher_span(start, aim, base * 0.004, hits_only);
             lit = 1.0;
             nearest = 0.0;
             steps = 0u;
-            t = base * 0.004;
+            t = span.x;
             continue;
         }
         t = t + clamp(d, base * 0.002, base * 0.08);
     }
     return select(1.0, lit_sum / weight_sum, weight_sum > 0.0);
+}
+
+// **The stretch of a ray from the plane toward a light in which the part can shade it**: `x` where
+// it begins and `y` where it ends, along the ray from `start`; begun past its end where there is
+// none. `near` is where a ray with no such stretch to find begins, and `aim.w` where it ends.
+//
+// A reading darkens the plane only where it is under the distance travelled over the softness,
+// and nothing drawn is nearer a point than the sphere every surface lies inside (`camera.scene`).
+// So the part can shade a ray only where the ray is within its own length over the softness of
+// that sphere, which is between the two roots of a quadratic; and where the shadow is had from
+// hits alone, only inside the sphere. The floor fills the picture to its edge and the part's
+// shadow is a patch of it: marched whole, every pixel of the floor read the field a hundred and
+// ninety-two times toward a light it had a clear sight of, and the floor under a lattice cost
+// the card eight times what the lattice did. A scene with no sphere is marched whole, as it was.
+fn catcher_span(start: vec3<f32>, aim: vec4<f32>, near: f32, hits_only: bool) -> vec2<f32> {
+    if camera.scene.w <= 0.0 {
+        return vec2<f32>(near, aim.w);
+    }
+    // A little outside the sphere, for a surface that lies on it.
+    let radius = camera.scene.w * 1.002 + camera.occlusion.y * 0.001;
+    let widens = select(1.0 / catcher_softness(aim.w), 0.0, hits_only);
+    let off = start - camera.scene.xyz;
+    let a = 1.0 - widens * widens;
+    let b = dot(off, aim.xyz) - radius * widens;
+    let c = dot(off, off) - radius * radius;
+    let disc = b * b - a * c;
+    if disc < 0.0 {
+        return vec2<f32>(1.0, 0.0);
+    }
+    let root = sqrt(disc);
+    return vec2<f32>(max(near, (-b - root) / a), min(aim.w, (-b + root) / a));
 }
 
 // How hard the catcher's shadow is from a light `far` away: the light the falloff wide.

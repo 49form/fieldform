@@ -200,6 +200,68 @@
         }
     }
 
+    /// [`joined_patterns`] with a wall stood in each: shelled, and drawn in by an offset.
+    fn walled_patterns() -> Vec<(String, fieldform_scene::Graph)> {
+        let mut out = Vec::new();
+        for (what, graph, pattern) in joined_patterns() {
+            let mut shelled = graph.clone();
+            // Thicker than a blade, which it leaves solid, and thin enough to hollow a bar.
+            shelled.add(Node::Shell { input: pattern.into(), thickness: ParamRef::Literal(2.0) });
+            out.push((format!("{what}, shelled"), shelled));
+            let mut drawn_in = graph;
+            drawn_in.add(Node::Offset { input: pattern.into(), distance: ParamRef::Literal(-0.3) });
+            out.push((format!("{what}, drawn in"), drawn_in));
+        }
+        out
+    }
+
+    /// **A wall stood in a pattern that reads its join stands where it stood** (backlog item
+    /// 223). A shell's inner face and an offset inward are a wall's thickness inside the pattern,
+    /// where its reading is the form it always was: so the walled body reads the form to the bit
+    /// wherever the form says inside or on it, the hollow of a shell included, and no less than
+    /// the form outside. And it is the join that is read out there, not the form again.
+    #[test]
+    fn a_wall_stood_in_a_pattern_that_reads_its_join_stands_where_it_stood() {
+        let doc = Document::new();
+        for (what, graph) in walled_patterns() {
+            let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("compiles").with_joins_read();
+            let form = GraphField::compile_graph(&doc, &graph, 1e-3).expect("compiles");
+            let (mut longer, mut inside) = (0.0f64, 0);
+            for p in spread(20_000) {
+                let (v, f) = (field.distance(p), form.distance(p));
+                assert_eq!(v > 0.0, f > 0.0, "{what} at {p}: the side it is on");
+                if f <= 0.0 {
+                    inside += 1;
+                    assert_eq!(v, f, "{what} at {p}: inside, the form");
+                } else {
+                    assert!(v >= f, "{what} at {p}: {v} is less than the form's {f}");
+                    longer = longer.max(v / f);
+                }
+            }
+            assert!(inside > 20, "{what}: the premise, some of the points are in the wall");
+            assert!(longer > 1.5, "{what}: never more than {longer} times the form");
+        }
+    }
+
+    /// **And the walled body's reading is a bound still**, the hollow of a shell included.
+    #[test]
+    fn a_walled_pattern_that_reads_its_join_moves_no_faster_than_a_distance() {
+        let doc = Document::new();
+        for (what, graph) in walled_patterns() {
+            let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("compiles").with_joins_read();
+            let mut steepest = 0.0f64;
+            for (i, p) in spread(20_000).enumerate() {
+                let t = i as f64 * 2.399_963;
+                let up = ((i as f64 * 0.618_034).fract() * 2.0 - 1.0).clamp(-1.0, 1.0);
+                let flat = (1.0 - up * up).sqrt();
+                let step = 0.01 * 3000f64.powf((i as f64 * 0.414_214).fract());
+                let q = p + Vector3::new(flat * t.cos(), flat * t.sin(), up) * step;
+                steepest = steepest.max((field.distance(p) - field.distance(q)).abs() / step);
+            }
+            assert!(steepest <= 1.0 + 2e-3, "{what}: rises {steepest} a millimetre");
+        }
+    }
+
     /// **And it is a bound still**: between any two points it changes by no more than they are
     /// apart, so no reading claims more room than there is.
     #[test]
@@ -239,9 +301,11 @@
         }
     }
 
-    /// Whatever is made from a pattern's reading *away* from its surface keeps the form it was
-    /// drawn from, so no fillet, offset or wall moves; and what asks only for its surface, or how
-    /// deep inside it a point is, reads the join. The shading is told which.
+    /// Whatever is made from a pattern's reading *outside* its surface keeps the form it was
+    /// drawn from, so no fillet or offset outward moves; and what asks only for its surface, or
+    /// how deep inside it a point is, reads the join: a wall stood in it by a shell or an offset
+    /// inward among them (backlog item 223). The shading is told which, and where the pattern's
+    /// inside is left facing out of a body.
     #[test]
     fn only_what_reads_a_pattern_at_its_surface_reads_its_join() {
         use fieldform_scene::BooleanOp;
@@ -255,7 +319,54 @@
         };
         let rounded = |k: f64| Fillet { radius: ParamRef::Literal(k), continuity: fieldform_scene::Continuity::G1, second: None };
         type Build<'a> = &'a dyn Fn(&mut fieldform_scene::Graph);
-        let cases: [(&str, bool, Build); 9] = [
+        let shell = |g: &mut fieldform_scene::Graph, of: NodeId| {
+            g.add(Node::Shell { input: of.into(), thickness: ParamRef::Literal(1.5) })
+        };
+        let inward = |g: &mut fieldform_scene::Graph, of: NodeId| {
+            g.add(Node::Offset { input: of.into(), distance: ParamRef::Literal(-1.5) })
+        };
+        // The blocks whose wall stands inside the pattern, which leave its inside facing out.
+        let walled = ["a shell", "a shell of a cut", "a cut of a shell", "an offset inward", "a shell, as the shader is handed it", "a shell taken away"];
+        let cases: [(&str, bool, Build); 17] = [
+            ("a shell", true, &|g| {
+                shell(g, pattern);
+            }),
+            ("a shell of a cut", true, &|g| {
+                let b = ball(g);
+                let cut = g.add(Node::Boolean { op: BooleanOp::Difference, inputs: vec![pattern.into(), b.into()] });
+                shell(g, cut);
+            }),
+            ("a cut of a shell", true, &|g| {
+                let b = ball(g);
+                let s = shell(g, pattern);
+                g.add(Node::Boolean { op: BooleanOp::Difference, inputs: vec![s.into(), b.into()] });
+            }),
+            ("an offset inward", true, &|g| {
+                inward(g, pattern);
+            }),
+            // The body less the body drawn in: what a shell is, written out.
+            ("a shell, as the shader is handed it", true, &|g| {
+                let cavity = inward(g, pattern);
+                g.add(Node::Boolean { op: BooleanOp::Difference, inputs: vec![pattern.into(), cavity.into()] });
+            }),
+            ("a shell taken away", true, &|g| {
+                let b = ball(g);
+                let s = shell(g, pattern);
+                g.add(Node::Boolean { op: BooleanOp::Difference, inputs: vec![b.into(), s.into()] });
+            }),
+            // Its fillet stands outside the shell, where the pattern's reading is the longer one.
+            ("a shell rounded into something", false, &|g| {
+                let b = ball(g);
+                let s = shell(g, pattern);
+                g.add(Node::Blend { op: BooleanOp::Union, inputs: vec![s.into(), b.into()], fillet: rounded(2.0) });
+            }),
+            // What is deep inside a body the shell was taken from is outside the pattern.
+            ("a shell taken away, then shelled", false, &|g| {
+                let b = ball(g);
+                let s = shell(g, pattern);
+                let cut = g.add(Node::Boolean { op: BooleanOp::Difference, inputs: vec![b.into(), s.into()] });
+                shell(g, cut);
+            }),
             ("alone", true, &|_| {}),
             ("a union", true, &|g| {
                 let b = ball(g);
@@ -293,6 +404,11 @@
             build(&mut graph);
             let layout = PatternLayout::of(&doc, &graph, pattern).expect("a layout");
             assert_eq!(pattern_reads_its_join(&doc, &graph, pattern, &layout, 5.0), reads, "{what}");
+            assert_eq!(
+                crate::pattern_shows_its_inside(&doc, &graph, pattern, &layout, 5.0),
+                walled.contains(&what),
+                "{what}: whether its inside faces out of a body"
+            );
             let (steps, shading) = (step_multiplier(&doc, &graph), value_scale_with(&doc, &graph, &[]));
             assert!(steps > 6.0, "{what}: the budget is bought at the divisor, {steps}");
             assert_eq!(shading, if reads { 1.0 } else { steps }, "{what}: what the shading scales by");
@@ -7005,6 +7121,62 @@ let field = GraphField::compile_graph(&doc, &graph, 1e-3).expect("compiles");
             near_moved > far_moved + 0.1,
             "expected a stretch, not a slide: near moved {near_moved}, far moved {far_moved}"
         );
+    }
+
+    /// **An attractor asked only as far as it reaches reads what one asked everywhere reads**, to
+    /// the bit: past its falloff the warp is the identity, so stopping the search for the nearest
+    /// point of the curve there changes how much is done and not what is answered. Held to the
+    /// arithmetic done whole -- the nearest point by the spine's full search, the point warped
+    /// from it, the body read there, the stretch divided out -- over points in reach and far out
+    /// of it, for the value and for the normal.
+    #[test]
+    fn an_attractor_asked_only_within_its_reach_reads_what_one_asked_everywhere_reads() {
+        let mut doc = Document::new();
+        let id = fieldform_scene::CurveId::new();
+        // A quarter turn about the ball, 14 mm from its centre: 2 mm outside it at the nearest.
+        let path: Vec<Point3<f64>> = (0..=40)
+            .map(|i| {
+                let a = f64::from(i) / 40.0 * std::f64::consts::FRAC_PI_2;
+                Point3::new(14.0 * a.cos(), 14.0 * a.sin(), 3.0 * a)
+            })
+            .collect();
+        doc.curves.insert(id, fieldform_scene::Curve::polyline(id, "attractor", path.clone(), false).expect("a curve"));
+        let spine = crate::Spine::new(path);
+        let (strength, falloff) = (0.9, 6.0);
+        let mut graph = Graph::empty();
+        let ball = graph.add(Node::Sphere {
+            centre: fieldform_scene::Place::At([lit(0.0), lit(0.0), lit(0.0)]),
+            radius: lit(12.0),
+        });
+        let plain = GraphField::compile_graph(&doc, &graph, 0.05).expect("compiles");
+        graph.add(Node::Attract {
+            input: ball.into(),
+            toward: fieldform_scene::Attractor::Curve(id),
+            strength: lit(strength),
+            falloff: lit(falloff),
+        });
+        let drawn = GraphField::compile_graph(&doc, &graph, 0.05).expect("compiles");
+        let (mut warped, mut left) = (0, 0);
+        for i in 0..33 {
+            for j in 0..33 {
+                for k in 0..9 {
+                    let p = Point3::new(f64::from(i) * 2.5 - 40.0, f64::from(j) * 2.5 - 40.0, f64::from(k) * 4.0 - 14.0);
+                    let near = spine.nearest(p).expect("a spine of points");
+                    let at = crate::attract::warp_point(p, near.point, strength, falloff);
+                    if at == p {
+                        left += 1;
+                    } else {
+                        warped += 1;
+                    }
+                    assert_eq!(drawn.distance(p), plain.distance(at) / crate::attract::stretch(strength), "the value at {p:?}");
+                    let whole = plain
+                        .normal(at)
+                        .map(|inner| crate::attract::warp_normal(p, near.point, near.along, strength, falloff, inner));
+                    assert_eq!(drawn.normal(p), whole, "the normal at {p:?}");
+                }
+            }
+        }
+        assert!(warped > 100 && left > 20 * warped, "{warped} points in reach of the curve and {left} out of it");
     }
 
     /// Not "close enough to the unwarped body" -- the same numbers. A body with the attractor

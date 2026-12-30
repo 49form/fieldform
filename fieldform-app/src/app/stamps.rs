@@ -66,6 +66,8 @@ impl App {
         for (id, at) in fresh.into_iter().zip(stamps) {
             self.doc.curves_created.insert(id, at);
         }
+        // And which section of the notebook each new row is under, by the same argument.
+        self.place_new_rows();
     }
 
     /// Stamps nodes in an order the caller knows and the graph does not.

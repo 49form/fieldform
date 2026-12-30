@@ -44,7 +44,7 @@ mod pattern;
 mod resolve;
 mod sections;
 
-pub use blend::{pattern_reads_its_join, taper_ratio};
+pub use blend::{pattern_reads_its_join, pattern_shows_its_inside, taper_ratio};
 pub use compile::{red_cage_behind, CompileError, GraphField, Region};
 pub use extent::{graph_extent, operand_extent, part_extent};
 pub use lipschitz::{

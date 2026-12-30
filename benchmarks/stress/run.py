@@ -370,10 +370,11 @@ def main():
         report += ["", "No baseline is kept yet: `--write-baseline` keeps this run as one."]
 
     text = "\n".join(report) + "\n"
-    (OUT / "results.md").write_text(text, encoding="utf-8")
+    report_file = (OUT / "results").with_suffix(".md")
+    report_file.write_text(text, encoding="utf-8")
     print()
     print(text)
-    print(f"wrote {OUT / 'results.md'} and {OUT / 'results.json'}")
+    print(f"wrote {report_file} and {OUT / 'results.json'}")
     if args.write_baseline:
         shutil.copyfile(OUT / "results.json", BASELINE)
         print(f"kept as {BASELINE}")

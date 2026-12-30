@@ -458,7 +458,7 @@ pub(crate) const FORMAT_MAJOR: u32 = 3;
 /// word by its unknown shape, which is the refusal wanted: read as any number, the field would
 /// be a different shape from the one saved.
 ///
-/// 3.43 adds `history/airfoils.json` (`Document::airfoils`, 2026-12-28, backlog item 225): wing
+/// 3.43 adds `history/airfoils.json` (`Document::airfoils`, 2026-12-28, backlog item 232): wing
 /// profiles kept live, each the numbers it is drawn from and the three curves it draws. Additive
 /// in the way a sketch is: the curves store their points as any curve does, so a 3.42 build draws
 /// the same profile and carries the entry through. A curve it lets somebody edit is found by the

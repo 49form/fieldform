@@ -2754,14 +2754,21 @@ fn the_notebooks_sections_are_edited_from_the_console_and_undo_step_by_step() {
     assert_eq!(app.doc.notebook.section_of(SectionRow::Node(ball)), app.doc.notebook.named("Rims").unwrap());
     assert_eq!(app.part_graph(), &graph_before, "a section is never in the graph");
 
-    // A named number is refused by name, and nothing goes.
+    // A named number something outside the section reads is refused by name, and nothing goes; read
+    // by nothing, it goes with the section.
     app.run_command("param name=d value=2");
     app.run_command("notebook put=\"d\" into=\"Rims\"");
+    app.run_command("notebook active=\"New Section\"");
+    app.run_command("sphere radius=d 'reader'");
     let kept = app.doc.notebook.clone();
     app.run_command("notebook delete=\"Rims\"");
     assert!(last_said(&app).contains("holds the number"), "{}", last_said(&app));
     assert_eq!(app.doc.notebook, kept);
     assert!(app.part_graph().node(ball).is_some());
+    app.run_command("delete target=reader");
+    app.run_command("notebook delete=\"Rims\"");
+    assert_eq!(app.doc.notebook.shown().len(), 1, "{}", last_said(&app));
+    assert!(app.doc.parameter_named("d").is_none());
 }
 
 /// **The model's inputs and output, from the console** (backlog item 112, phase D; the notebook
@@ -6996,4 +7003,381 @@ fn a_new_boolean_is_plain_and_its_fillet_starts_sized_to_its_bodies() {
         "plain, and a union as the last was: {:?}",
         app.part_graph().node(second)
     );
+}
+
+/// **Every row of the notebook is drawn to one right edge, and its panel's buttons stand at that
+/// edge** (the owner, 2026-12-29). A row wider than its panel pushes the panel out; the rows above
+/// it used to stay as wide as they were laid out, each as wide as the widest before it, and Dock
+/// and the close stayed where the panel's own width ended. And the edge comes back when the wide
+/// row goes: the rows are laid out by the panel's width and only drawn to the edge.
+#[test]
+fn the_notebooks_rows_share_one_right_edge_and_the_panels_buttons_stand_at_it() {
+    use app::dock::Pane;
+    let Some(mut app) = headless_app() else { return };
+    app.run_command("fullwindow");
+    app.run_command("view show=notebook dock=left");
+    app.layout.places[Pane::Blocks as usize].wide = Some(379.0);
+    app.run_command("number name=w expr=3");
+    app.run_command("sphere radius=5 'ball'");
+    let settled = |app: &mut App| -> (Vec<egui::Rect>, egui::Rect, egui::Rect) {
+        for _ in 0..3 {
+            frame(app, Vec::new());
+        }
+        app.drawn_frames.clear();
+        frame(app, Vec::new());
+        let rows: Vec<egui::Rect> = app.drawn_frames.iter().filter(|f| f.parent.is_none()).map(|f| f.rect).collect();
+        let bar = app.layout.header_at[Pane::Blocks as usize].expect("a title bar");
+        let dock = app.layout.dock_button[Pane::Blocks as usize].expect("a Dock button");
+        (rows, bar, dock)
+    };
+    let edge_of = |rows: &[egui::Rect]| -> f32 {
+        let edge = rows.iter().map(|r| r.right()).fold(f32::NEG_INFINITY, f32::max);
+        for row in rows {
+            assert!((row.right() - edge).abs() < 0.5, "a row ends at {} and the widest at {edge}: {rows:?}", row.right());
+        }
+        edge
+    };
+
+    let (rows, _, _) = settled(&mut app);
+    assert!(rows.len() >= 2, "a number and a ball: {rows:?}");
+    let narrow = edge_of(&rows);
+
+    // A number whose expression is wider than the panel.
+    app.run_command("number name=a_long_one expr=\"(w + 2*w) / (w + 1) + w*w\"");
+    let (rows, bar, dock) = settled(&mut app);
+    let wide = edge_of(&rows);
+    eprintln!("the rows' edge: {narrow} with short rows, {wide} with a long one; the bar ends at {}", bar.right());
+    assert!(wide > narrow + 20.0, "the long row pushed the edge out: {narrow} to {wide}");
+    assert!((bar.right() - wide).abs() < 1.0, "the title bar ends where the rows do: {} and {wide}", bar.right());
+    assert!(dock.right() < bar.right() && bar.right() - dock.right() < 40.0, "Dock and the close are at its end: {dock:?} in {bar:?}");
+    let clear = app.layout.clear.expect("drawn");
+    assert!(clear.left() > wide && clear.left() < wide + 30.0, "what keeps clear of the panel keeps clear of all of it: {clear:?}, {wide}");
+
+    // At the right it grows inward: its buttons and its rows' ends are still in the window.
+    app.run_command("view show=notebook dock=right");
+    let (rows, bar, dock) = settled(&mut app);
+    let ends = edge_of(&rows);
+    assert!(ends < 1400.0 && dock.right() < 1400.0 && (bar.right() - ends).abs() < 1.0, "in the window: {ends}, {dock:?}, {bar:?}");
+    assert!(app.layout.clear.expect("drawn").right() < rows[0].left(), "and clear of what is beside it");
+    app.run_command("view show=notebook dock=left");
+
+    // The long row gone, the edge is back: nothing holds the panel wide.
+    app.run_command("undo");
+    let (rows, bar, _) = settled(&mut app);
+    let back = edge_of(&rows);
+    assert!((back - narrow).abs() < 0.5, "back where it was: {narrow}, then {wide}, now {back}");
+    assert!((bar.right() - back).abs() < 1.0, "and the title bar with it: {} and {back}", bar.right());
+}
+
+/// **A section's name is heavy and a quarter larger than a row's words** (the owner's ruling,
+/// 2026-12-29, backlog item 169). The interface's face has one weight, so heavy is the name drawn
+/// twice.
+#[test]
+fn a_sections_name_is_heavy_and_a_quarter_larger_than_a_rows() {
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("sphere radius=5 'ball'");
+    app.run_command("notebook add=\"Wheels\"");
+    frame(&mut app, Vec::new());
+    let ctx = app.egui_ctx.clone();
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+        ..Default::default()
+    };
+    app.raw_input_hook(&ctx, &mut input);
+    let mut eframe_frame = eframe::Frame::_new_kittest();
+    let out = ctx.run_ui(input, |ui| app.ui(ui, &mut eframe_frame));
+    fn walk(shape: &egui::Shape, out: &mut Vec<f32>) {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == "Wheels" => {
+                out.extend(t.galley.job.sections.first().map(|s| s.format.font_id.size));
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut sizes = Vec::new();
+    for clipped in &out.shapes {
+        walk(&clipped.shape, &mut sizes);
+    }
+    let body = egui::TextStyle::Body.resolve(&ctx.global_style()).size;
+    assert_eq!(sizes.len(), 2, "drawn twice, which is its weight: {sizes:?}");
+    assert!(sizes.iter().all(|s| (s - body * 1.25).abs() < 1e-3), "a quarter larger than {body}: {sizes:?}");
+}
+
+/// **The command line's caret is at its prompt, and its lines are as wide as the window lets
+/// them** (the owner, 2026-12-29). Empty, the field drew its caret at its own left edge, half the
+/// window from the prompt; and a line the console said was folded at 460 points however much room
+/// there was.
+#[test]
+fn the_consoles_caret_is_at_its_prompt_and_its_lines_take_the_width_there_is() {
+    let Some(mut app) = headless_app() else { return };
+    app.run_command("fullwindow");
+    app.run_command("view hide=notebook");
+    // Drawn once first: focus asked for a field nothing has drawn is let go.
+    frame(&mut app, Vec::new());
+    let long = format!("a line of {}", "many words and ".repeat(9));
+    app.say(long.clone());
+    app.egui_ctx.memory_mut(|m| m.request_focus(CONSOLE_INPUT_ID.with("console")));
+    let drawn = |app: &mut App| -> (Vec<(String, egui::Rect, usize)>, Vec<egui::Rect>) {
+        for _ in 0..3 {
+            frame(app, Vec::new());
+        }
+        let ctx = app.egui_ctx.clone();
+        let caret = ctx.global_style().visuals.text_cursor.stroke.width;
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+            focused: true,
+            ..Default::default()
+        };
+        app.raw_input_hook(&ctx, &mut input);
+        let mut eframe_frame = eframe::Frame::_new_kittest();
+        ctx.global_style_mut(|s| s.visuals.text_cursor.blink = false);
+        let out = ctx.run_ui(input, |ui| app.ui(ui, &mut eframe_frame));
+        let (mut texts, mut carets) = (Vec::new(), Vec::new());
+        fn walk(shape: &egui::Shape, thick: f32, texts: &mut Vec<(String, egui::Rect, usize)>, carets: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Text(t) => texts.push((t.galley.text().to_string(), t.visual_bounding_rect(), t.galley.rows.len())),
+                // Upright, as thick as the caret is set and as tall as a line of type.
+                egui::Shape::LineSegment { points, stroke }
+                    if stroke.width == thick && points[0].x == points[1].x && (points[0].y - points[1].y).abs() > 12.0 =>
+                {
+                    carets.push(egui::Rect::from_two_pos(points[0], points[1]));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, thick, texts, carets)),
+                _ => {}
+            }
+        }
+        for clipped in &out.shapes {
+            walk(&clipped.shape, caret, &mut texts, &mut carets);
+        }
+        (texts, carets)
+    };
+    let at_prompt = |app: &mut App, typed: &str| {
+        app.console.input = typed.to_string();
+        let (texts, carets) = drawn(app);
+        let (_, prompt, _) = texts.iter().find(|(t, _, _)| t == ">").expect("the prompt").clone();
+        let caret = carets.iter().find(|c| (c.center().y - prompt.center().y).abs() < 12.0).copied();
+        eprintln!("typed {typed:?}: prompt ends at {:.1}, caret {:?}", prompt.right(), caret.map(|c| c.center().x));
+        (texts, prompt, caret.expect("a caret on the prompt's line"))
+    };
+
+    let (texts, prompt, caret) = at_prompt(&mut app, "");
+    let gap = caret.center().x - prompt.right();
+    assert!((0.0..16.0).contains(&gap), "just after the prompt: {gap}");
+    assert!((caret.center().x - 700.0).abs() < 16.0, "in the window's middle: {}", caret.center().x);
+    let (_, rect, rows) = texts.iter().find(|(t, _, _)| *t == long).expect("the long line").clone();
+    assert_eq!(rows, 1, "on one line, not folded: {rect:?}");
+    assert!(rect.width() > 700.0 && (rect.center().x - 700.0).abs() < 8.0, "wide, and about the middle: {rect:?}");
+
+    // Longer than the window: every bit of the width there is.
+    let endless = "a much longer line of words ".repeat(20);
+    app.say(endless.clone());
+    let (texts, _, _) = at_prompt(&mut app, "sphere");
+    let (_, rect, rows) = texts.iter().find(|(t, _, _)| *t == endless).expect("the endless line").clone();
+    assert!(rows > 1 && rect.width() > 1200.0 && rect.left() >= 0.0 && rect.right() <= 1400.0, "folded at the window's width: {rows} rows, {rect:?}");
+}
+
+/// Every line of words one more frame draws, and where.
+fn words_drawn(app: &mut App) -> Vec<(String, egui::Rect)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect())),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let ctx = app.egui_ctx.clone();
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+        ..Default::default()
+    };
+    app.raw_input_hook(&ctx, &mut input);
+    let mut eframe_frame = eframe::Frame::_new_kittest();
+    let out = ctx.run_ui(input, |ui| app.ui(ui, &mut eframe_frame));
+    let mut words = Vec::new();
+    out.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut words));
+    words
+}
+
+/// The name of the notebook section `row` is under.
+fn section_name_of(app: &App, row: fieldform_scene::SectionRow) -> String {
+    let at = app.doc.notebook.section_of(row);
+    app.doc.notebook.shown().into_iter().find(|s| s.id == at).expect("a section that is there").name
+}
+
+/// The name of the section new blocks go to.
+fn active_name(app: &App) -> String {
+    let at = app.active_section();
+    app.doc.notebook.shown().into_iter().find(|s| s.id == at).expect("a section that is there").name
+}
+
+/// **A new block goes to the active section** (backlog item 230), whatever kind of row it is and
+/// whether or not its command goes on the history: the section last added, or the one chosen. Undone
+/// and redone it is where it was, even across the section's own undoing; undoing a section goes
+/// back to the one before; and a folded section opens for what arrives in it.
+#[test]
+fn a_new_block_goes_to_the_active_section() {
+    use fieldform_scene::SectionRow;
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    let node = |app: &App, name: &str| SectionRow::Node(app.node_named(name).unwrap_or_else(|| panic!("{name}")));
+    app.run_command("sphere radius=5 'first'");
+    assert_eq!(section_name_of(&app, node(&app, "first")), "New Section");
+    assert!(app.doc.notebook.is_default(), "a notebook of one section writes nothing down");
+
+    app.run_command("notebook add=\"Wheels\"");
+    assert_eq!(active_name(&app), "Wheels", "a section is added to put something in");
+    app.run_command("sphere radius=6 'second'");
+    app.run_command("param name=d value=2");
+    // A line is written past the history, as an import's curves are.
+    let curves: Vec<CurveId> = app.doc.curves.keys().copied().collect();
+    app.add_line();
+    let drawn = app.doc.curves.keys().copied().find(|c| !curves.contains(c)).expect("a curve");
+    let d = app.doc.parameter_named("d").expect("a number");
+    for row in [node(&app, "second"), SectionRow::Parameter(d), SectionRow::Curve(drawn)] {
+        assert_eq!(section_name_of(&app, row), "Wheels", "{row:?}");
+    }
+    assert_eq!(section_name_of(&app, node(&app, "first")), "New Section", "what was there stays where it is");
+
+    app.run_command("notebook active=\"New Section\"");
+    app.run_command("cube size=10 'third'");
+    assert_eq!(section_name_of(&app, node(&app, "third")), "New Section");
+    app.run_command("notebook active=\"Nowhere\"");
+    assert!(last_said(&app).contains("no section called"), "{}", last_said(&app));
+    assert_eq!(active_name(&app), "New Section");
+
+    // Folded, it opens for what arrives.
+    app.run_command("notebook active=\"Wheels\"");
+    app.run_command("notebook collapse=\"Wheels\"");
+    app.run_command("sphere radius=2 'fourth'");
+    let wheels = app.doc.notebook.shown().into_iter().find(|s| s.name == "Wheels").expect("there");
+    assert!(!wheels.collapsed, "what was just made is on screen");
+    assert_eq!(section_name_of(&app, node(&app, "fourth")), "Wheels");
+
+    // A section and the block made in it, both undone and both redone.
+    app.run_command("notebook add=\"Frame\"");
+    // Unnamed, since a name is an undo step of its own.
+    let there: Vec<SectionRow> = app.doc.section_rows();
+    app.run_command("sphere radius=3");
+    let fifth = app.doc.section_rows().into_iter().find(|r| !there.contains(r)).expect("a sphere");
+    assert_eq!(section_name_of(&app, fifth), "Frame");
+    app.run_command("undo");
+    app.run_command("undo");
+    assert_eq!(active_name(&app), "Wheels", "the section undone, the one before it is active");
+    app.run_command("redo");
+    assert_eq!(active_name(&app), "Frame");
+    app.run_command("redo");
+    assert_eq!(section_name_of(&app, fifth), "Frame", "it came back where it was");
+
+    // Deleting the active section leaves the one beside it active.
+    app.run_command("notebook delete=\"Frame\"");
+    assert_eq!(active_name(&app), "Wheels", "{}", last_said(&app));
+
+    // Another document's first section is active, and its rows are not taken for new ones.
+    app.saving.discard_answered = true;
+    app.new_document();
+    assert_eq!(active_name(&app), "New Section");
+    app.run_command("sphere radius=1 'other'");
+    assert!(app.doc.notebook.is_default());
+}
+
+/// **A click in the notebook moves the active section, and nothing else does** (backlog item 230):
+/// one on a heading or on a row, but not one on a heading's fold, and not a body picked elsewhere.
+#[test]
+fn a_click_in_the_notebook_makes_its_section_active() {
+    let Some(mut app) = headless_app() else { return };
+    app.run_command("fullwindow");
+    app.run_command("view show=notebook dock=left");
+    frame(&mut app, Vec::new());
+    app.run_command("sphere radius=5 'ball'");
+    app.run_command("notebook add=\"Wheels\"");
+    app.run_command("sphere radius=6 'rim'");
+    for _ in 0..3 {
+        frame(&mut app, Vec::new());
+    }
+    let at = |app: &mut App, word: &str| -> egui::Rect {
+        let words = words_drawn(app);
+        words.iter().find(|(t, _)| t.starts_with(word)).unwrap_or_else(|| panic!("{word} in {words:?}")).1
+    };
+    assert_eq!(active_name(&app), "Wheels");
+
+    let heading = at(&mut app, "New Section");
+    // On its fold first, which only folds it.
+    left_click(&mut app, egui::pos2(heading.left() - 14.0, heading.center().y));
+    assert!(app.doc.notebook.shown()[0].collapsed, "the click was on the fold");
+    assert_eq!(active_name(&app), "Wheels", "folding a section is not work in it");
+    app.run_command("notebook expand=\"New Section\"");
+    frame(&mut app, Vec::new());
+
+    let heading = at(&mut app, "New Section");
+    left_click(&mut app, heading.center());
+    assert_eq!(active_name(&app), "New Section");
+    let row = at(&mut app, "rim ");
+    left_click(&mut app, row.center());
+    assert_eq!(active_name(&app), "Wheels", "a row's section");
+    // The rest of a heading's line is the heading too.
+    let heading = at(&mut app, "New Section");
+    left_click(&mut app, heading.right_center() + egui::vec2(60.0, 0.0));
+    assert_eq!(active_name(&app), "New Section");
+
+    let rim = app.node_named("rim").expect("the rim");
+    app.select_body(Some(rim));
+    frame(&mut app, Vec::new());
+    assert_eq!(active_name(&app), "New Section", "picked in the view, it says nothing about the next block");
+}
+
+/// **An extension comes in under a section named after it** (backlog item 231): all it brings and
+/// nothing else, a second of the same numbered, at the foot of the notebook, with the active section
+/// left where it was; as one undo step. And that section can be deleted, its numbers with it, unless
+/// something outside it has come to read one.
+#[test]
+fn an_extension_brings_a_section_of_its_own() {
+    use fieldform_scene::SectionRow;
+    let Some(mut app) = headless_app() else { return };
+    frame(&mut app, Vec::new());
+    app.run_command("sphere radius=5 'ball'");
+    let names = |app: &App| app.doc.notebook.shown().into_iter().map(|s| s.name).collect::<Vec<_>>();
+    let under = |app: &App, name: &str| -> usize {
+        app.doc.section_rows().into_iter().filter(|r| section_name_of(app, *r) == name).count()
+    };
+    let before = under(&app, "New Section");
+    for entry in ["Knots and links/Trefoil knot", "Polyhedra/Octahedron", "Knots and links/Trefoil knot"] {
+        app.run_command(&format!("extension name=\"{entry}\""));
+        assert!(last_said(&app).contains("Inserted"), "{}", last_said(&app));
+        frame(&mut app, Vec::new());
+    }
+    assert_eq!(names(&app), ["New Section", "Trefoil knot", "Octahedron", "Trefoil knot 2"]);
+    assert_eq!(active_name(&app), "New Section", "what is made next is not part of the last extension");
+    assert_eq!(under(&app, "New Section"), before, "nothing an extension brought is anywhere else");
+    let knot = under(&app, "Trefoil knot");
+    assert!(knot >= 2, "a body and its numbers: {knot}");
+    assert_eq!(under(&app, "Trefoil knot 2"), knot);
+    // Its number worked out from another of its own, which the refusal below must name and not the
+    // other: that one is read by nothing but this.
+    let number = (app.doc.parameters.values())
+        .find(|p| section_name_of(&app, SectionRow::Parameter(p.id)) == "Octahedron" && p.value.expression().is_some())
+        .expect("the octahedron's span is under it")
+        .name
+        .clone();
+
+    app.run_command("undo");
+    assert_eq!(names(&app), ["New Section", "Trefoil knot", "Octahedron"], "one step takes the section too");
+    app.run_command("redo");
+    assert_eq!(under(&app, "Trefoil knot 2"), knot, "and one brings it back whole");
+
+    // Something of the person's own reads the octahedron's number: its section is kept.
+    app.run_command(&format!("sphere radius={number} 'mine'"));
+    assert_eq!(section_name_of(&app, SectionRow::Node(app.node_named("mine").unwrap())), "New Section");
+    let whole = (app.doc.notebook.clone(), app.part_graph().clone(), app.doc.parameters.len());
+    app.run_command("notebook delete=\"Octahedron\"");
+    assert!(last_said(&app).contains(&format!("{number:?}")) && last_said(&app).contains("outside"), "{}", last_said(&app));
+    assert_eq!((app.doc.notebook.clone(), app.part_graph().clone(), app.doc.parameters.len()), whole, "all of it");
+
+    let numbers = app.doc.parameters.len();
+    app.run_command("notebook delete=\"Trefoil knot\"");
+    assert_eq!(names(&app), ["New Section", "Octahedron", "Trefoil knot 2"], "{}", last_said(&app));
+    assert!(app.doc.parameters.len() < numbers, "its numbers went with it");
+    app.run_command("undo");
+    assert_eq!((app.doc.parameters.len(), under(&app, "Trefoil knot")), (numbers, knot), "and came back with it");
 }

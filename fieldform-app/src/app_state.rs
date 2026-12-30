@@ -360,6 +360,8 @@ pub(crate) struct NotebookState {
     /// and a half-typed name is not a name until it is committed. The buffer lives here rather
     /// than in the node so that Escape can abandon it without having written anything.
     pub(crate) renaming: Option<(RowKey, String)>,
+    /// The section new blocks go to. See [`app::active_section`].
+    pub(crate) active: app::active_section::ActiveSection,
     /// The block list on its way to a row chosen somewhere else. See [`Reveal`].
     pub(crate) reveal: Option<Reveal>,
     /// The selection the block list has already followed, so that it follows each one once and
@@ -556,6 +558,83 @@ pub(crate) struct ImportState {
     pub(crate) pending: Option<PendingImport>,
 }
 
+/// **The one right edge every row of the notebook is drawn to** (the owner, 2026-12-29: "the boxes
+/// within the notebook always the same width").
+///
+/// A row is laid out as wide as its panel, and one whose contents are wider -- a point's three
+/// coordinates in a narrow panel -- reaches past it, and the panel grows to hold it. The rows
+/// above it stayed as they were laid out, so the list's right edge was ragged: each row as wide
+/// as the widest before it. Now every row's frame is drawn out to the furthest any row reached.
+///
+/// **The edge is the frame before's, and a row is still laid out by its panel's width.** Laid
+/// out by the edge instead, every row would reach it, the next frame's edge could be no nearer,
+/// and a panel once widened by an open row would stay that wide after the row was shut.
+#[derive(Default)]
+pub(crate) struct RowEdges {
+    /// While the notebook's list is being drawn. A row drawn anywhere else keeps its own width.
+    listing: bool,
+    /// The list's left edge, which the others are measured from: a panel being carried across the
+    /// window is somewhere else each frame, and its rows are as wide as they were.
+    from: f32,
+    /// The furthest a row of its own reached by its contents, in the frame before.
+    last: Option<f32>,
+    /// And in this frame, so far.
+    now: Option<f32>,
+    /// The edge each row being laid out is drawn to, the outermost first.
+    open: Vec<Option<f32>>,
+}
+
+impl RowEdges {
+    /// The list is about to be drawn, its left edge at `from`.
+    pub(crate) fn begin(&mut self, from: f32) {
+        self.listing = true;
+        self.from = from;
+        self.last = self.now.take();
+        self.open.clear();
+    }
+
+    /// The list has been drawn. Whether its edge moved, so that its rows want drawing again.
+    pub(crate) fn end(&mut self) -> bool {
+        self.listing = false;
+        self.open.clear();
+        match (self.now, self.last) {
+            (Some(now), Some(last)) => (now - last).abs() > 0.5,
+            (None, None) => false,
+            _ => true,
+        }
+    }
+
+    /// The one right edge the list's rows are drawn to, once a frame has said where it is.
+    pub(crate) fn edge(&self) -> Option<f32> {
+        self.last.map(|wide| self.from + wide)
+    }
+
+    /// A row is about to be laid out. The edge it is drawn to: the list's for a row of its own,
+    /// and for a row inside another its holder's, less the holder's `padding`.
+    pub(crate) fn open_row(&mut self, padding: f32) -> Option<f32> {
+        let edge = match self.open.last() {
+            _ if !self.listing => None,
+            Some(holder) => holder.map(|edge| edge - padding),
+            None => self.edge(),
+        };
+        self.open.push(edge);
+        edge
+    }
+
+    /// A row has been laid out in `own`. The rectangle its frame is drawn in.
+    pub(crate) fn close_row(&mut self, own: egui::Rect) -> egui::Rect {
+        let edge = self.open.pop().flatten();
+        if self.listing && self.open.is_empty() {
+            let wide = own.right() - self.from;
+            self.now = Some(self.now.map_or(wide, |so_far| so_far.max(wide)));
+        }
+        match edge {
+            Some(edge) if edge > own.right() => own.with_max_x(edge),
+            _ => own,
+        }
+    }
+}
+
 /// What is on screen and where: the docked panels, or the viewport filling the window with
 /// things floating over it. Presentation only, never saved with a document.
 pub(crate) struct LayoutState {
@@ -572,6 +651,11 @@ pub(crate) struct LayoutState {
     pub(crate) places: [crate::app::dock::Place; 3],
     /// A panel held by its title bar.
     pub(crate) moving: Option<crate::app::dock::Moving>,
+    /// The right edge the notebook's rows are drawn to.
+    pub(crate) rows: RowEdges,
+    /// How much wider than its own width each panel's contents were in the frame before. A panel
+    /// grows to hold them, and its title bar and what keeps clear of it go by the grown width.
+    pub(crate) over: [f32; 3],
     /// Where each panel's title bar was last drawn, for a test to take hold of.
     #[cfg(test)]
     pub(crate) header_at: [Option<egui::Rect>; 3],

@@ -506,6 +506,96 @@
         );
     }
 
+    /// **A shelled ring that reads its join is asked the same of the shell and of what the shader
+    /// is handed for it, and its body is measured** (backlog item 223). The shader's graph has a
+    /// shell written out as the body less the body drawn in; the kernel's has the shell. Both ask
+    /// one function whether the ring under it reads its join, and must hear one answer, or the
+    /// shader marches a reading the kernel's interval does not hold. A named thickness is the
+    /// case that would part them: the kernel resolves it and the shader writes its negative in.
+    #[test]
+    fn a_shelled_ring_reads_its_join_whichever_way_the_shell_is_written() {
+        use fieldform_scene::{BooleanOp, PatternKind, Place};
+        let lit = ParamRef::Literal;
+        let mut doc = fieldform_scene::Document::new();
+        let wall = doc.add_parameter("wall", 0.4);
+        for (what, thickness, cut) in [
+            ("a shell", lit(0.4), false),
+            ("a shell of a named thickness", ParamRef::Named(wall), false),
+            ("a shell of a cut ring", lit(0.4), true),
+        ] {
+            let mut graph = Graph::empty();
+            let blade = graph.add(Node::Cuboid {
+                edge: Default::default(),
+                centre: Place::At([lit(20.0), lit(0.0), lit(0.0)]),
+                size: [lit(40.0), lit(6.0), lit(30.0)],
+                turn: fieldform_scene::no_turn(),
+            });
+            let ring = graph.add(Node::Pattern {
+                options: Default::default(),
+                input: blade.into(),
+                count: lit(6.0),
+                kind: PatternKind::Radial { frame: Default::default() },
+                join: true,
+                fillet: Fillet { radius: lit(2.0), continuity: Continuity::G1, second: None },
+            });
+            let under = if cut {
+                let lid = graph.add(Node::Cuboid {
+                    edge: Default::default(),
+                    centre: Place::At([lit(0.0), lit(0.0), lit(40.0)]),
+                    size: [lit(200.0), lit(200.0), lit(60.0)],
+                    turn: fieldform_scene::no_turn(),
+                });
+                graph.add(Node::Boolean { op: BooleanOp::Difference, inputs: vec![ring.into(), lid.into()] })
+            } else {
+                ring
+            };
+            graph.add(Node::Shell { input: under.into(), thickness });
+            let written_out = expand_shells(&doc, &graph);
+            assert!(
+                !written_out.nodes().any(|(_, node)| matches!(node, Node::Shell { .. })),
+                "{what}: the shader is handed no shell"
+            );
+            for (which, graph) in [("as a shell", &graph), ("written out", &written_out)] {
+                let layout = fieldform_field::PatternLayout::of(&doc, graph, ring).expect("a layout");
+                assert!(
+                    fieldform_field::pattern_reads_its_join(&doc, graph, ring, &layout, 2.0),
+                    "{what}, {which}: the ring reads its join"
+                );
+                assert!(
+                    fieldform_field::pattern_shows_its_inside(&doc, graph, ring, &layout, 2.0),
+                    "{what}, {which}: and its inside faces out of the body"
+                );
+            }
+            let program = generate(&doc, &graph).expect("the shader compiles");
+            assert!(
+                program.source.contains("fn body_reads_short(body: u32) -> bool {\n    return body == 0u;\n}"),
+                "{what}: the shelled body's shading is measured beside each hit"
+            );
+            assert!(
+                program.source.contains("fn part_reads_short() -> bool {\n    return false;\n}"),
+                "{what}: and the floor's shadow is marched as any other part's"
+            );
+        }
+        // A ring nothing walls is not measured: it reads truly all round.
+        let mut graph = Graph::empty();
+        let blade = graph.add(Node::Cuboid {
+            edge: Default::default(),
+            centre: Place::At([lit(20.0), lit(0.0), lit(0.0)]),
+            size: [lit(40.0), lit(6.0), lit(30.0)],
+            turn: fieldform_scene::no_turn(),
+        });
+        graph.add(Node::Pattern {
+            options: Default::default(),
+            input: blade.into(),
+            count: lit(6.0),
+            kind: PatternKind::Radial { frame: Default::default() },
+            join: true,
+            fillet: Fillet { radius: lit(2.0), continuity: Continuity::G1, second: None },
+        });
+        let program = generate(&doc, &graph).expect("the shader compiles");
+        assert!(program.source.contains("fn body_reads_short(body: u32) -> bool {\n    return false;\n}"));
+    }
+
     /// **A measured divisor is a number in the divisor's slot, and moves with a number the text
     /// reads while the source stands** (backlog item 195). It is worked out at generation, as a
     /// body's cull extents are, so dragging a parameter the text reads is a buffer write: the

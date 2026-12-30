@@ -230,6 +230,7 @@ impl App {
                 stolen_tab: None,
             },
             notebook: NotebookState {
+                active: Default::default(),
                 last_reference_field: None,
                 renaming: None,
                 reveal: None,
@@ -335,6 +336,8 @@ impl App {
                 clear: None,
                 places: saved_places,
                 moving: None,
+                rows: Default::default(),
+                over: [0.0; 3],
                 #[cfg(test)]
                 header_at: [None; 3],
                 #[cfg(test)]

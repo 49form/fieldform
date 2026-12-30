@@ -188,6 +188,9 @@ pub struct Tessellation {
     /// twice the triangles on such a face that the tolerance alone would.
     pub reduce: bool,
     /// Whether it re-runs by itself when what it meshes changes.
+    ///
+    /// **Not carried across an open.** The application switches it off as it reads a document,
+    /// so a mesh is made in a sitting only once somebody in that sitting has asked for it.
     pub active: bool,
 }
 

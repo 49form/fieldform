@@ -2324,13 +2324,16 @@ impl App {
             self.open_frames.push(at);
             at
         };
+        self.layout.rows.open_row(crate::theme::FRAME_PADDING);
         let shown = frame.show(ui, |ui| {
             // Full width, so the right-hand edge lines up down the list instead of following
             // whichever label happens to be longest.
             ui.set_width(ui.available_width());
             add(self, ui);
         });
-        let rect = shown.response.rect;
+        // Drawn out to the list's one right edge, which a wider row than this may have set
+        // (`RowEdges`).
+        let rect = self.layout.rows.close_row(shown.response.rect);
         paint.paint(ui.painter(), rect);
         // The legend there is: the family and its rule, on the bar.
         if let Some(family) = family {

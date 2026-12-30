@@ -32,6 +32,8 @@ pub(crate) struct Prepared {
     pub(crate) nodes: Vec<NodeId>,
     /// The new curves in the order the file made them.
     pub(crate) curves: Vec<CurveId>,
+    /// The new named numbers.
+    pub(crate) numbers: Vec<ParamId>,
     /// The copy of the definition's output, when it has one.
     pub(crate) output: Option<NodeId>,
     /// Every name that was taken in the host and arrives with a suffix, as (file, host).
@@ -39,6 +41,16 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
+    /// Everything it brings that a section of the notebook can hold.
+    pub(crate) fn rows(&self) -> Vec<fieldform_scene::SectionRow> {
+        use fieldform_scene::SectionRow as Row;
+        (self.nodes.iter().map(|id| Row::Node(*id)))
+            .chain(self.curves.iter().map(|id| Row::Curve(*id)))
+            .chain(self.numbers.iter().map(|id| Row::Parameter(*id)))
+            .chain(self.surfaces.iter().map(|(id, ..)| Row::Surface(*id)))
+            .collect()
+    }
+
     /// Writes the geometry the commands name, ahead of running them.
     pub(crate) fn write_geometry(&self, doc: &mut Document) {
         for (id, cage) in &self.cages {
@@ -390,6 +402,7 @@ pub(crate) fn prepare(host: &Document, part: PartId, def: &Definition) -> Result
         surfaces: surface_copies,
         nodes: listed.iter().filter_map(|id| maps.nodes.get(id).copied()).collect(),
         curves: curve_order.iter().map(|id| curve_map[id]).collect(),
+        numbers: maps.params.values().copied().collect(),
         output,
         renamed,
     })

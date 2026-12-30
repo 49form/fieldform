@@ -7486,6 +7486,39 @@
         views
     }
 
+    /// **The outline found among the points near the rim is the outline of every point.** The
+    /// hull is taken of the fifth of the surface's points that are nearly edge-on to the eye,
+    /// which is all it can keep; held here to the hull of them all, in every view: no corner of
+    /// either stands off the other's loop.
+    #[test]
+    fn the_outline_of_the_rim_is_the_outline_of_every_point() {
+        use crate::view_cube::{silhouette, silhouette_of_every_point, view_cube_faces, CubeView};
+        use eframe::egui;
+        fn from_loop(p: egui::Pos2, outline: &[egui::Pos2]) -> f32 {
+            (0..outline.len())
+                .map(|i| {
+                    let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+                    let along = ((p - a).dot(b - a) / (b - a).length_sq().max(1e-9)).clamp(0.0, 1.0);
+                    (p - (a + (b - a) * along)).length()
+                })
+                .fold(f32::INFINITY, f32::min)
+        }
+        let rect = egui::Rect::from_min_size(egui::pos2(300.0, 40.0), egui::vec2(110.0, 110.0));
+        let mut views = cube_views(rect);
+        // And square on to each face, where a whole flat is edge-on at once.
+        views.extend(view_cube_faces().iter().map(|face| CubeView::looking(face.direction(), face.up(), rect)));
+        for (v, view) in views.iter().enumerate() {
+            let (rim, every) = (silhouette(view), silhouette_of_every_point(view));
+            assert!(rim.len() >= 12, "view {v}: an outline of only {} points", rim.len());
+            for p in &every {
+                assert!(from_loop(*p, &rim) < 0.02, "view {v}: {p:?} of the whole outline is off the rim's");
+            }
+            for p in &rim {
+                assert!(from_loop(*p, &every) < 0.02, "view {v}: {p:?} of the rim's outline is off the whole");
+            }
+        }
+    }
+
     /// **A point can be clicked exactly where the cube is drawn.** Inside the outline every point
     /// is over a region and outside it none is, in every view, so there is no dead zone to aim at
     /// and see, and nothing to click that is not there.

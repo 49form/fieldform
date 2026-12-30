@@ -40,6 +40,16 @@ pub(crate) fn section_row(block: &Block) -> Option<SectionRow> {
     })
 }
 
+/// Whether this frame's click was in `rect`, and on what is drawn there rather than on a menu or a
+/// window over it. For asking where a click was, whichever widget it was for.
+pub(crate) fn clicked_in(ui: &egui::Ui, rect: egui::Rect) -> bool {
+    let at = ui.input(|i| i.pointer.primary_clicked().then(|| i.pointer.interact_pos()).flatten());
+    at.is_some_and(|at| rect.intersect(ui.clip_rect()).contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id()))
+}
+
+/// A section's name, against the size of a row's words.
+const HEADING_SCALE: f32 = 1.25;
+
 impl App {
     /// The section a top-level block is drawn under; the home section for one with no row of its
     /// own.
@@ -87,18 +97,26 @@ impl App {
     /// `notebook add="Wheels" after="Frame"`, `notebook rename="Frame" to="Chassis"`,
     /// `notebook move="Wheels" by=-1`, `notebook collapse="Wheels"`, `notebook expand="Wheels"`,
     /// `notebook put="Sphere_0" into="Wheels"`: one edit to the sections a line, each one undo step.
+    /// And `notebook active="Wheels"`, which edits nothing: it says where new blocks go.
     pub(crate) fn notebook_from_console(&mut self, args: &Args) {
         let text = |k: &str| args.get(k).map(|v| v.text());
-        let actions = ["add", "rename", "move", "collapse", "expand", "put", "delete", "input", "uninput", "output"];
+        let actions = ["active", "add", "rename", "move", "collapse", "expand", "put", "delete", "input", "uninput", "output"];
         let asked: Vec<&str> = actions.iter().copied().filter(|k| args.get(k).is_some()).collect();
         let [action] = asked.as_slice() else {
             self.warn(
-                "`notebook` takes one of add=, rename=, move=, collapse=, expand=, put= or delete= \u{2014} \
+                "`notebook` takes one of active=, add=, rename=, move=, collapse=, expand=, put= or delete= \u{2014} \
                  `notebook add=\"Wheels\"`, `notebook put=\"Sphere_0\" into=\"Wheels\"`",
             );
             return;
         };
+        if *action == "active" {
+            let Some(id) = self.section_called("active", &text("active").unwrap_or_default()) else { return };
+            self.activate_section(id);
+            self.say(format!("New blocks go to the section {:?}", self.section_name(id)));
+            return;
+        }
         let mut book = self.doc.notebook.clone();
+        let mut added = None;
         if let Some(region) = ["input", "uninput", "output"].into_iter().find(|k| args.get(k).is_some()) {
             self.notebook_region_from_console(region, args);
             return;
@@ -113,7 +131,12 @@ impl App {
                     },
                     None => None,
                 };
-                book.add(after, &name).map(|id| format!("Added the section {:?}", book.shown().into_iter().find(|s| s.id == id).map(|s| s.name).unwrap_or_default())).map_err(|e| e.to_string())
+                book.add(after, &name)
+                    .map(|id| {
+                        added = Some(id);
+                        format!("Added the section {:?}", book.shown().into_iter().find(|s| s.id == id).map(|s| s.name).unwrap_or_default())
+                    })
+                    .map_err(|e| e.to_string())
             }
             "rename" => {
                 let Some(id) = self.section_called("rename", &text("rename").unwrap_or_default()) else { return };
@@ -170,6 +193,10 @@ impl App {
         match outcome {
             Ok(said) => self.set_notebook(book, said),
             Err(why) => self.warn(why),
+        }
+        // A section is added to put something in.
+        if let Some(id) = added {
+            self.activate_section(id);
         }
     }
 
@@ -364,12 +391,23 @@ impl App {
     pub(crate) fn section_heading(&mut self, ui: &mut egui::Ui, section: &fieldform_scene::NotebookSection, count: usize) {
         let draft_id = egui::Id::new(("section rename", section.id));
         let mut draft: Option<String> = ui.data(|d| d.get_temp::<String>(draft_id));
+        // **A section's name is heavy and a quarter larger than a row's** (the owner's ruling,
+        // 2026-12-29, backlog item 169): what says at a glance that the line is a heading and not
+        // another row.
+        let heading = egui::TextStyle::Body.resolve(ui.style()).size * HEADING_SCALE;
+        // **The active section's heading is marked** (backlog item 230), since where the next block
+        // goes is otherwise found out by adding one. The mark is painted under the words, at the
+        // width the row turns out to have.
+        let active = self.active_section() == section.id;
+        let mark = ui.painter().add(egui::Shape::Noop);
+        let mut fold_at = egui::Rect::NOTHING;
         let response = ui
             .horizontal(|ui| {
                 // Painted, as a block's fold is: the interface's font has no small triangle and
                 // drew an empty square.
                 let size = egui::vec2(ui.spacing().indent, ui.spacing().icon_width);
-                let (_, fold) = ui.allocate_exact_size(size, egui::Sense::click());
+                let (at, fold) = ui.allocate_exact_size(size, egui::Sense::click());
+                fold_at = at;
                 let openness = if section.collapsed { 0.0 } else { 1.0 };
                 egui::collapsing_header::paint_default_icon(ui, openness, &fold);
                 if fold.on_hover_text(if section.collapsed { "Show its blocks" } else { "Hide its blocks" }).clicked() {
@@ -385,7 +423,8 @@ impl App {
                         let edit_id = egui::Id::new(("section rename field", section.id));
                         let opening = ui.data_mut(|d| d.remove_temp::<bool>(rename_opening(section.id))).is_some();
                         let width = (ui.available_width() - 8.0).max(80.0);
-                        let edit = ui.add(egui::TextEdit::singleline(text).id(edit_id).desired_width(width));
+                        let field = egui::TextEdit::singleline(text).id(edit_id).desired_width(width);
+                        let edit = ui.add(field.font(egui::FontId::proportional(heading)));
                         if opening {
                             edit.request_focus();
                             let mut state = egui::TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
@@ -409,10 +448,8 @@ impl App {
                         }
                     }
                     None => {
-                        let label = ui.add(
-                            egui::Label::new(egui::RichText::new(&section.name).strong())
-                                .sense(egui::Sense::click()),
-                        );
+                        let label = crate::row_widgets::heavy_label(ui, &section.name, heading, egui::Sense::click())
+                            .on_hover_text(if active { "New blocks go here" } else { "Click to have new blocks go here" });
                         if label.double_clicked() {
                             open_rename(ui.ctx(), section);
                         }
@@ -424,6 +461,20 @@ impl App {
                 }
             })
             .response;
+        let band = response.rect.with_max_x(self.layout.rows.edge().unwrap_or(response.rect.right()).max(response.rect.right()));
+        if active {
+            // A bar at its left, clear of the fold, and a wash far fainter than a selected row's fill,
+            // which is the same brass and says something else.
+            let brass = ui.visuals().selection;
+            let washed = band.with_min_x(band.left() - crate::theme::BAR_WIDTH);
+            let shapes = vec![
+                egui::Shape::rect_filled(washed, 0.0, brass.bg_fill.gamma_multiply(0.45)),
+                egui::Shape::rect_filled(crate::theme::bar_rect(washed), 0.0, ui.visuals().hyperlink_color),
+            ];
+            ui.painter().set(mark, egui::Shape::Vec(shapes));
+        } else if clicked_in(ui, band) && !clicked_in(ui, fold_at) {
+            self.activate_section(section.id);
+        }
         if let Some(dragged) = response.dnd_release_payload::<crate::blocks::list::DraggedBlock>() {
             self.put_block_in_section(&Block::Node(dragged.id), section.id);
         }
@@ -472,7 +523,7 @@ impl App {
 
     /// Deletes a section and every block in it; what its blocks were made from, released, goes to
     /// the section beside it (the notebook spec §8, the owner's ruling of 2026-11-27). Refused for
-    /// the last section.
+    /// the last section, and for one holding a number that something outside it reads.
     pub(crate) fn delete_section(&mut self, id: NotebookSectionId) {
         let mut book = self.doc.notebook.clone();
         match book.remove(id) {
@@ -484,19 +535,17 @@ impl App {
         }
         let name = self.section_name(id);
         let beside = self.doc.notebook.beside(id).expect("checked by `remove`");
+        let was_active = self.active_section() == id;
         let list = self.list_readings();
         let rows = self.nested_blocks(&list.nesting);
-        let held: Vec<Block> = rows.iter().filter(|r| self.section_of_block(&r.block) == id).map(|r| r.block).collect();
+        // A model input is drawn above the sections and is in none of them while it is one.
+        let is_input = |b: &Block| section_row(b).is_some_and(|row| self.doc.notebook.is_input(row));
+        let held: Vec<Block> =
+            rows.iter().map(|r| r.block).filter(|b| self.section_of_block(b) == id && !is_input(b)).collect();
         let tops_before: std::collections::HashSet<SectionRow> = rows.iter().filter_map(|r| section_row(&r.block)).collect();
-        // **A named number or a surface is refused by name**, not deleted: deleting a variable puts
-        // every number that read it back to the literal it came from (the notebook spec §6.7),
-        // which is its own command, and nothing here should do it silently.
-        if let Some(kept) = held.iter().find(|b| matches!(b, Block::Parameter(_) | Block::Surface(_))) {
-            let what = match kept {
-                Block::Parameter(p) => self.doc.parameters.get(p).map(|p| format!("the number {:?}", p.name)).unwrap_or_default(),
-                _ => "a surface".to_string(),
-            };
-            self.warn(format!("The section {name:?} holds {what} \u{2014} move it to another section first, or delete it on its own"));
+        // **A surface is refused by name**, not deleted.
+        if held.iter().any(|b| matches!(b, Block::Surface(_))) {
+            self.warn(format!("The section {name:?} holds a surface \u{2014} move it to another section first, or delete it on its own"));
             return;
         }
         // **One undo step, or none at all.** Each block goes by the rule its own Delete has, and
@@ -519,6 +568,37 @@ impl App {
                 Block::Import(s) => self.delete_block(outputs::BlockRef::Import(s)),
                 Block::Parameter(_) | Block::Surface(_) | Block::Comb(_) | Block::Read(_) | Block::Lighting => {}
             }
+        }
+        // **A named number goes with the section once nothing reads it**, which is an extension's
+        // whole section, its numbers being read by its own blocks (item 231). One that something
+        // outside still reads keeps the section: deleting it would put every field that reads it
+        // back to a literal (the notebook spec §6.7), and nothing here should do that silently.
+        // Over again while any went, since a number may be all that read another.
+        let mut numbers: Vec<ParamId> =
+            held.iter().filter_map(|b| if let Block::Parameter(p) = b { Some(*p) } else { None }).collect();
+        loop {
+            let before = numbers.len();
+            numbers.retain(|p| {
+                !matches!(remove_unread_parameter(&mut self.stack, &mut self.doc, &mut self.gesture, *p), Ok(true))
+            });
+            if numbers.is_empty() || numbers.len() == before {
+                break;
+            }
+        }
+        // The one to name is one that no other number left here reads: what reads it is outside,
+        // where one that only its neighbour reads would go if the neighbour did.
+        let last = numbers.iter().find(|p| !self.doc.parameters_reading(**p).iter().any(|by| numbers.contains(by)));
+        if let Some(read) = last.or(numbers.first()) {
+            let number = self.doc.parameters.get(read).map(|p| p.name.clone()).unwrap_or_default();
+            self.doc = doc_before;
+            self.stack.cancel_to(mark);
+            self.mark_changed();
+            self.rebuild_render_resources();
+            self.warn(format!(
+                "The section {name:?} was kept: it holds the number {number:?}, which something outside it reads \u{2014} \
+                 move the number to another section first"
+            ));
+            return;
         }
         let list = self.list_readings();
         let after = self.nested_blocks(&list.nesting);
@@ -545,5 +625,8 @@ impl App {
         }
         self.set_notebook(book, format!("Deleted the section {name:?} and {} block{}", held.len(), if held.len() == 1 { "" } else { "s" }));
         self.stack.keep_since(mark, "Delete section");
+        if was_active {
+            self.activate_section(beside);
+        }
     }
 }

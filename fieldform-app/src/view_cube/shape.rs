@@ -374,11 +374,34 @@ pub(crate) fn region_at(view: &CubeView, at: egui::Pos2) -> Option<CubeRegion> {
     None
 }
 
+/// How nearly edge-on a point of the surface must be to be offered to the outline: the sine of
+/// the angle between its tangent plane and the line to the eye. A point of the outline is one
+/// where that line grazes the surface, and the grid's point nearest such a place is within a cell
+/// of it: a fillet's cell turns the normal 13 degrees at most, whose sine is 0.23.
+const RIM: f32 = 0.35;
+
 /// Where the cube ends on the screen: the hull of its points, which for a convex solid is its
 /// outline. One closed loop, going round.
+///
+/// **Of the points near the rim, which are the only ones the hull can keep.** A point squarely
+/// toward the eye or squarely away has neighbours all round it on the screen and is no corner of
+/// the hull; sorting all 6,500 of them took 17 ms of every frame in a build that does not
+/// optimise this crate, for the fifth of them that could matter.
+/// `the_outline_of_the_rim_is_the_outline_of_every_point` holds this to the hull of them all.
 pub(crate) fn silhouette(view: &CubeView) -> Vec<egui::Pos2> {
-    let mut points: Vec<egui::Pos2> =
-        cube_patches().iter().flat_map(|patch| patch.points.iter().map(|p| view.project(*p))).collect();
+    let eye = view.toward * eye_distance();
+    let points = cube_patches().iter().flat_map(|patch| {
+        patch.points.iter().zip(&patch.normals).filter_map(|(p, n)| {
+            let to_eye = eye - *p;
+            let edge_on = n.dot(&to_eye).abs() <= RIM * to_eye.norm();
+            edge_on.then(|| view.project(*p))
+        })
+    });
+    hull(points.collect())
+}
+
+/// The convex hull of points of the screen, as one closed loop going round.
+fn hull(mut points: Vec<egui::Pos2>) -> Vec<egui::Pos2> {
     points.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     let turn = |o: egui::Pos2, a: egui::Pos2, b: egui::Pos2| (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
     let mut hull: Vec<egui::Pos2> = Vec::new();
@@ -394,6 +417,12 @@ pub(crate) fn silhouette(view: &CubeView) -> Vec<egui::Pos2> {
         points.reverse();
     }
     hull
+}
+
+/// The hull of every point of the surface: what [`silhouette`] is held to.
+#[cfg(test)]
+pub(crate) fn silhouette_of_every_point(view: &CubeView) -> Vec<egui::Pos2> {
+    hull(cube_patches().iter().flat_map(|patch| patch.points.iter().map(|p| view.project(*p))).collect())
 }
 
 /// Whether a point is inside a convex polygon, on either side of its edges as long as it is the

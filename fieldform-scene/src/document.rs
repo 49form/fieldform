@@ -1510,6 +1510,22 @@ impl Document {
         false
     }
 
+    /// Everything in the document that a notebook section can hold, in every part, nested or not.
+    pub fn section_rows(&self) -> Vec<crate::SectionRow> {
+        use crate::SectionRow as Row;
+        self.parts
+            .values()
+            .flat_map(|part| part.graph.nodes().map(|(id, _)| Row::Node(id)))
+            .chain(self.curves.keys().map(|id| Row::Curve(*id)))
+            .chain(self.parameters.keys().map(|id| Row::Parameter(*id)))
+            .chain(self.quad_meshes.keys().map(|id| Row::Surface(*id)))
+            .chain(self.tessellations.iter().map(|t| Row::Tessellation(t.id)))
+            .chain(self.exports.iter().map(|e| Row::Export(e.id)))
+            .chain(self.images.iter().map(|i| Row::Image(i.id)))
+            .chain(self.sources.keys().map(|id| Row::Import(*id)))
+            .collect()
+    }
+
     /// The parameters the expression of `id` reads; none for a literal.
     fn parameter_reads(&self, id: ParamId) -> Vec<ParamId> {
         self.parameters

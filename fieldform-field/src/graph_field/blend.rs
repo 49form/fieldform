@@ -601,10 +601,10 @@ pub(crate) fn pattern_join_divisor(
 /// reading that did not know of it would claim room there is not. A grid is left as it was, its
 /// window being two. So is a part with critical marks, whose divisor was proved for the form.
 ///
-/// **And only where nothing above it reads it anywhere but at its own surface**
+/// **And only where nothing above it reads it anywhere but at its own surface or inside it**
 /// ([`read_at_its_surface`]). A longer reading leaves the pattern where it is and moves whatever
-/// is made from the reading: a fillet that rounds it into something else, an offset, a cut whose
-/// floor is so far inside it. Those shapes were drawn from the divided form and are left so.
+/// is made from the reading outside it: a fillet that rounds it into something else, an offset
+/// outward. Those shapes were drawn from the divided form and are left so.
 ///
 /// Asked of the graph by the field, the shader and the shading's scale, so that the three cannot
 /// come to different answers.
@@ -615,52 +615,137 @@ pub fn pattern_reads_its_join(
     layout: &crate::PatternLayout,
     radius: f64,
 ) -> bool {
-    let Some(fieldform_scene::Node::Pattern { input, .. }) = graph.node(pattern) else {
-        return false;
-    };
-    let Some(input) = input.source() else {
-        return false;
-    };
-    graph.critical().is_empty()
-        && !matches!(layout.shape, crate::PatternShape::Grid { .. })
-        && 2 * super::pattern_reach_in(document, graph, input, layout, radius) + 1
-            >= layout.total as usize
-        && read_at_its_surface(graph, pattern, 0)
+    join_read(document, graph, pattern, layout, radius).is_some()
 }
 
-/// Whether every block above `node` uses only which side of its surface a point is on, or how
-/// deep inside it, so that a longer reading outside it moves none of their surfaces.
+/// Whether a rounded pattern that reads its join ([`pattern_reads_its_join`]) has its inside
+/// facing out of a body somewhere: under a shell or an offset inward, whose wall stands in it.
+///
+/// **What the shading has to be told.** Such a pattern reads the distance outside itself and its
+/// form over the divisor inside, and a body made so shows both: a vase's outer face is the
+/// pattern's own and reads truly beside it, and its inner face, a wall's thickness in, reads
+/// short by the divisor. One scale for the part is wrong on one face or the other, so the
+/// still's occlusion and shadow measure the rate beside each hit of such a body, as they do for
+/// a written field.
+pub fn pattern_shows_its_inside(
+    document: &Document,
+    graph: &Graph,
+    pattern: NodeId,
+    layout: &crate::PatternLayout,
+    radius: f64,
+) -> bool {
+    join_read(document, graph, pattern, layout, radius) == Some(true)
+}
+
+/// `None` where a rounded pattern keeps its divided form; otherwise whether its inside faces
+/// out of a body ([`pattern_shows_its_inside`]).
+fn join_read(
+    document: &Document,
+    graph: &Graph,
+    pattern: NodeId,
+    layout: &crate::PatternLayout,
+    radius: f64,
+) -> Option<bool> {
+    let Some(fieldform_scene::Node::Pattern { input, .. }) = graph.node(pattern) else {
+        return None;
+    };
+    let input = input.source()?;
+    let every_copy = graph.critical().is_empty()
+        && !matches!(layout.shape, crate::PatternShape::Grid { .. })
+        && 2 * super::pattern_reach_in(document, graph, input, layout, radius) + 1
+            >= layout.total as usize;
+    if !every_copy {
+        return None;
+    }
+    read_at_its_surface(document, graph, pattern, Held::default(), 0)
+}
+
+/// What stands between a rounded pattern and a block that reads it, as far as it bears on
+/// which side of the pattern that block's own readings come from.
+#[derive(Clone, Copy, Default)]
+struct Held {
+    /// A wall has been stood in the pattern: a shell, or an offset inward. What is read from
+    /// here up has the pattern's inside facing out of it.
+    inward: bool,
+    /// And it has been taken away from something since, so that what is read from here up has
+    /// the pattern's *outside* inside it.
+    taken_away: bool,
+}
+
+/// Whether every block above `node` uses only which side of the pattern's surface a point is on,
+/// or how deep inside the pattern it is, so that a longer reading outside it moves none of their
+/// surfaces: `None` where one does not, and otherwise whether the pattern's inside is left
+/// facing out of a body.
 ///
 /// A rounded cut and a rounded overlap are here, since both of their operands are nought or less
 /// all along the fillet. A rounded union is not: its fillet stands outside both. Taken away from
 /// something, a pattern is read from inside, where [`join_bound`] is the divided form still and
-/// the shading has to scale by the divisor.
+/// the shading has to scale by the divisor; that is left as it was.
+///
+/// **A shell and an offset inward are here**, since the wall they stand is inside the pattern,
+/// where its reading is the form it always was. A shell is the body less the body drawn in, and
+/// the shader is handed it written out so, as an offset inward taken away from the body. So an
+/// offset inward may be taken away (`Held::inward`), and from there up the sides are changed
+/// about (`Held::taken_away`): what reads how deep inside *that* a point is reads the pattern's
+/// outside, and keeps the divided form. Asked of the shell or of what it is written out as, the
+/// answer is the same one.
 ///
 /// A list of what may, so that a block nobody has thought about keeps the divided form.
-fn read_at_its_surface(graph: &Graph, node: NodeId, depth: usize) -> bool {
+fn read_at_its_surface(
+    document: &Document,
+    graph: &Graph,
+    node: NodeId,
+    held: Held,
+    depth: usize,
+) -> Option<bool> {
     use fieldform_scene::{BooleanOp, Node};
     // A graph that cycles is refused, but not before this is asked.
     if depth > 256 {
-        return false;
+        return None;
     }
-    graph.nodes().filter(|(_, reader)| reader.inputs().contains(&node)).all(|(id, reader)| {
+    let mut inside = held.inward;
+    for (id, reader) in graph.nodes().filter(|(_, reader)| reader.inputs().contains(&node)) {
         let first_only = |inputs: &[fieldform_scene::Operand]| {
             inputs.iter().skip(1).all(|slot| slot.source() != Some(node))
         };
-        let may = match reader {
+        let only_taken_away = |inputs: &[fieldform_scene::Operand]| {
+            inputs.first().is_some_and(|slot| slot.source() != Some(node))
+        };
+        // What the reader makes of it: `None` where it may not, else how it is held from here.
+        let above = match reader {
+            Node::Boolean { op: BooleanOp::Difference, inputs } if first_only(inputs) => Some(held),
+            // A wall stood in the pattern, taken away from a body: the shell, written out.
             Node::Boolean { op: BooleanOp::Difference, inputs }
-            | Node::Blend { op: BooleanOp::Difference, inputs, .. } => first_only(inputs),
-            Node::Boolean { .. } | Node::Blend { op: BooleanOp::Intersection, .. } => true,
-            Node::Blend { fillet, .. } | Node::Pattern { fillet, .. } => fillet.is_plainly_hard(),
+                if only_taken_away(inputs) && held.inward && !held.taken_away =>
+            {
+                Some(Held { taken_away: true, ..held })
+            }
+            Node::Boolean { op: BooleanOp::Difference, .. } => None,
+            Node::Boolean { .. } => Some(held),
+            // These read how deep inside their operands a point is.
+            Node::Blend { op: BooleanOp::Difference, inputs, .. } => {
+                (first_only(inputs) && !held.taken_away).then_some(held)
+            }
+            Node::Blend { op: BooleanOp::Intersection, .. } => (!held.taken_away).then_some(held),
+            Node::Blend { fillet, .. } | Node::Pattern { fillet, .. } => fillet.is_plainly_hard().then_some(held),
             Node::Transform { .. }
             | Node::Scale { .. }
             | Node::Mirror { .. }
             | Node::Twist { .. }
-            | Node::Attract { .. } => true,
-            _ => false,
+            | Node::Attract { .. } => Some(held),
+            Node::Shell { thickness, .. } => {
+                (!held.taken_away && document.resolve(thickness).is_some_and(|t| t >= 0.0))
+                    .then_some(Held { inward: true, ..held })
+            }
+            Node::Offset { distance, .. } => (!held.taken_away
+                && distance.driver().is_none()
+                && document.resolve(distance).is_some_and(|d| d <= 0.0))
+            .then_some(Held { inward: true, ..held }),
+            _ => None,
         };
-        may && read_at_its_surface(graph, id, depth + 1)
-    })
+        inside |= read_at_its_surface(document, graph, id, above?, depth + 1)?;
+    }
+    Some(inside)
 }
 
 /// How many of a rounded pattern's nearest copies [`join_bound`] reads one by one.

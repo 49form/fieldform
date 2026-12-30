@@ -1324,9 +1324,23 @@ impl App {
                 file_name(&path)
             )),
         }
+        let fits = clause.is_ok();
         match clause {
             Ok(clause) => self.say(format!("{}: {clause}", self.tessellation_name(source))),
             Err(why) => self.warn(format!("{} not run: {why}", self.tessellation_name(source))),
+        }
+        // **A file asked for is a mesh asked for.** A block that is switched off starts by
+        // nothing, and every block of a document just opened is switched off: an export of one
+        // would wait for a mesh that never comes, and say only that it was waiting. So the
+        // line that asks for the file runs its mesh, the once. A block that is on starts
+        // itself when the edit settles, as it always has.
+        if let Some(id) = existing
+            && fits
+            && self.doc.tessellations.iter().any(|t| t.id == id && !t.active)
+            && !self.outputs.tessellating.contains_key(&id)
+            && !self.tessellation_is_current(id)
+        {
+            self.start_tessellation(id);
         }
     }
 
@@ -2821,6 +2835,90 @@ mod tests {
         app.stop_tessellation(t.id);
         let stopped = ours(&app, said);
         assert_eq!(stopped.last(), Some(&(true, format!("{lead}{STOPPED}"))), "{stopped:?}");
+    }
+
+    /// **A Tessellate block of a document just opened is switched off and stays so until its box
+    /// is ticked** (the owner's ruling, bug 224). Left on, it meshed on every core beside the
+    /// viewport from the moment the file was read. The control is the same block with the box
+    /// ticked and nothing else changed, which starts on the next frame: the box is what held it.
+    #[test]
+    fn a_tessellate_block_of_a_document_just_opened_waits_to_be_asked() {
+        let Some(mut app) = crate::app_tests::headless_app() else { return };
+        app.run_command("sphere radius=20");
+        crate::app_tests::frame(&mut app, Vec::new());
+        app.outputs.memory_override = Some(1 << 30);
+        app.run_command("tess detail=coarse");
+        let made = app.doc.tessellations.last().cloned().expect("the verb made a block");
+        assert!(made.active, "a block just made is on");
+
+        let dir = std::env::temp_dir().join(format!("fieldform-held-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("meshed.fform");
+        let typed = file.to_string_lossy().replace('\\', "/");
+        app.run_command(&format!("saveas file=\"{typed}\""));
+        let (on_disk, _) = fieldform_io::open(&file).expect("the file reads");
+        assert!(on_disk.tessellations[0].active, "the file was written with the block on");
+        app.run_command("new");
+        let said = app.console.log.len();
+        app.run_command(&format!("open file=\"{typed}\""));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let t = app.doc.tessellations.last().cloned().expect("the block came back with the file");
+        assert_eq!(t.id, made.id);
+        assert!(!t.active, "a block of a document just opened is off");
+        assert!(!app.is_dirty(), "and holding it is no edit");
+        let lines = &app.console.log[said..];
+        assert!(lines.iter().all(|l| l.ok), "an open that held a block is not a refusal");
+        assert!(
+            lines.iter().any(|l| l.text.starts_with(&format!("{} is switched off", t.title()))),
+            "the open says which block it held: {:?}",
+            lines.iter().map(|l| &l.text).collect::<Vec<_>>()
+        );
+
+        // Past the quiet an active block waits for, with frames drawn all the while.
+        let waited = Instant::now();
+        while waited.elapsed() < SETTLE + Duration::from_millis(300) {
+            crate::app_tests::frame(&mut app, Vec::new());
+            assert!(app.outputs.tessellating.is_empty(), "a block that was not asked started");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!app.outputs.tessellated.contains_key(&t.id), "and nothing was meshed");
+        assert_eq!(app.tessellation_status(&t), "not run yet \u{2014} press Run");
+
+        // The control: the box ticked, as the row's checkbox writes it.
+        app.doc.tessellations.last_mut().expect("still there").active = true;
+        crate::app_tests::frame(&mut app, Vec::new());
+        assert!(app.outputs.tessellating.contains_key(&t.id), "the box ticked did not start it");
+        app.stop_tessellation(t.id);
+    }
+
+    /// **An export of a block that is switched off runs its mesh, the once.** Nothing else
+    /// would: the export waited for a mesh that never came. The control is the same line beside
+    /// a block that is on, which is left to start itself when the edit settles.
+    #[test]
+    fn an_export_of_a_block_that_is_off_runs_its_mesh() {
+        let Some(mut app) = crate::app_tests::headless_app() else { return };
+        app.run_command("sphere radius=20");
+        crate::app_tests::frame(&mut app, Vec::new());
+        app.outputs.memory_override = Some(1 << 30);
+        let dir = std::env::temp_dir().join(format!("fieldform-export-off-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let typed = |name: &str| dir.join(name).to_string_lossy().replace('\\', "/");
+
+        app.run_command("tess detail=coarse");
+        let id = app.doc.tessellations.last().expect("the verb made a block").id;
+        app.run_command(&format!("export file=\"{}\"", typed("on.stl")));
+        assert_eq!(app.doc.tessellations.len(), 1, "the export took the block there");
+        assert!(app.outputs.tessellating.is_empty(), "a block that is on waits for the edit to settle");
+
+        app.doc.tessellations[0].active = false;
+        app.run_command(&format!("export file=\"{}\"", typed("off.stl")));
+        assert_eq!(app.doc.tessellations.len(), 1, "and so did this one");
+        assert!(app.outputs.tessellating.contains_key(&id), "the export of a block that is off did not run it");
+        assert!(!app.doc.tessellations[0].active, "run the once, not switched on");
+        // Stopped before a mesh is made, so neither export writes its file.
+        app.stop_tessellation(id);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Builds a reference part from its script, line by line as `--run` would, leaving out the
