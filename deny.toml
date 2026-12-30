@@ -42,10 +42,4 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # Only unmaintained crates the workspace itself names directly are errors; the transitive ones
 # (windowing and font stacks) are not ours to replace.
 unmaintained = "workspace"
-ignore = [
-    # zbus 5: the fix is in 6.9 alone, and the windowing and file-dialog crates hold it at 5, so no
-    # update of the lock reaches it. Linux only; it is not built for Windows. There, a message from
-    # another program on the session bus can leave the file chooser's check and the accessibility
-    # bus unanswered until the application is started again. To go when those crates move to zbus 6.
-    { id = "RUSTSEC-2026-0724", reason = "fixed only in zbus 6.9; eframe and rfd hold zbus at 5; Linux only, and the worst is a file chooser check and the accessibility bus going quiet until a restart" },
-]
+ignore = []
